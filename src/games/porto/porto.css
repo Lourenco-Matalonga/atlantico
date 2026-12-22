@@ -1,0 +1,855 @@
+/*
+ * Scooter Porto — in-game HUD.
+ * Owns its tokens, so changes to the site-wide design system cannot move it.
+ */
+
+.porto {
+  --p-porcelain: #f7f4ec;
+  --p-cobalt: #1e64b7;
+  --p-azure: #4aa3ff;
+  --p-gold: #f5bd60;
+  --p-seafoam: #22c4a8;
+  --p-ink: var(--p-porcelain);
+  --p-ink-soft: rgb(247 244 236 / 0.76);
+  --p-ink-mute: rgb(247 244 236 / 0.58);
+  --p-line: rgb(247 244 236 / 0.14);
+  --p-line-strong: rgb(247 244 236 / 0.26);
+  --p-font-display: 'Fraunces', 'Iowan Old Style', 'Palatino Linotype', Georgia, serif;
+  --p-font-mono: 'JetBrains Mono', ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  --p-r-lg: 24px;
+  --p-r-pill: 999px;
+  --p-shadow-float: 0 12px 32px -14px rgb(0 0 0 / 0.7), 0 2px 8px -2px rgb(0 0 0 / 0.4);
+  --p-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --p-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --p-safe-top: env(safe-area-inset-top, 0px);
+  --p-safe-right: env(safe-area-inset-right, 0px);
+  --p-safe-bottom: env(safe-area-inset-bottom, 0px);
+  --p-safe-left: env(safe-area-inset-left, 0px);
+}
+
+.porto-num {
+  font-family: var(--p-font-mono);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.porto-view {
+  position: absolute;
+  inset: 0;
+}
+
+.porto-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  touch-action: none;
+  cursor: grab;
+}
+
+.porto-canvas:active {
+  cursor: grabbing;
+}
+
+/* Opening flyover --------------------------------------------------------- */
+
+.porto-intro {
+  position: absolute;
+  z-index: 25;
+  left: 50%;
+  bottom: calc(var(--p-safe-bottom) + 30px);
+  translate: -50% 0;
+  display: grid;
+  grid-template-columns: auto auto;
+  align-items: center;
+  gap: 8px 26px;
+  max-width: calc(100vw - 32px);
+  padding: 16px 18px 16px 24px;
+  border-radius: var(--p-r-lg);
+  animation: porto-rise 0.7s 0.35s var(--p-ease-out) backwards;
+}
+
+.porto-intro__title {
+  margin: 4px 0 0;
+  font-family: var(--p-font-display);
+  font-size: 1.42rem;
+  font-weight: 600;
+  line-height: 1.15;
+  text-wrap: balance;
+}
+
+.porto-intro__cta {
+  min-height: 54px;
+  padding: 0 24px;
+  white-space: nowrap;
+}
+
+.porto-intro__keys {
+  grid-column: 1 / -1;
+  margin: 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--p-line);
+  font-size: 0.78rem;
+  color: var(--p-ink-soft);
+}
+
+.porto-intro__keys .kbd {
+  height: 22px;
+  min-width: 24px;
+  font-size: 0.66rem;
+}
+
+@media (max-width: 560px) {
+  .porto-intro {
+    grid-template-columns: 1fr;
+    gap: 14px;
+    width: calc(100vw - 32px);
+    max-width: 400px;
+    padding: 18px;
+    text-align: center;
+  }
+}
+
+/* Radar -------------------------------------------------------------------- */
+
+.porto-radar {
+  position: absolute;
+  z-index: 24;
+  left: calc(var(--p-safe-left) + 18px);
+  bottom: calc(var(--p-safe-bottom) + 18px);
+  width: 156px;
+  height: 156px;
+  padding: 4px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--p-porcelain);
+  box-shadow:
+    0 0 0 2px var(--p-cobalt),
+    var(--p-shadow-float);
+  cursor: pointer;
+  transition: transform 0.25s var(--p-spring);
+}
+
+.porto-radar:hover {
+  transform: scale(1.03);
+}
+
+.porto-radar:active {
+  transform: scale(0.97);
+}
+
+.porto-radar__canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+  border-radius: 50%;
+}
+
+.porto-radar__north {
+  position: absolute;
+  top: -5px;
+  left: 50%;
+  translate: -50% 0;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--p-cobalt);
+  color: var(--p-porcelain);
+  font-family: var(--p-font-mono);
+  font-size: 0.62rem;
+  font-weight: 700;
+}
+
+/* Speed, place, delivery ------------------------------------------------------ */
+
+.porto-status {
+  position: absolute;
+  z-index: 24;
+  right: calc(var(--p-safe-right) + 18px);
+  bottom: calc(var(--p-safe-bottom) + 18px);
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  width: 264px;
+  pointer-events: none;
+}
+
+.porto-dash {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 10px 16px;
+  border-radius: 20px;
+}
+
+.porto-dash__speed {
+  margin: 0;
+  min-width: 2.6ch;
+  font-size: 2.5rem;
+  line-height: 1;
+  letter-spacing: -0.05em;
+  transition: color 0.25s ease;
+}
+
+.porto-dash[data-boost] .porto-dash__speed {
+  color: var(--p-gold);
+}
+
+.porto-dash__unit {
+  margin-left: 6px;
+  font-size: 0.68rem;
+  letter-spacing: 0.02em;
+  color: var(--p-ink-soft);
+}
+
+.porto-dash__place {
+  display: grid;
+  justify-items: end;
+  gap: 3px;
+  min-width: 0;
+  text-align: right;
+}
+
+.porto-dash__district {
+  font-size: 0.82rem;
+  font-weight: 700;
+  line-height: 1.2;
+}
+
+.porto-dash__height {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.72rem;
+  color: var(--p-ink-soft);
+}
+
+.porto-delivery {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-height: 52px;
+  padding: 7px 14px;
+  border-radius: 20px;
+  color: var(--p-ink);
+  text-align: left;
+  pointer-events: auto;
+}
+
+.porto-delivery--start {
+  cursor: pointer;
+  font: inherit;
+  transition:
+    transform 0.2s var(--p-spring),
+    border-color 0.2s ease;
+}
+
+.porto-delivery--start:hover {
+  border-color: var(--p-gold);
+}
+
+.porto-delivery--start:active {
+  transform: scale(0.97);
+}
+
+.porto-delivery--start > svg:last-child {
+  color: var(--p-ink-mute);
+}
+
+.porto-delivery[data-live],
+.porto-delivery[data-done] {
+  border-color: rgb(245 189 96 / 0.6);
+}
+
+.porto-nata {
+  flex: none;
+}
+
+.porto-delivery__stop {
+  flex: 1;
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+
+.porto-delivery__stop strong {
+  overflow: hidden;
+  font-size: 0.84rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.porto-delivery__stop small {
+  font-size: 0.68rem;
+  color: var(--p-ink-soft);
+}
+
+.porto-delivery__arrow {
+  display: grid;
+  flex: none;
+  color: var(--p-gold);
+}
+
+/* The glyph points north-east; turn it to 12 o'clock. */
+.porto-delivery__arrow svg {
+  rotate: -45deg;
+}
+
+.porto-delivery__time {
+  font-size: 1.08rem;
+  color: var(--p-gold);
+}
+
+.porto-delivery__stop-btn {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 36px;
+  height: 36px;
+  margin-right: -6px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: rgb(247 244 236 / 0.1);
+  color: var(--p-ink);
+  cursor: pointer;
+}
+
+/* Drone ------------------------------------------------------------------------- */
+
+.porto-drone {
+  position: absolute;
+  z-index: 24;
+  left: 50%;
+  bottom: calc(var(--p-safe-bottom) + 24px);
+  translate: -50% 0;
+  display: grid;
+  justify-items: center;
+  gap: 9px;
+}
+
+.porto-drone__btn {
+  min-height: 44px;
+  padding: 0 18px;
+  font-size: 0.9rem;
+}
+
+.porto-drone__hint {
+  margin: 0;
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: var(--p-porcelain);
+  text-shadow: 0 1px 5px rgb(0 0 0 / 0.8);
+  white-space: nowrap;
+}
+
+/* Discovery postcard ------------------------------------------------------------- */
+
+.porto-toasts {
+  position: absolute;
+  z-index: 26;
+  top: calc(var(--p-safe-top) + 72px);
+  left: 50%;
+  translate: -50% 0;
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+  width: min(430px, calc(100vw - 24px));
+  pointer-events: none;
+}
+
+.porto-postcard {
+  position: relative;
+  display: flex;
+  gap: 15px;
+  padding: 21px 18px 16px;
+  overflow: hidden;
+  border-radius: 14px;
+  background: var(--p-porcelain);
+  color: #10283f;
+  box-shadow: 0 22px 46px -20px rgb(0 0 0 / 0.75);
+  animation: porto-postcard 6.5s var(--p-ease-out) both;
+}
+
+/* Azulejo frieze along the top edge. */
+.porto-postcard::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto;
+  height: 8px;
+  background:
+    radial-gradient(circle at 4px 0, var(--p-cobalt) 2.6px, transparent 3px) 0 0 / 16px 8px,
+    radial-gradient(circle at 12px 8px, var(--p-azure) 3.6px, transparent 4px) 0 0 / 16px 8px,
+    #dfe8f2;
+  border-bottom: 1.5px solid var(--p-cobalt);
+}
+
+.porto-postcard__body {
+  min-width: 0;
+}
+
+.porto-postcard__eyebrow {
+  margin: 0;
+  font-family: var(--p-font-mono);
+  font-size: 0.64rem;
+  font-weight: 600;
+  color: var(--p-cobalt);
+}
+
+.porto-postcard__name {
+  margin: 3px 0 5px;
+  font-family: var(--p-font-display);
+  font-size: 1.24rem;
+  font-weight: 700;
+  line-height: 1.15;
+}
+
+.porto-postcard__fact {
+  margin: 0;
+  font-size: 0.84rem;
+  line-height: 1.45;
+  color: #37506a;
+}
+
+.porto-notice {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  margin: 0;
+  padding: 10px 16px;
+  border-radius: var(--p-r-pill);
+  font-size: 0.84rem;
+  font-weight: 600;
+  animation: porto-rise 0.4s var(--p-ease-out) both;
+}
+
+.porto-notice svg {
+  flex: none;
+  color: #f08a62;
+}
+
+@keyframes porto-rise {
+  from {
+    opacity: 0;
+    transform: translateY(18px);
+  }
+}
+
+@keyframes porto-postcard {
+  0% {
+    opacity: 0;
+    transform: translateY(-26px) rotate(-1.4deg);
+  }
+  7%,
+  94% {
+    opacity: 1;
+    transform: none;
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-14px);
+  }
+}
+
+/* Touch pad ----------------------------------------------------------------------- */
+
+.porto-pad {
+  display: grid;
+  justify-items: end;
+  gap: 14px;
+  /* The gaps between buttons stay click-through. */
+  pointer-events: none !important;
+}
+
+.porto-pad__row,
+.porto-pad__stack {
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+}
+
+.porto-pad__stack {
+  flex-direction: column;
+}
+
+.porto-pad .tc-btn {
+  pointer-events: auto;
+}
+
+.porto-pad .tc-btn--action {
+  --tc-size: 50px;
+}
+
+@media (max-width: 420px) {
+  .porto-pad {
+    gap: 10px;
+  }
+
+  .porto-pad__row,
+  .porto-pad__stack {
+    gap: 8px;
+  }
+
+  .porto-pad .tc-btn--action {
+    --tc-size: 44px;
+  }
+
+  .porto-pad .tc-btn--hold[data-size='sm'] {
+    --tc-size: 54px;
+  }
+
+  .porto-pad .tc-btn--hold[data-size='lg'] {
+    --tc-size: 76px;
+  }
+}
+
+@media (pointer: coarse) {
+  .porto-radar {
+    top: calc(var(--p-safe-top) + 100px);
+    bottom: auto;
+    left: calc(var(--p-safe-left) + 12px);
+    width: 100px;
+    height: 100px;
+  }
+
+  .porto-status {
+    top: calc(var(--p-safe-top) + 100px);
+    right: calc(var(--p-safe-right) + 12px);
+    bottom: auto;
+    width: 218px;
+  }
+
+  .porto-dash {
+    padding: 8px 14px;
+  }
+
+  .porto-dash__speed {
+    font-size: 1.9rem;
+  }
+
+  .porto-delivery {
+    min-height: 46px;
+    padding: 5px 12px;
+  }
+
+  .porto-delivery--start > svg:last-child {
+    display: none;
+  }
+
+  .porto-toasts {
+    top: calc(var(--p-safe-top) + 232px);
+  }
+
+  .porto-drone {
+    bottom: calc(var(--p-safe-bottom) + 224px);
+  }
+}
+
+/* Small landscape phones: the switch button keeps its icon, the pills keep their words. */
+@media (max-width: 760px) {
+  .porto .pill-btn--switch .pill-btn__value {
+    display: none;
+  }
+}
+
+@media (min-width: 621px) and (max-width: 760px) {
+  .porto .shell-bar {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+
+  .porto .hud-pill__icon {
+    display: none;
+  }
+}
+
+@media (max-width: 1040px) {
+  .porto .hud-pill__label {
+    display: none;
+  }
+}
+
+/* Landscape phones: one-row top bar, so everything moves up. */
+@media (pointer: coarse) and (max-height: 480px) {
+  .porto-radar,
+  .porto-status {
+    top: calc(var(--p-safe-top) + 64px);
+  }
+
+  .porto-toasts {
+    top: calc(var(--p-safe-top) + 62px);
+    width: min(360px, calc(100vw - 480px));
+  }
+
+  .porto-postcard__tile {
+    display: none;
+  }
+
+  .porto-postcard {
+    padding: 17px 14px 12px;
+  }
+
+  .porto-drone {
+    bottom: calc(var(--p-safe-bottom) + 18px);
+  }
+
+  .porto-pad {
+    grid-auto-flow: column;
+    align-items: end;
+  }
+
+  .porto-pad__row:first-child {
+    flex-direction: column;
+    gap: 7px;
+  }
+
+  .porto-pad .tc-btn--action {
+    --tc-size: 44px;
+  }
+
+  .porto-status {
+    width: 200px;
+  }
+}
+
+/* Fast travel ----------------------------------------------------------------------- */
+
+.porto-sheet {
+  width: min(880px, calc(100vw - 32px));
+  max-width: none;
+  max-height: min(92dvh, 720px);
+  margin: auto;
+  padding: 0;
+  border: 0;
+  border-radius: var(--p-r-lg);
+  background: transparent;
+  color: var(--p-ink);
+  overflow: hidden;
+  touch-action: auto;
+}
+
+.porto-sheet[open] {
+  display: flex;
+  animation: porto-rise 0.35s var(--p-ease-out);
+}
+
+.porto-sheet::backdrop {
+  background: rgb(4 13 23 / 0.58);
+}
+
+.porto-sheet__panel {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  padding: 20px 22px 22px;
+  border: 1px solid var(--p-line);
+  border-radius: var(--p-r-lg);
+  background: #0b1e30;
+}
+
+.porto-sheet__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  margin-bottom: 14px;
+}
+
+.porto-sheet__title {
+  margin: 4px 0 0;
+  font-family: var(--p-font-display);
+  font-size: 1.6rem;
+  line-height: 1.1;
+}
+
+.porto-sheet__grid {
+  display: grid;
+  grid-template-columns: minmax(0, 0.92fr) minmax(0, 1fr);
+  grid-auto-rows: max-content; /* the chart clips itself, so auto rows would crush it */
+  gap: 20px;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+}
+
+.porto-chart {
+  position: relative;
+  align-self: start;
+  overflow: hidden;
+  border-radius: 16px;
+  box-shadow: 0 0 0 1px var(--p-line-strong);
+}
+
+.porto-chart__canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.porto-chart__river {
+  position: absolute;
+  top: 58%;
+  left: 8%;
+  font-family: var(--p-font-display);
+  font-size: 0.86rem;
+  font-style: italic;
+  color: rgb(247 244 236 / 0.82);
+  pointer-events: none;
+}
+
+.porto-chart__pin {
+  position: absolute;
+  translate: -50% -50%;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 2px solid #0b1e30;
+  border-radius: 50%;
+  background: var(--p-gold);
+  color: #2a1705;
+  font-family: var(--p-font-mono);
+  font-size: 0.74rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: transform 0.2s var(--p-spring);
+}
+
+.porto-chart__pin:hover {
+  transform: scale(1.18);
+}
+
+.porto-chart__pin[data-found] {
+  background: var(--p-seafoam);
+  color: #03231e;
+}
+
+.porto-chart__you {
+  position: absolute;
+  translate: -50% -50%;
+  width: 0;
+  height: 0;
+  border: 8px solid transparent;
+  border-top-width: 0;
+  border-bottom: 18px solid #fff;
+  filter: drop-shadow(0 0 2px #000);
+  pointer-events: none;
+}
+
+.porto-places {
+  display: grid;
+  align-content: start;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.porto-place {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  width: 100%;
+  min-height: 54px;
+  padding: 7px 14px 7px 9px;
+  border: 1px solid transparent;
+  border-radius: 14px;
+  background: rgb(247 244 236 / 0.05);
+  color: var(--p-ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color 0.18s ease,
+    border-color 0.18s ease;
+}
+
+.porto-place:hover {
+  border-color: var(--p-line-strong);
+  background: rgb(247 244 236 / 0.1);
+}
+
+.porto-place > svg {
+  flex: none;
+  color: var(--p-ink-mute);
+}
+
+.porto-place:hover > svg {
+  color: var(--p-azure);
+}
+
+.porto-place__no {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: var(--p-gold);
+  color: #2a1705;
+  font-size: 0.8rem;
+}
+
+.porto-place[data-found] .porto-place__no {
+  background: var(--p-seafoam);
+  color: #03231e;
+}
+
+.porto-place__text {
+  flex: 1;
+  display: grid;
+  min-width: 0;
+}
+
+.porto-place__text strong {
+  font-size: 0.9rem;
+  line-height: 1.25;
+}
+
+.porto-place__text small {
+  font-size: 0.75rem;
+  color: var(--p-ink-soft);
+}
+
+@media (max-width: 680px) {
+  .porto-sheet {
+    width: 100vw;
+    max-height: 86dvh;
+    margin: auto 0 0;
+    border-radius: var(--p-r-lg) var(--p-r-lg) 0 0;
+  }
+
+  .porto-sheet__panel {
+    padding: 18px 16px calc(var(--p-safe-bottom) + 16px);
+    border-radius: inherit;
+  }
+
+  .porto-sheet__grid {
+    grid-template-columns: 1fr;
+    gap: 14px;
+  }
+
+  .porto-chart {
+    width: min(100%, 250px);
+    justify-self: center;
+  }
+}
+
+/* Landscape phones: the whole chart stays in view while the list scrolls. */
+@media (max-height: 480px) and (min-width: 681px) {
+  .porto-sheet__grid {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .porto-chart {
+    position: sticky;
+    top: 0;
+    height: calc(100dvh - 146px);
+  }
+}

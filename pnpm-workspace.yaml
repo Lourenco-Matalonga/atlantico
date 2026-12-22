@@ -1,0 +1,5 @@
+# Own workspace root: keeps this app isolated from the parent workspace.
+packages:
+  - "."
+allowBuilds:
+  esbuild: true
