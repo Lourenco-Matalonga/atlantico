@@ -7,16 +7,27 @@ export const WAVE_UNIFORM_GLSL = /* glsl */ `
 uniform float uAmp;
 uniform float uWidth;
 uniform float uPower;
-uniform float uBreakX;
-uniform float uPeakX;
+uniform float uBreakRight;
+uniform float uBreakLeft;
 uniform float uHollow;
-uniform float uChannelX;
+uniform float uChannelRight;
+uniform float uChannelLeft;
 uniform float uFlow;
 uniform float uTime;
 `;
 
 export const WAVE_GLSL = /* glsl */ `
 float bell(float v) { return exp(-v * v); }
+
+float wavePocket(float x) {
+  float across = 2.0 * x - uBreakRight - uBreakLeft;
+  return 0.5 * (uBreakLeft - uBreakRight + sqrt(across * across + 576.0));
+}
+
+float waveLineX(float dir, float q) {
+  float reach = max(2.0 * q + uBreakRight - uBreakLeft, 24.0);
+  return 0.5 * (uBreakRight + uBreakLeft + dir * sqrt(reach * reach - 576.0));
+}
 
 float waveSwellSize(float q) {
   float collapse = mix(0.5, 1.0, smoothstep(-36.0, 5.0, q));
@@ -26,7 +37,9 @@ float waveSwellSize(float q) {
 }
 
 float waveChannel(float x) {
-  return 1.0 - 0.8 * smoothstep(uChannelX - 40.0, uChannelX + 190.0, x);
+  float right = smoothstep(uChannelRight - 40.0, uChannelRight + 190.0, x);
+  float left = smoothstep(-uChannelLeft - 40.0, -uChannelLeft + 190.0, -x);
+  return 1.0 - 0.8 * (right + left);
 }
 
 float waveWidth(float q) {
@@ -34,8 +47,8 @@ float waveWidth(float q) {
 }
 
 float waveCrestZ(float x) {
-  float q = (x - uBreakX - 20.0) / 85.0;
-  return 9.0 * (sqrt(1.0 + q * q) - 1.0);
+  float bow = x / 80.0;
+  return 10.0 * (sqrt(1.0 + bow * bow) - 1.0);
 }
 
 float waveProfile(float d, float width, float power) {
@@ -47,7 +60,7 @@ float waveProfile(float d, float width, float power) {
 }
 
 float waveFoam(float x, float z) {
-  float q = x - uBreakX;
+  float q = wavePocket(x);
   float d = waveCrestZ(x) - z;
   float width = waveWidth(q);
   float front = 1.0 - smoothstep(-12.0, 1.0, q + 5.0 * abs(d / width - 0.55));
@@ -59,7 +72,7 @@ float waveFoam(float x, float z) {
 }
 
 float waveHeight(float x, float z) {
-  float q = x - uBreakX;
+  float q = wavePocket(x);
   float d = waveCrestZ(x) - z;
   float width = waveWidth(q);
   float channel = waveChannel(x);
@@ -67,33 +80,35 @@ float waveHeight(float x, float z) {
   float h = size * waveProfile(d, width, uPower);
   float broken = (1.0 - smoothstep(-30.0, 2.0, q)) * smoothstep(0.22, 0.5, channel);
   h += size * 0.32 * broken * bell((d / width - 0.72) / 0.34);
-  float e = d + 0.46 * (x - uPeakX);
-  h += size * 0.24 * bell(e / (0.62 * uWidth)) * (1.0 - smoothstep(-46.0, -9.0, d)) * bell((x - uPeakX) / 190.0);
+  float e = d + 0.46 * (q - 30.0);
+  h += size * 0.24 * bell(e / (0.62 * uWidth)) * (1.0 - smoothstep(-46.0, -9.0, d)) * bell((q - 30.0) / 190.0);
   h += uAmp * 0.4 * bell((d + 235.0) / 40.0);
   h += uAmp * 0.045 * sin(0.043 * d) * (1.0 - smoothstep(-320.0, -90.0, d));
   float zg = z - uFlow;
   float near = bell((q - 30.0) / 190.0);
   h += near * (0.1 * sin(0.52 * x + 0.33 * zg) + 0.08 * sin(0.87 * zg - 0.24 * x + 1.7) + 0.05 * sin(1.13 * x - 0.71 * zg + 0.6));
   float churn = broken * smoothstep(-8.0, 4.0, d) * (1.0 - smoothstep(width, width + 22.0, d));
-  h += churn * near * (1.5 * sin(0.31 * x + 0.8 * uTime) * sin(0.27 * zg) + 0.7 * sin(0.83 * x - 0.6 * zg));
+  h += churn * (1.7 * sin(0.19 * x + 0.9 * uTime) * sin(0.23 * zg + 0.7) + 1.3 * sin(0.37 * x - 0.7 * uTime) * sin(0.33 * zg) + 0.7 * sin(0.83 * x - 0.6 * zg));
   return h;
 }
 
 float lipThrow(float x) {
-  float q = x - uBreakX;
-  return (1.0 - smoothstep(0.5 * uHollow, 1.2 * uHollow, q)) * smoothstep(0.6, 0.85, waveChannel(x));
+  float q = wavePocket(x);
+  return (1.0 - smoothstep(0.62 * uHollow, 1.3 * uHollow, q)) * smoothstep(0.6, 0.85, waveChannel(x));
 }
 
 float lipOut(float x, float s) {
-  return s * lipThrow(x) * 0.64 * waveWidth(x - uBreakX);
+  return s * lipThrow(x) * 0.64 * waveWidth(wavePocket(x));
 }
 
 float lipHeightAt(float x, float s) {
   float crest = waveCrestZ(x);
-  float width = waveWidth(x - uBreakX);
+  float width = waveWidth(wavePocket(x));
   float top = waveHeight(x, crest + 0.03 * width);
   float land = waveHeight(x, crest - 0.64 * width);
   float thrown = s * lipThrow(x);
-  return top + 0.08 * (top - land) * thrown * (1.0 - thrown) - (top - land) * thrown * thrown;
+  float jet = 1.0 - thrown * thrown;
+  float arch = mix(jet, sqrt(max(jet, 0.0)), 0.55);
+  return land + (top - land) * (arch + 0.1 * thrown * (1.0 - thrown));
 }
 `;

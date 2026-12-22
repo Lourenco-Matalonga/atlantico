@@ -18,7 +18,20 @@ export interface PortoAudioParams {
   isCobblestone: boolean;
   /** Drone flyover camera: motor fades out, rotors + high wind fade in. */
   isFlying: boolean;
+  /** What is under the bonnet; `none` on foot. */
+  motor: 'scooter' | 'car' | 'sport' | 'truck' | 'none';
+  /** 0..1 — how close the nearest police siren is. */
+  siren: number;
 }
+
+/** Each motor as a variation on the scooter's: pitch, brightness and weight. */
+const MOTORS: Record<PortoAudioParams['motor'], { pitch: number; bright: number; level: number; chug: number }> = {
+  scooter: { pitch: 1, bright: 1, level: 1, chug: 1 },
+  car: { pitch: 1.12, bright: 0.72, level: 0.8, chug: 0.35 },
+  sport: { pitch: 1.75, bright: 1.7, level: 1, chug: 0.5 },
+  truck: { pitch: 0.62, bright: 0.6, level: 1.35, chug: 1.1 },
+  none: { pitch: 1, bright: 1, level: 0, chug: 0 },
+};
 
 export interface NazareAudioParams {
   speedKmh: number;
@@ -56,6 +69,7 @@ interface PortoGraph extends LoopGraph {
   droneA: OscillatorNode;
   droneB: OscillatorNode;
   droneGain: GainNode;
+  sirenGain: GainNode;
 }
 
 interface NazareGraph extends LoopGraph {
@@ -218,19 +232,20 @@ export class SoundEngine {
       const speed = Math.min(Math.max(params.speedKmh, 0) / 60, 1.3);
       const throttle = clamp01(params.throttle);
       const riding = params.isFlying ? 0 : 1;
+      const motor = MOTORS[params.motor];
 
       // Motor: CVT-style — revs jump with throttle, then climb with road speed.
-      const hz = 34 + 46 * Math.pow(speed, 0.8) + 20 * throttle;
+      const hz = (34 + 46 * Math.pow(speed, 0.8) + 20 * throttle) * motor.pitch;
       g.motorA.frequency.setTargetAtTime(hz, now, SMOOTH);
       g.motorB.frequency.setTargetAtTime(hz * 2.005, now, SMOOTH);
       g.motorSub.frequency.setTargetAtTime(hz * 0.5, now, SMOOTH);
-      g.motorFilter.frequency.setTargetAtTime(280 + 760 * throttle + 420 * speed, now, SMOOTH);
-      const motorLevel = riding * (0.085 + 0.075 * throttle + 0.04 * Math.min(speed, 1));
+      g.motorFilter.frequency.setTargetAtTime((280 + 760 * throttle + 420 * speed) * motor.bright, now, SMOOTH);
+      const motorLevel = riding * motor.level * (0.085 + 0.075 * throttle + 0.04 * Math.min(speed, 1));
       g.motorGain.gain.setTargetAtTime(motorLevel, now, SMOOTH);
       // Idle "putt-putt" that smooths out into a hum as revs rise.
       g.chug.frequency.setTargetAtTime(hz * 0.5, now, SMOOTH);
       g.chugDepth.gain.setTargetAtTime(
-        motorLevel * (0.5 - 0.36 * Math.min(speed, 1)),
+        motorLevel * motor.chug * (0.5 - 0.36 * Math.min(speed, 1)),
         now,
         SMOOTH,
       );
@@ -254,6 +269,9 @@ export class SoundEngine {
       g.droneGain.gain.setTargetAtTime(params.isFlying ? 0.028 : 0, now, 0.25);
       g.droneA.frequency.setTargetAtTime(168 + 26 * speed, now, 0.2);
       g.droneB.frequency.setTargetAtTime(173.5 + 27 * speed, now, 0.2);
+
+      // Police siren: quiet even right behind you, gone when they are.
+      g.sirenGain.gain.setTargetAtTime(0.045 * clamp01(params.siren) ** 1.5, now, 0.25);
     });
   }
 
@@ -298,27 +316,141 @@ export class SoundEngine {
     });
   }
 
-  /** Upbeat G-major run + held chord: delivery done! */
-  playDeliveryComplete(): void {
+  /** A shoe on stone. */
+  playFootstep(running: boolean): void {
     this.oneShot((ctx, out) => {
-      const t0 = ctx.currentTime + 0.01;
-      const run = [392, 493.88, 587.33, 783.99, 987.77, 1174.66];
-      run.forEach((freq, i) => {
-        this.pluck(freq, t0 + i * 0.072, 0.1, 0.42, out, false);
-      });
-      const chordAt = t0 + run.length * 0.072 + 0.04;
-      for (const freq of [783.99, 987.77, 1174.66, 1567.98]) {
-        this.pluck(freq, chordAt, 0.085, 1.5, out, true);
-      }
-      this.tone({
-        type: 'sine',
-        freq: 196,
-        at: chordAt,
-        attack: 0.02,
-        decay: 0.9,
-        gain: 0.12,
+      this.noiseBurst({
+        brown: false,
+        at: ctx.currentTime + 0.003,
+        attack: 0.002,
+        decay: running ? 0.06 : 0.045,
+        gain: running ? 0.05 : 0.028,
+        filterType: 'bandpass',
+        q: 1.1,
+        freq: 620 + Math.random() * 380,
         dest: out,
       });
+    });
+  }
+
+  /** Arcade gunshot: a dry crack, a low thump and a little street echo. */
+  playGunshot(kind: 'pistol' | 'smg'): void {
+    this.oneShot((ctx, out) => {
+      const t0 = ctx.currentTime + 0.003;
+      const heavy = kind === 'pistol';
+      this.noiseBurst({
+        brown: false,
+        at: t0,
+        attack: 0.001,
+        decay: heavy ? 0.13 : 0.07,
+        gain: heavy ? 0.3 : 0.17,
+        filterType: 'lowpass',
+        freq: heavy ? 5200 : 6400,
+        freqTo: 700,
+        sweepTime: 0.1,
+        dest: out,
+      });
+      this.tone({
+        type: 'triangle',
+        freq: heavy ? 210 : 260,
+        glideTo: 58,
+        glideTime: 0.08,
+        at: t0,
+        attack: 0.001,
+        decay: heavy ? 0.12 : 0.06,
+        gain: heavy ? 0.3 : 0.15,
+        dest: out,
+        echo: heavy,
+      });
+    });
+  }
+
+  /** EMP blaster: charge zip, electric crackle and a falling hum. */
+  playEmpBlast(): void {
+    this.oneShot((ctx, out) => {
+      const t0 = ctx.currentTime + 0.003;
+      this.tone({ type: 'sawtooth', freq: 1900, glideTo: 90, glideTime: 0.32, at: t0, attack: 0.004, decay: 0.4, gain: 0.13, dest: out, echo: true });
+      this.tone({ type: 'sine', freq: 150, glideTo: 42, glideTime: 0.4, at: t0, attack: 0.004, decay: 0.5, gain: 0.32, dest: out });
+      for (let i = 0; i < 6; i += 1) {
+        this.noiseBurst({
+          brown: false,
+          at: t0 + 0.03 + i * 0.05 + Math.random() * 0.03,
+          attack: 0.001,
+          decay: 0.035,
+          gain: 0.12 - i * 0.014,
+          filterType: 'highpass',
+          freq: 3200,
+          dest: out,
+        });
+      }
+    });
+  }
+
+  /** Metal on metal. `strength` 0..1. */
+  playImpact(strength: number): void {
+    this.oneShot((ctx, out) => {
+      const t0 = ctx.currentTime + 0.003;
+      const level = 0.12 + 0.3 * clamp01(strength);
+      this.noiseBurst({ brown: true, at: t0, attack: 0.002, decay: 0.28, gain: level * 1.6, filterType: 'lowpass', freq: 1400, freqTo: 160, dest: out });
+      for (const freq of [310, 497, 822]) {
+        this.tone({ type: 'triangle', freq: freq * (0.92 + Math.random() * 0.16), at: t0, attack: 0.001, decay: 0.16, gain: level * 0.22, dest: out });
+      }
+    });
+  }
+
+  /** Someone else leaning on the horn. `closeness` 0..1. */
+  playCarHorn(closeness: number): void {
+    this.oneShot((ctx, out) => {
+      const t0 = ctx.currentTime + 0.005;
+      const filter = this.filter('lowpass', 1500 + 900 * clamp01(closeness), 0.8);
+      filter.connect(out);
+      for (const freq of [349.23, 440]) {
+        this.heldTone({ type: 'sawtooth', freq, at: t0, hold: 0.26, release: 0.05, gain: 0.05 * clamp01(closeness), dest: filter });
+      }
+      this.releaseLater([filter], 0.8);
+    });
+  }
+
+  /** Door shut, or a boot on the footboard. */
+  playCarDoor(): void {
+    this.oneShot((ctx, out) => {
+      const t0 = ctx.currentTime + 0.003;
+      this.tone({ type: 'sine', freq: 132, glideTo: 58, glideTime: 0.09, at: t0, attack: 0.002, decay: 0.13, gain: 0.34, dest: out });
+      this.noiseBurst({ brown: false, at: t0, attack: 0.001, decay: 0.05, gain: 0.1, filterType: 'bandpass', q: 0.9, freq: 1500, dest: out });
+    });
+  }
+
+  /** Two seconds of tumblers and a rising drill, in time with the robbery. */
+  playVaultDrill(): void {
+    this.oneShot((ctx, out) => {
+      const t0 = ctx.currentTime + 0.01;
+      for (let i = 0; i < 13; i += 1) {
+        this.tone({ type: 'square', freq: i % 4 === 3 ? 1480 : 1120, at: t0 + i * 0.16, attack: 0.001, decay: 0.022, gain: 0.035, dest: out });
+      }
+      this.tone({ type: 'sawtooth', freq: 82, glideTo: 190, glideTime: 2.1, at: t0, attack: 0.4, decay: 1.75, gain: 0.03, dest: out });
+    });
+  }
+
+  /** The bolt gives, the door swings, the coins fall. */
+  playVaultCrack(): void {
+    this.oneShot((ctx, out) => {
+      const t0 = ctx.currentTime + 0.005;
+      this.tone({ type: 'sine', freq: 96, glideTo: 40, glideTime: 0.2, at: t0, attack: 0.002, decay: 0.42, gain: 0.45, dest: out });
+      this.noiseBurst({ brown: false, at: t0, attack: 0.001, decay: 0.07, gain: 0.2, filterType: 'bandpass', q: 2, freq: 2100, dest: out });
+      const coins = [1567.98, 1975.53, 2349.32, 2637.02, 3135.96, 2637.02, 3520];
+      coins.forEach((freq, i) => {
+        this.tone({ type: 'sine', freq, at: t0 + 0.16 + i * 0.07, attack: 0.002, decay: 0.3, gain: 0.06, dest: out, echo: true });
+      });
+    });
+  }
+
+  /** Two falling notes: that is that. */
+  playBusted(): void {
+    this.oneShot((ctx, out) => {
+      const t0 = ctx.currentTime + 0.01;
+      this.pluck(293.66, t0, 0.12, 0.7, out, true);
+      this.pluck(220, t0 + 0.2, 0.12, 0.8, out, true);
+      this.pluck(146.83, t0 + 0.42, 0.14, 1.4, out, true);
     });
   }
 
@@ -997,7 +1129,21 @@ export class SoundEngine {
     droneFilter.connect(droneGain);
     droneGain.connect(out);
 
+    // --- police siren: a slow wail between two pitches, softened by the houses ---
+    const siren = this.osc('triangle', 930);
+    const sirenSweep = this.osc('sine', 0.42);
+    const sirenDepth = this.gain(330);
+    const sirenFilter = this.filter('bandpass', 1100, 0.8);
+    const sirenGain = this.gain(0);
+    sirenSweep.connect(sirenDepth);
+    sirenDepth.connect(siren.frequency);
+    siren.connect(sirenFilter);
+    sirenFilter.connect(sirenGain);
+    sirenGain.connect(out);
+
     const sources: AudioScheduledSourceNode[] = [
+      siren,
+      sirenSweep,
       motorA,
       motorB,
       motorSub,
@@ -1036,6 +1182,9 @@ export class SoundEngine {
         riverLfoDepth,
         droneFilter,
         droneGain,
+        sirenDepth,
+        sirenFilter,
+        sirenGain,
       ],
       motorA,
       motorB,
@@ -1052,6 +1201,7 @@ export class SoundEngine {
       droneA,
       droneB,
       droneGain,
+      sirenGain,
     };
   }
 

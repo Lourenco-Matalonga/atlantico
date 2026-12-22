@@ -18,11 +18,3 @@ export function formatDecimal(value: number | null | undefined): string {
 export function formatScore(value: number | null | undefined): string {
   return isPositive(value) && Math.round(value) > 0 ? integer.format(Math.round(value)) : EMPTY_VALUE;
 }
-
-/** `95` → `1:35`. */
-export function formatClock(seconds: number | null | undefined): string {
-  if (!isPositive(seconds)) return EMPTY_VALUE;
-  const total = Math.round(seconds);
-  const minutes = Math.floor(total / 60);
-  return `${minutes}:${String(total % 60).padStart(2, '0')}`;
-}

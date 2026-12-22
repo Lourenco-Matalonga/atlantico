@@ -12,6 +12,13 @@ uniform float uMaxSize;
 varying vec4 vLook;
 varying vec3 vWorld;
 void main() {
+  if (size <= 0.0) {
+    vLook = vec4(0.0);
+    vWorld = position;
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    gl_PointSize = 1.0;
+    return;
+  }
   vLook = look;
   vWorld = position;
   vec4 mv = viewMatrix * vec4(position, 1.0);
@@ -19,7 +26,7 @@ void main() {
   float s = size * uPixels / max(-mv.z, 0.4);
   // Clouds that would swallow the lens thin out instead of covering the screen.
   vLook.x *= clamp(uMaxSize * 1.6 / max(s, 1.0), 0.0, 1.0) * smoothstep(0.6, 3.5, -mv.z);
-  gl_PointSize = min(s, uMaxSize);
+  gl_PointSize = clamp(s, 1.0, uMaxSize);
 }
 `;
 
@@ -32,10 +39,12 @@ void main() {
   float r = length(c);
   if (r > 1.0) discard;
   float n = texture2D(uNoise, gl_PointCoord * 0.31 + vLook.yz).r;
-  float grain = texture2D(uNoise, gl_PointCoord * 0.9 + vLook.zy).a;
   float cloud = smoothstep(1.0, 0.1, r + (n - 0.5) * 1.1);
   // look.w: 0 = billowing cloud, 1 = a handful of separate drops.
-  float drops = smoothstep(0.55, 0.85, grain) * smoothstep(1.0, 0.3, r);
+  vec2 g = gl_PointCoord * 9.0 + vLook.yz * 37.0;
+  vec4 seed = texture2D(uNoise, (floor(g) + 0.5) * 0.137);
+  float drop = length(fract(g) - 0.5 - (seed.gb - 0.5) * 0.5) / (0.1 + 0.26 * fract(seed.r * 7.0));
+  float drops = smoothstep(1.0, 0.35, drop) * step(0.45, fract(seed.r * 13.0)) * smoothstep(1.0, 0.3, r);
   float a = vLook.x * mix(cloud, drops, vLook.w);
   if (a < 0.01) discard;
   float top = clamp(0.5 - c.y * 0.45 + (n - 0.5) * 0.7, 0.0, 1.0);
@@ -264,7 +273,7 @@ export class BoardTrail {
       const point = this.points[i]!;
       point.z += drift * dt;
       point.age += dt;
-      if (point.age < TRAIL_SECONDS && point.z < waveCrestZ(p, point.x) + 4) {
+      if (point.age < TRAIL_SECONDS && point.z < waveCrestZ(point.x) + 4) {
         this.points[write] = point;
         write += 1;
       }

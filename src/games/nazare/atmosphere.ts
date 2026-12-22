@@ -28,19 +28,19 @@ interface MoodLook {
 
 const LOOKS: Record<WeatherMood, MoodLook> = {
   golden: {
-    sun: [0.66, 0.26, 0.7],
+    sun: [0.36, 0.27, 0.86],
     sunColor: '#ffc27a',
     sunPower: 3.1,
-    zenith: '#215a9f',
-    horizon: '#ffbd74',
-    haze: '#e6a772',
+    zenith: '#1d64a6',
+    horizon: '#ffc987',
+    haze: '#e8b48a',
     hazeDensity: 0.00062,
     cloud: 0.4,
-    cloudLight: '#ffd9a6',
-    cloudDark: '#7d7690',
-    deep: '#04182e',
-    mid: '#07505c',
-    glow: '#12c08c',
+    cloudLight: '#ffe2b8',
+    cloudDark: '#8d97a8',
+    deep: '#041a2c',
+    mid: '#0a4c56',
+    glow: '#1cb487',
     glowPower: 0.95,
     ripple: 0.85,
     whitecaps: 0.25,
@@ -50,7 +50,7 @@ const LOOKS: Record<WeatherMood, MoodLook> = {
     exposure: 1.02,
   },
   storm: {
-    sun: [0.5, 0.42, 0.75],
+    sun: [0.3, 0.42, 0.85],
     sunColor: '#c9d6dc',
     sunPower: 1.1,
     zenith: '#3b4a58',
@@ -72,7 +72,7 @@ const LOOKS: Record<WeatherMood, MoodLook> = {
     exposure: 1.05,
   },
   glassy: {
-    sun: [0.34, 0.66, 0.62],
+    sun: [0.24, 0.62, 0.7],
     sunColor: '#fff3dc',
     sunPower: 3.2,
     zenith: '#1a62bb',
@@ -140,7 +140,10 @@ uniform float uUnder;
 vec3 skyGradient(vec3 dir) {
   float up = max(dir.y, 0.0);
   float sun = max(dot(dir, uSunDir), 0.0);
-  vec3 c = mix(uHorizon, uZenith, pow(up, 0.52));
+  float rise = pow(up, 0.52);
+  vec3 c = mix(uHorizon, uZenith, rise);
+  // Between a warm horizon and a blue zenith a clear sky passes through pale green, not mauve.
+  c += vec3(-0.1, 0.15, 0.02) * rise * (1.0 - rise) * (1.0 - uCloud * uCloud);
   c = mix(uHaze, c, smoothstep(0.0, 0.16, up));
   float clear = 1.0 - 0.75 * uCloud * uCloud;
   c += uSunColor * (0.16 * pow(sun, 5.0) + 0.3 * pow(sun, 40.0)) * clear;

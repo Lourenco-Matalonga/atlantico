@@ -1,128 +1,87 @@
-/** Scooter Porto — domain types shared by the pure simulation, the 3D world and the HUD. */
+/** Scooter Porto — domain types shared by the pure simulation, the 3D map and the HUD. */
+
+/** `[longitude, latitude]` in degrees (GeoJSON order). */
+export type LngLat = readonly [lng: number, lat: number];
 
 export type LightingMood = 'golden' | 'noon' | 'dusk';
-export type CameraMode = 'chase' | 'fpv' | 'flyover';
-export type DeckLevel = 'ground' | 'lower_bridge' | 'upper_bridge';
-export type SurfaceKind = 'cobble' | 'asphalt' | 'grass' | 'water';
+export type MapView = 'satellite' | 'vector';
+export type RideCamera = 'chase' | 'wide';
+/** `intro` = opening orbit, `ride` = in the city on foot or at a wheel, `drone` = free flight. */
+export type PortoPhase = 'intro' | 'ride' | 'drone';
+/** `offline` = no map tiles arrived; the page keeps retrying. */
+export type MapStatus = 'loading' | 'ready' | 'offline';
 
 export type PortoLandmarkId =
   | 'ribeira'
-  | 'dom-luis-lower'
-  | 'dom-luis-upper'
+  | 'dom-luis'
   | 'se-porto'
   | 'sao-bento'
   | 'clerigos'
   | 'livraria-lello'
-  | 'gaia-cellars';
+  | 'gaia-cellars'
+  | 'foz-douro';
 
-export interface PortoLandmark {
-  id: PortoLandmarkId;
+export type PortoDestinationId = 'casa-da-musica' | 'parque-da-cidade' | 'matosinhos' | 'dragao';
+export type PortoPlaceId = PortoLandmarkId | PortoDestinationId;
+
+export interface PortoPlace<Id extends PortoPlaceId = PortoPlaceId> {
+  id: Id;
   name: string;
-  /** Fits a map label or an arrow caption. */
-  shortName: string;
   subtitle: string;
-  district: string;
-  /** One authentic sentence for the discovery postcard. */
-  fact: string;
-  x: number;
-  z: number;
-  deck: DeckLevel;
-  /** Heading the scooter faces after a fast travel (radians, see `ScooterState.heading`). */
-  spawnHeading: number;
+  /** Where the place is. */
+  at: LngLat;
+  /** Nearest rideable street, where fast travel puts the player. */
+  spawn: LngLat;
+  /** Compass bearing the player faces after fast travel. */
+  spawnBearing: number;
+  /** Ground height at the spawn, used until the terrain there has streamed in. */
+  elevationM: number;
 }
 
-export interface ScooterInput {
-  /** 0..1 */
-  throttle: number;
-  /** 0..1 — brakes, then reverses once stopped. */
-  brake: number;
-  /** -1 = full left, +1 = full right. */
-  steer: number;
-  boost: boolean;
-  hop: boolean;
+// ------------------------------------------------------------------------ sandbox
+
+export type PlayerMode = 'foot' | 'drive';
+export type VehicleId = 'scooter' | 'supercar' | 'taxi' | 'superbike' | 'armored' | 'police';
+export type OutfitId = 'ribeira' | 'heist' | 'porto-kit' | 'surfer' | 'biker' | 'neon';
+export type HeadgearId = 'none' | 'cap' | 'helmet' | 'shades' | 'mask';
+export type GearId = 'unarmed' | 'pistol' | 'smg' | 'emp';
+export type HeistId = 'banco-aliados' | 'ourivesaria-catarina' | 'caves-tesouro' | 'cofre-sao-bento' | 'foz-marina';
+
+/** What the player wears. `topColor` null = the outfit's own colour. */
+export interface Look {
+  outfit: OutfitId;
+  topColor: string | null;
+  headgear: HeadgearId;
 }
 
-/**
- * World axes: +x east, +y up, +z south (the Douro flows along x).
- * Heading `h` faces `(sin h, cos h)` in (x, z), i.e. it is a three.js `rotation.y`
- * for a model that looks down +z.
- */
-export interface ScooterState {
-  x: number;
-  y: number;
-  z: number;
-  heading: number;
-  /** Signed forward speed, m/s. */
-  speed: number;
-  /** Vertical speed while airborne, m/s. */
-  vy: number;
-  airborne: boolean;
-  /** Smoothed handlebar position, -1..1. */
-  steer: number;
-  /** Roll into the corner, radians. Positive = leaning right. */
-  lean: number;
-  /** Weight transfer, radians. Positive = nose up (squat), negative = brake dive. */
-  pitch: number;
-  /** Road grade under the wheels, radians. Positive = climbing. */
-  slope: number;
-  /** Suspension travel, metres (cobble chatter + landings). */
-  suspension: number;
-  /** Total wheel rotation, radians. */
-  wheelSpin: number;
-  deck: DeckLevel;
-  surface: SurfaceKind;
-  /** Strength of a wall hit that began this step (m/s into the wall), else 0. */
-  impact: number;
-  /** True while sliding along an obstacle. */
-  scraping: boolean;
-  /** Odometer, metres. */
-  distance: number;
-  /** Times the rider has been fished out of the Douro. */
-  recoveries: number;
-  safeX: number;
-  safeY: number;
-  safeZ: number;
-  safeHeading: number;
+/** Everything the corner HUD shows about the sandbox. */
+export interface SandboxHud {
+  mode: PlayerMode;
+  /** The vehicle under the player, or null on foot. */
+  vehicle: VehicleId | null;
+  cashEur: number;
+  /** 0..5 */
+  stars: number;
+  /** 0..1: how close the player is to shaking the police off. */
+  escape: number;
+  /** 0..1: how close the police are to an arrest. */
+  pinned: number;
+  gear: GearId;
+  /** A vehicle within reach, while on foot. */
+  enter: { vehicle: VehicleId; steal: boolean } | null;
+  /** A robbery within reach or under way (`progress` 0..1). */
+  rob: { name: string; amountEur: number; progress: number } | null;
 }
 
-/** Oriented box obstacle. `rotation` is a three.js `rotation.y`; 0 / undefined = axis aligned. */
-export interface ColliderBox {
-  x: number;
-  z: number;
-  halfX: number;
-  halfZ: number;
-  rotation?: number;
-  minY: number;
-  maxY: number;
-}
-
-export interface DeliveryState {
-  status: 'idle' | 'active' | 'complete';
-  /** Index of the stop being driven to (0-based). */
-  stopIndex: number;
-  totalStops: number;
-  elapsedSec: number;
-  targetId: PortoLandmarkId | null;
-  lastTimeSec: number | null;
-  isNewBest: boolean;
-}
-
-export interface PortoHudSnapshot {
-  /** `intro` = opening flyover, `drone` = free flight, `ride` = on the scooter. */
-  phase: 'intro' | 'drone' | 'ride';
-  cameraMode: CameraMode;
+export interface PortoHudSnapshot extends SandboxHud {
+  phase: PortoPhase;
+  camera: RideCamera;
   mood: LightingMood;
+  view: MapView;
+  status: MapStatus;
   speedKmh: number;
   elevationM: number;
   district: string;
   boosting: boolean;
-  x: number;
-  z: number;
-  heading: number;
   discovered: readonly PortoLandmarkId[];
-  delivery: DeliveryState;
-  /** Metres to the active delivery stop. */
-  targetDistanceM: number | null;
-  /** Angle to the stop relative to the view, radians, clockwise-positive. */
-  targetBearing: number | null;
 }

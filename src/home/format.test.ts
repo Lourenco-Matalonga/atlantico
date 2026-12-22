@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { EMPTY_VALUE, formatClock, formatDecimal, formatScore } from './format';
+import { EMPTY_VALUE, formatDecimal, formatScore } from './format';
 
 describe('formatDecimal', () => {
   it('shows an em dash for nothing-yet values', () => {
@@ -25,14 +25,5 @@ describe('formatScore', () => {
     expect(formatScore(48210)).toBe('48,210');
     expect(formatScore(0)).toBe(EMPTY_VALUE);
     expect(formatScore(0.2)).toBe(EMPTY_VALUE);
-  });
-});
-
-describe('formatClock', () => {
-  it('renders m:ss', () => {
-    expect(formatClock(95)).toBe('1:35');
-    expect(formatClock(59.6)).toBe('1:00');
-    expect(formatClock(7)).toBe('0:07');
-    expect(formatClock(null)).toBe(EMPTY_VALUE);
   });
 });

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { Camera, CloudLightning, Droplets, Hand, RotateCcw, Sun, Sunset, Trophy, Waves } from 'lucide-react';
+import { ArrowDown, ArrowLeft, ArrowRight, Camera, CloudLightning, RotateCcw, Sun, Sunset, Trophy, Waves, Zap } from 'lucide-react';
 import { soundEngine } from '../../shared/audio';
 import { GameShell, GameStage, HudPill, type ControlsHelp } from '../../shared/components/GameShell';
 import {
@@ -10,9 +10,10 @@ import {
 } from '../../shared/components/TouchControls';
 import { isTouchDevice } from '../../shared/quality';
 import type { GameComponentProps } from '../../shared/types';
-import { NazareEngine, POCKET_BAR, type NazareSession } from './NazareEngine';
+import { NazareEngine, type NazareSession } from './NazareEngine';
 import type {
   NazareHudSnapshot,
+  RideDirection,
   RideSummary,
   SurfCameraMode,
   SurfEvent,
@@ -24,22 +25,22 @@ import './nazare.css';
 
 const CONTROLS: ControlsHelp = {
   desktop: [
-    { keys: ['Space'], action: 'Release the rope / tow the next wave' },
-    { keys: ['A', 'D', '←', '→'], action: 'Carve down / up the face' },
-    { keys: ['W', '↑'], action: 'Lean in: drop and race ahead' },
-    { keys: ['S', '↓'], action: 'Stall: climb and let the lip catch up' },
-    { keys: ['Shift'], action: 'Tuck in the barrel, pump on the face' },
+    { keys: ['A', 'D', '←', '→'], action: 'Turn left / right. On the rope: pick your wall' },
+    { keys: ['Space', 'W'], action: 'Drop in' },
+    { keys: ['W', '↑'], action: 'Lean forward: down the face, faster' },
+    { keys: ['S', '↓'], action: 'Lean back: climb to the lip, stall for the barrel' },
+    { keys: ['Shift'], action: 'Pump, or grab the rail in the barrel for more points' },
     { keys: ['C'], action: 'Camera: chase, barrel, heli' },
-    { keys: ['R'], action: 'Next wave, right now' },
+    { keys: ['R'], action: 'Next wave' },
   ],
   mobile: [
-    { keys: ['RELEASE'], action: 'Let go of the rope' },
-    { keys: ['Left stick'], action: 'Carve, drop (up) and stall (down)' },
-    { keys: ['TUCK'], action: 'Hold inside the barrel or to pump' },
+    { keys: ['Left stick'], action: 'Left and right turn, up drops, down climbs' },
+    { keys: ['Drop In'], action: 'Let go of the rope' },
+    { keys: ['Pump'], action: 'Hold for speed, or to grab the rail in the barrel' },
     { keys: ['Cam'], action: 'Change camera' },
     { keys: ['New'], action: 'Skip to the next wave' },
   ],
-  tip: 'Release in the green. Stall until the lip throws over you, hold tuck, then lean forward to shoot out before it closes.',
+  tip: 'The peak breaks both ways: left runs at the lighthouse, right down the open wall. When the lip throws over you, you tuck by yourself.',
 };
 
 const WEATHER: Record<WeatherMood, { label: string; next: WeatherMood }> = {
@@ -50,17 +51,16 @@ const WEATHER: Record<WeatherMood, { label: string; next: WeatherMood }> = {
 
 const CAMERA_LABEL: Record<SurfCameraMode, string> = { chase: 'Chase', barrel: 'Barrel', heli: 'Heli' };
 
-const WIPEOUT_COPY: Record<WipeoutCause, { title: string; tip: string }> = {
-  whitewater: { title: 'Caught by the whitewater', tip: 'Turn back up the face before the flats: steep water is fast water.' },
-  closeout: { title: 'The tube closed on you', tip: 'Three to six seconds is plenty. Lean forward and drive out while you can see daylight.' },
-  lip: { title: 'The lip landed on you', tip: 'Hold tuck the moment the roof comes over.' },
-  pearl: { title: 'Nose under at the bottom', tip: 'Ease off the forward lean before you reach the trough.' },
+const WIPEOUT_COPY: Record<WipeoutCause, string> = {
+  whitewater: 'Caught by the whitewater',
+  closeout: 'The tube closed on you',
 };
 
 /** Long enough to watch the splash, short enough to go straight again. */
 const CARD_DELAY_MS = { wipeout: 1500, complete: 1100 } as const;
 const MOMENT_MS = 1500;
-const COACHED_WAVES = 3;
+/** Let go now and the drop lands right in the pocket. */
+const HOT_DROP = 0.7;
 
 const FIRST_FRAME: NazareHudSnapshot = {
   phase: 'tow',
@@ -71,18 +71,13 @@ const FIRST_FRAME: NazareHudSnapshot = {
   speedKmh: 0,
   score: 0,
   multiplier: 1,
+  direction: 'peak',
   towSweetSpot: 0,
-  pocketPosition: 1,
-  barrelStart: 0.1,
-  barrelEnd: 0.35,
-  faceProgress: 1,
+  bar: { foamFrom: 0.5, foamTo: 0.5, leftBarrel: 0.4, rightBarrel: 0.5, barrelWidth: 0.1, surfer: 0.5 },
   inBarrel: false,
   barrelDepth: 0,
   barrelRun: 0,
-  barrelTime: 0,
-  needsTuck: false,
-  closing: false,
-  summary: null,
+  danger: false,
 };
 
 interface Moment {
@@ -101,17 +96,16 @@ interface Scorecard {
 
 function describeMoment(event: SurfEvent): Omit<Moment, 'id'> | null {
   switch (event.type) {
-    case 'release': {
-      if (event.auto) return { text: 'Rope let go', bonus: 0, tone: 'azure' };
-      if (event.sweetSpot > 0.85) return { text: 'Perfect release', bonus: 0, tone: 'gold' };
-      return { text: event.sweetSpot > 0.45 ? 'Clean release' : 'You’re on your own', bonus: 0, tone: 'azure' };
-    }
+    case 'release':
+      return !event.auto && event.sweetSpot > 0.85 ? { text: 'Perfect drop', bonus: 0, tone: 'gold' } : null;
     case 'bottomTurn':
       return { text: 'Bottom turn', bonus: event.bonus, tone: 'azure' };
     case 'snap':
       return { text: 'Off the lip', bonus: event.bonus, tone: 'azure' };
+    case 'cutback':
+      return { text: 'Cutback', bonus: event.bonus, tone: 'azure' };
     case 'barrelExit':
-      return { text: `${event.seconds.toFixed(1)}s barrel, clean out`, bonus: event.bonus, tone: 'gold' };
+      return { text: `${event.seconds.toFixed(1)}s barrel`, bonus: event.bonus, tone: 'gold' };
     case 'barrelEnter':
     case 'wipeout':
     case 'complete':
@@ -151,7 +145,9 @@ export function NazareGame(props: GameComponentProps) {
   const finishRide = useCallback((summary: RideSummary) => {
     const best = latest.current.progress.nazare;
     const roundedWave = Math.round(summary.peakWaveM * 10) / 10;
-    const roundedBarrel = summary.bestBarrelSec >= 0.5 ? Math.round(summary.bestBarrelSec * 10) / 10 : 0;
+    const madeBarrel = summary.outcome === 'complete' || summary.cause !== 'closeout';
+    const roundedBarrel =
+      madeBarrel && summary.bestBarrelSec >= 0.5 ? Math.round(summary.bestBarrelSec * 10) / 10 : 0;
     const earnedWave = summary.outcome === 'complete' || summary.distanceM >= 35;
     const result: Scorecard = {
       summary,
@@ -222,9 +218,9 @@ export function NazareGame(props: GameComponentProps) {
     engineRef.current?.nextWave();
   }, [dropCard]);
 
-  const release = useCallback(() => {
+  const dropIn = useCallback((direction: RideDirection = 0) => {
     soundEngine.unlock();
-    engineRef.current?.releaseRope();
+    engineRef.current?.dropIn(direction);
   }, []);
 
   const cycleSwell = useCallback(() => {
@@ -274,12 +270,16 @@ export function NazareGame(props: GameComponentProps) {
       if (onButton && (event.code === 'Space' || event.code === 'Enter')) return;
       const first = !event.repeat;
       switch (event.code) {
+        case 'KeyW':
+        case 'ArrowUp':
+          held.add(event.code);
+          sync();
+          if (first && engine.phase === 'tow') dropIn();
+          break;
         case 'KeyA':
         case 'ArrowLeft':
         case 'KeyD':
         case 'ArrowRight':
-        case 'KeyW':
-        case 'ArrowUp':
         case 'KeyS':
         case 'ArrowDown':
         case 'ShiftLeft':
@@ -289,7 +289,7 @@ export function NazareGame(props: GameComponentProps) {
           break;
         case 'Space':
           if (!first) break;
-          if (engine.phase === 'tow') release();
+          if (engine.phase === 'tow') dropIn();
           else if (engine.phase === 'wipeout' || engine.phase === 'complete') nextWave();
           break;
         case 'KeyR':
@@ -319,7 +319,7 @@ export function NazareGame(props: GameComponentProps) {
       window.removeEventListener('blur', letGo);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [cycleCamera, nextWave, release]);
+  }, [cycleCamera, dropIn, nextWave]);
 
   const setPaused = useCallback((paused: boolean) => {
     pausedRef.current = paused;
@@ -333,7 +333,7 @@ export function NazareGame(props: GameComponentProps) {
   const towing = hud.phase === 'tow';
   const riding = hud.phase === 'drop' || hud.phase === 'riding';
   const over = hud.phase === 'wipeout' || hud.phase === 'complete';
-  const coaching = !touch && riding && !hud.needsTuck && !hud.inBarrel && progress.nazare.wavesRidden < COACHED_WAVES;
+  const hot = hud.towSweetSpot > HOT_DROP;
   const weatherIcon =
     hud.weather === 'golden' ? <Sunset size={14} /> : hud.weather === 'storm' ? <CloudLightning size={14} /> : <Sun size={14} />;
 
@@ -359,21 +359,17 @@ export function NazareGame(props: GameComponentProps) {
         <HudPill icon={<Camera size={14} />} label="Cam" value={CAMERA_LABEL[hud.camera]} onClick={cycleCamera} title="Change camera (C)" />
       </GameShell>
 
-      <div className="hud-top-left nz-stats">
+      <div className="hud-top-center nz-strip" data-barrel={hud.inBarrel ? '' : undefined}>
         <Stat label="Wave" value={hud.waveHeightM.toFixed(1)} unit="m" />
         <Stat label="Speed" value={String(Math.round(hud.speedKmh))} unit="km/h" />
-      </div>
-      <div className="hud-top-right nz-stats nz-stats--right">
+        <DirectionBadge direction={hud.direction} />
         <Stat label={hud.multiplier > 1.05 ? `Score ×${hud.multiplier.toFixed(1)}` : 'Score'} value={points.format(hud.score)} />
-        <div className="nz-barrel" data-live={hud.inBarrel ? '' : undefined}>
-          <Stat label="Barrel" value={(hud.inBarrel ? hud.barrelRun : hud.barrelTime).toFixed(1)} unit="s" />
-        </div>
       </div>
 
       {hud.inBarrel && (
-        <div className="nz-tube" style={{ '--depth': hud.barrelDepth.toFixed(2) } as CSSProperties}>
-          <span className="nz-tube__title">In the barrel</span>
-          <span className="nz-tube__time mono">{hud.barrelRun.toFixed(1)}s</span>
+        <div className="nz-tube" role="timer" aria-label="Time in the barrel">
+          <span className="nz-tube__time mono">{hud.barrelRun.toFixed(1)}</span>
+          <span className="nz-tube__label">Barrel</span>
         </div>
       )}
 
@@ -386,46 +382,28 @@ export function NazareGame(props: GameComponentProps) {
 
       {!over && (
         <div className="hud-bottom-center nz-deck">
-          {towing && (
-            <button type="button" className="nz-release" data-hot={hud.towSweetSpot > 0.7 ? '' : undefined} onClick={release}>
-              <span className="nz-release__label">{hud.towSweetSpot > 0.7 ? 'Release now' : 'Release rope'}</span>
-              {!touch && <kbd className="kbd">Space</kbd>}
-            </button>
-          )}
-          {hud.needsTuck && (
-            <p className="nz-warning" role="status">
-              Tuck! {!touch && <kbd className="kbd">Shift</kbd>}
-            </p>
-          )}
-          {hud.closing && !hud.needsTuck && (
-            <p className="nz-warning" role="status">
-              Drive out! {touch ? <span aria-hidden="true">↑</span> : <kbd className="kbd">W</kbd>}
-            </p>
-          )}
-          {coaching && (
-            <p className="nz-coach">
-              <kbd className="kbd">S</kbd> stall for the barrel <kbd className="kbd">Shift</kbd> tuck <kbd className="kbd">W</kbd> race ahead
-            </p>
-          )}
-          <PocketBar hud={hud} />
+          {towing && <DropPrompt aim={hud.direction} hot={hot} touch={touch} onDrop={dropIn} />}
+          <PeakBar hud={hud} />
         </div>
       )}
 
       {card && over && <WaveCard card={card} touch={touch} onNext={nextWave} />}
 
       <TouchControlsLayer
-        visible={touch && !card}
+        visible={touch}
         left={
-          <VirtualJoystick
-            size={128}
-            label="Carve"
-            onChange={(x, y) => {
-              const controls = engineRef.current?.controls;
-              if (!controls) return;
-              controls.steer = x;
-              controls.trim = y;
-            }}
-          />
+          over ? null : (
+            <VirtualJoystick
+              size={128}
+              label="Carve"
+              onChange={(x, y) => {
+                const controls = engineRef.current?.controls;
+                if (!controls) return;
+                controls.steer = x;
+                controls.trim = y;
+              }}
+            />
+          )
         }
         right={
           <div className="nz-pad">
@@ -434,19 +412,26 @@ export function NazareGame(props: GameComponentProps) {
               <TouchActionButton label="New" icon={<RotateCcw size={17} />} onPress={nextWave} />
             </div>
             {towing ? (
-              <TouchHoldButton key="release" label="Release" size="lg" variant="accent" icon={<Hand size={18} />} onChange={(pressed) => pressed && release()} />
+              <TouchHoldButton
+                key="drop"
+                label={hud.towSweetSpot > 0.7 ? 'Drop Now' : 'Drop In'}
+                size="lg"
+                variant="accent"
+                icon={<ArrowDown size={20} strokeWidth={2.6} />}
+                onChange={(pressed) => pressed && dropIn()}
+              />
             ) : riding ? (
               <TouchHoldButton
-                key="tuck"
-                label="Tuck"
-                sublabel="Pump"
+                key="pump"
+                label={hud.inBarrel ? 'Grab Rail' : 'Pump'}
                 size="lg"
+                icon={<Zap size={18} strokeWidth={2.4} />}
                 onChange={(pressed) => {
                   if (engineRef.current) engineRef.current.controls.pump = pressed;
                 }}
               />
             ) : (
-              <TouchHoldButton key="next" label="Next" sublabel="wave" size="lg" variant="accent" onChange={(pressed) => pressed && nextWave()} />
+              <TouchHoldButton key="next" label="Next Wave" size="lg" variant="accent" onChange={(pressed) => pressed && nextWave()} />
             )}
           </div>
         }
@@ -467,42 +452,58 @@ function Stat({ label, value, unit }: { label: string; value: string; unit?: str
   );
 }
 
-const SWEET_FROM = (22 - POCKET_BAR.from) / (POCKET_BAR.to - POCKET_BAR.from);
-const SWEET_TO = (38 - POCKET_BAR.from) / (POCKET_BAR.to - POCKET_BAR.from);
-
-/** Where you are between the avalanche and the open shoulder. */
-function PocketBar({ hud }: { hud: NazareHudSnapshot }) {
-  const towing = hud.phase === 'tow';
-  const from = towing ? SWEET_FROM : hud.barrelStart;
-  const to = towing ? SWEET_TO : hud.barrelEnd;
-  const danger = !towing && hud.pocketPosition < 0.1;
-  const style = {
-    '--zone-from': `${(from * 100).toFixed(1)}%`,
-    '--zone-size': `${((to - from) * 100).toFixed(1)}%`,
-    '--at': hud.pocketPosition.toFixed(3),
-  } as CSSProperties;
+function DirectionBadge({ direction }: { direction: NazareHudSnapshot['direction'] }) {
   return (
-    <div
-      className="nz-pocket"
-      data-tow={towing ? '' : undefined}
-      data-in={hud.inBarrel || (towing && hud.towSweetSpot > 0.7) ? '' : undefined}
-      data-danger={danger ? '' : undefined}
-      style={style}
-      role="img"
-      aria-label={towing ? 'Release timing: let go inside the marked zone' : 'Position on the wave: whitewater, barrel, shoulder'}
-    >
-      <div className="nz-pocket__track">
-        <span className="nz-pocket__foam" />
-        <span className="nz-pocket__zone" />
-        <span className="nz-pocket__rail">
-          <span className="nz-pocket__marker" />
-        </span>
-      </div>
-      <div className="nz-pocket__legend" aria-hidden="true">
-        <span>Foam</span>
-        <span className="nz-pocket__name">{towing ? 'Release here' : 'Barrel'}</span>
-        <span>Shoulder</span>
-      </div>
+    <div className="nz-dir" data-direction={direction}>
+      {direction === 'left' && <ArrowLeft size={15} strokeWidth={3} aria-hidden="true" />}
+      <span>{direction}</span>
+      {direction === 'right' && <ArrowRight size={15} strokeWidth={3} aria-hidden="true" />}
+    </div>
+  );
+}
+
+interface DropPromptProps {
+  aim: NazareHudSnapshot['direction'];
+  hot: boolean;
+  touch: boolean;
+  onDrop: (direction?: RideDirection) => void;
+}
+
+/** Pick a wall, let go. Either side is also a one-tap drop; on touch the thumb button is the middle one. */
+function DropPrompt({ aim, hot, touch, onDrop }: DropPromptProps) {
+  return (
+    <div className="nz-drop" data-hot={hot ? '' : undefined}>
+      <button type="button" className="nz-drop__side" data-on={aim === 'left' ? '' : undefined} aria-label="Drop in to the left" onClick={() => onDrop(-1)}>
+        <ArrowLeft size={18} strokeWidth={2.8} aria-hidden="true" /> Left
+      </button>
+      {touch ? (
+        <span className="nz-drop__or" aria-hidden="true">or</span>
+      ) : (
+        <button type="button" className="nz-drop__go" onClick={() => onDrop()}>
+          Drop In <kbd className="kbd">Space</kbd>
+        </button>
+      )}
+      <button type="button" className="nz-drop__side" data-on={aim === 'right' ? '' : undefined} aria-label="Drop in to the right" onClick={() => onDrop(1)}>
+        Right <ArrowRight size={18} strokeWidth={2.8} aria-hidden="true" />
+      </button>
+    </div>
+  );
+}
+
+const percent = (value: number): string => `${(value * 100).toFixed(1)}%`;
+
+/** The A-frame from above: whitewater spreading from the peak, a barrel pocket on each side, and you. */
+function PeakBar({ hud }: { hud: NazareHudSnapshot }) {
+  const { bar } = hud;
+  const pocket = (from: number): CSSProperties => ({ left: percent(from), width: percent(bar.barrelWidth) });
+  return (
+    <div className="nz-peak" data-in={hud.inBarrel ? '' : undefined} data-danger={hud.danger ? '' : undefined} role="img" aria-label="Your place on the wave: whitewater in the middle, a barrel on each side">
+      <span className="nz-peak__pocket" data-side="left" style={pocket(bar.leftBarrel)} />
+      <span className="nz-peak__pocket" data-side="right" style={pocket(bar.rightBarrel)} />
+      <span className="nz-peak__foam" style={{ left: percent(bar.foamFrom), width: percent(bar.foamTo - bar.foamFrom) }} />
+      <span className="nz-peak__rail" style={{ '--at': bar.surfer.toFixed(3) } as CSSProperties}>
+        <span className="nz-peak__marker" />
+      </span>
     </div>
   );
 }
@@ -522,11 +523,10 @@ function LensSpray({ depth, soaked }: { depth: number; soaked: boolean }) {
 function WaveCard({ card, touch, onNext }: { card: Scorecard; touch: boolean; onNext: () => void }) {
   const { summary } = card;
   const wiped = summary.outcome === 'wipeout';
-  const copy = wiped && summary.cause ? WIPEOUT_COPY[summary.cause] : null;
-  const title = copy?.title ?? (summary.exit === 'kickout' ? 'Clean kick-out' : 'You made the wave');
+  const title = wiped && summary.cause ? WIPEOUT_COPY[summary.cause] : summary.exit === 'kickout' ? 'Clean kick-out' : 'You made the wave';
   const anyRecord = card.bestScore || card.bestWave || card.bestBarrel;
   return (
-    <section className="nz-card glass" aria-label="Wave summary" aria-live="polite" data-outcome={summary.outcome}>
+    <section className="nz-card glass" aria-label="Wave summary" aria-live="polite" data-outcome={summary.outcome} onClick={touch ? onNext : undefined}>
       <header className="nz-card__head">
         <div>
           <p className="eyebrow">{wiped ? 'Wipeout' : 'Praia do Norte'}</p>
@@ -544,31 +544,27 @@ function WaveCard({ card, touch, onNext }: { card: Scorecard; touch: boolean; on
       </p>
       <dl className="nz-card__grid">
         <Figure label="Peak wave" value={summary.peakWaveM.toFixed(1)} unit="m" best={card.bestWave} />
+        <Figure label="Direction" value={summary.side === 'left' ? '← Left' : 'Right →'} />
         <Figure label="Top speed" value={String(Math.round(summary.topSpeedKmh))} unit="km/h" />
         <Figure label="Best barrel" value={summary.bestBarrelSec.toFixed(1)} unit="s" best={card.bestBarrel} />
-        <Figure label="Distance" value={points.format(Math.round(summary.distanceM))} unit="m" />
       </dl>
-      {copy && (
-        <p className="nz-card__tip">
-          <Droplets size={15} strokeWidth={2.2} aria-hidden="true" />
-          {copy.tip}
-        </p>
+      {/* On touch the thumb button already says Next Wave; anywhere on the card works too. */}
+      {!touch && (
+        <button type="button" className="btn btn--cta nz-card__next" onClick={onNext}>
+          Next Wave <kbd className="kbd">Space</kbd>
+        </button>
       )}
-      <button type="button" className="btn btn--cta nz-card__next" onClick={onNext}>
-        Tow next wave
-        {!touch && <kbd className="kbd">Space</kbd>}
-      </button>
     </section>
   );
 }
 
-function Figure({ label, value, unit, best }: { label: string; value: string; unit: string; best?: boolean }) {
+function Figure({ label, value, unit, best }: { label: string; value: string; unit?: string; best?: boolean }) {
   return (
     <div className="nz-figure" data-best={best ? '' : undefined}>
       <dt>{label}</dt>
       <dd className="mono">
         {value}
-        <small>{unit}</small>
+        {unit && <small>{unit}</small>}
       </dd>
     </div>
   );

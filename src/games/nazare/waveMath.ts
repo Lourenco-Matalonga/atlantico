@@ -5,7 +5,7 @@
  * [GPU]; `nazareWave.test.ts` executes both and fails if they drift apart, which
  * is what keeps the board glued to the water that is actually drawn.
  */
-import type { SwellConfig, SwellPreset, WaveParams, WaveSample } from './types';
+import type { SwellConfig, SwellPreset, WaveParams, WaveSample, WaveSide } from './types';
 
 export const SWELL_CONFIGS: Record<SwellPreset, SwellConfig> = {
   classic15: {
@@ -19,8 +19,8 @@ export const SWELL_CONFIGS: Record<SwellPreset, SwellConfig> = {
     hollow: 21,
     rideLength: 470,
     push: 0.0375,
+    grip: 0.2,
     restLine: 0.48,
-    lipGrace: 1.8,
     scoreScale: 1,
   },
   nazare22: {
@@ -33,9 +33,9 @@ export const SWELL_CONFIGS: Record<SwellPreset, SwellConfig> = {
     waveSpeed: 13.5,
     hollow: 24,
     rideLength: 610,
-    push: 0.0348,
+    push: 0.0355,
+    grip: 0.17,
     restLine: 0.56,
-    lipGrace: 1.25,
     scoreScale: 1.5,
   },
   giant30: {
@@ -48,9 +48,9 @@ export const SWELL_CONFIGS: Record<SwellPreset, SwellConfig> = {
     waveSpeed: 16,
     hollow: 30,
     rideLength: 730,
-    push: 0.0335,
+    push: 0.0345,
+    grip: 0.15,
     restLine: 0.6,
-    lipGrace: 0.95,
     scoreScale: 2.2,
   },
 };
@@ -59,8 +59,16 @@ export const SWELL_ORDER: readonly SwellPreset[] = ['classic15', 'nazare22', 'gi
 
 /** Fraction of the face width where the plunging lip lands. */
 export const LIP_LANDING = 0.64;
-const BREAK_START = -70;
-const SECTION_RATE = 0.42;
+/** Metres over which the two walls melt into one rounded peak. */
+export const PEAK_ROUND = 24;
+/** Seconds from the start of the tow until the peak throws. */
+export const PEAK_BREAKS_AT = 6.8;
+/** Each wall surges and stalls to its own rhythm. */
+const SECTIONS = {
+  right: { rate: 0.42, phase: 0 },
+  left: { rate: 0.37, phase: 0.8 },
+} as const;
+const SURGE = 0.3;
 
 export function clamp(value: number, lo: number, hi: number): number {
   return Math.min(Math.max(value, lo), hi);
@@ -81,6 +89,27 @@ function bell(value: number): number {
 
 // --------------------------------------------------------------- the wave line
 
+/**
+ * [GPU] The A-frame in one number: metres ahead of whichever wall is breaking.
+ * Positive on both open faces, negative between the two breaking points, and
+ * rounded off at the peak so there is never a crease in the water.
+ */
+export function wavePocket(p: WaveParams, x: number): number {
+  const across = 2 * x - p.breakRightX - p.breakLeftX;
+  return 0.5 * (p.breakLeftX - p.breakRightX + Math.sqrt(across * across + PEAK_ROUND * PEAK_ROUND));
+}
+
+/** [GPU] Inverse of `wavePocket`: the x on wall `dir` (-1 or 1) that is `q` metres ahead of the break. */
+export function waveLineX(p: WaveParams, dir: number, q: number): number {
+  const reach = Math.max(2 * q + p.breakRightX - p.breakLeftX, PEAK_ROUND);
+  return 0.5 * (p.breakRightX + p.breakLeftX + dir * Math.sqrt(reach * reach - PEAK_ROUND * PEAK_ROUND));
+}
+
+/** Middle of the A-frame: the peak before it breaks, the avalanche after. */
+export function peakX(p: WaveParams): number {
+  return 0.5 * (p.breakRightX + p.breakLeftX);
+}
+
 /** [GPU] Relative size of the wave along the line; `q` = metres ahead of the break. */
 function waveSwellSize(q: number): number {
   const collapse = mix(0.5, 1, smoothstep(-36, 5, q));
@@ -90,9 +119,11 @@ function waveSwellSize(q: number): number {
   return collapse * converge * shoulder;
 }
 
-/** [GPU] The canyon ends: past `channelX` the swell fades into deep, safe water. */
+/** [GPU] The canyon ends: past either channel the swell fades into deep, safe water. */
 function waveChannel(p: WaveParams, x: number): number {
-  return 1 - 0.8 * smoothstep(p.channelX - 40, p.channelX + 190, x);
+  const right = smoothstep(p.channelRightX - 40, p.channelRightX + 190, x);
+  const left = smoothstep(-p.channelLeftX - 40, -p.channelLeftX + 190, -x);
+  return 1 - 0.8 * (right + left);
 }
 
 /** [GPU] */
@@ -100,10 +131,10 @@ function waveWidth(p: WaveParams, q: number): number {
   return p.width * (1 + 0.4 * smoothstep(45, 240, q) + 0.15 * (1 - smoothstep(-40, 0, q)));
 }
 
-/** [GPU] The line bows toward the shore at the peak, as it does over the canyon. */
-export function waveCrestZ(p: WaveParams, x: number): number {
-  const q = (x - p.breakX - 20) / 85;
-  return 9 * (Math.sqrt(1 + q * q) - 1);
+/** [GPU] The peak runs ahead over the canyon and both shoulders bend back out to sea. */
+export function waveCrestZ(x: number): number {
+  const bow = x / 80;
+  return 10 * (Math.sqrt(1 + bow * bow) - 1);
 }
 
 /** [GPU] Unit cross-section: `d` metres shoreward of the crest. */
@@ -117,8 +148,8 @@ function waveProfile(d: number, width: number, power: number): number {
 
 /** [GPU] Whitewater coverage, 0..1. */
 function waveFoam(p: WaveParams, x: number, z: number): number {
-  const q = x - p.breakX;
-  const d = waveCrestZ(p, x) - z;
+  const q = wavePocket(p, x);
+  const d = waveCrestZ(x) - z;
   const width = waveWidth(p, q);
   const front = 1 - smoothstep(-12, 1, q + 5 * Math.abs(d / width - 0.55));
   const top = smoothstep(-14, -3, d);
@@ -130,8 +161,8 @@ function waveFoam(p: WaveParams, x: number, z: number): number {
 
 /** [GPU] Height of the sea surface. */
 export function waveHeight(p: WaveParams, x: number, z: number): number {
-  const q = x - p.breakX;
-  const d = waveCrestZ(p, x) - z;
+  const q = wavePocket(p, x);
+  const d = waveCrestZ(x) - z;
   const width = waveWidth(p, q);
   const channel = waveChannel(p, x);
   const size = p.amp * waveSwellSize(q) * channel;
@@ -141,14 +172,14 @@ export function waveHeight(p: WaveParams, x: number, z: number): number {
   const broken = (1 - smoothstep(-30, 2, q)) * smoothstep(0.22, 0.5, channel);
   h += size * 0.32 * broken * bell((d / width - 0.72) / 0.34);
 
-  // Secondary canyon swell: an oblique ridge running into the peak from behind.
-  const e = d + 0.46 * (x - p.peakX);
+  // Secondary canyon swells: oblique ridges running into each wall from behind.
+  const e = d + 0.46 * (q - 30);
   h +=
     size *
     0.24 *
     bell(e / (0.62 * p.width)) *
     (1 - smoothstep(-46, -9, d)) *
-    bell((x - p.peakX) / 190);
+    bell((q - 30) / 190);
 
   // The next waves of the set, further out.
   h += p.amp * 0.4 * bell((d + 235) / 40);
@@ -163,29 +194,35 @@ export function waveHeight(p: WaveParams, x: number, z: number): number {
       0.08 * Math.sin(0.87 * zg - 0.24 * x + 1.7) +
       0.05 * Math.sin(1.13 * x - 0.71 * zg + 0.6));
   const churn = broken * smoothstep(-8, 4, d) * (1 - smoothstep(width, width + 22, d));
-  h += churn * near * (1.5 * Math.sin(0.31 * x + 0.8 * p.time) * Math.sin(0.27 * zg) + 0.7 * Math.sin(0.83 * x - 0.6 * zg));
+  h +=
+    churn *
+    (1.7 * Math.sin(0.19 * x + 0.9 * p.time) * Math.sin(0.23 * zg + 0.7) +
+      1.3 * Math.sin(0.37 * x - 0.7 * p.time) * Math.sin(0.33 * zg) +
+      0.7 * Math.sin(0.83 * x - 0.6 * zg));
   return h;
 }
 
 /** [GPU] How far the lip has thrown at this point of the line, 0..1. */
 function lipThrow(p: WaveParams, x: number): number {
-  const q = x - p.breakX;
-  return (1 - smoothstep(0.5 * p.hollow, 1.2 * p.hollow, q)) * smoothstep(0.6, 0.85, waveChannel(p, x));
+  const q = wavePocket(p, x);
+  return (1 - smoothstep(0.62 * p.hollow, 1.3 * p.hollow, q)) * smoothstep(0.6, 0.85, waveChannel(p, x));
 }
 
 /** [GPU] Shoreward distance of the lip from the crest; `s` = 0 at the crest, 1 at the tip. */
 function lipOut(p: WaveParams, x: number, s: number): number {
-  return s * lipThrow(p, x) * LIP_LANDING * waveWidth(p, x - p.breakX);
+  return s * lipThrow(p, x) * LIP_LANDING * waveWidth(p, wavePocket(p, x));
 }
 
-/** [GPU] Height of the lip sheet: a plunging jet that lands on the lower face. */
+/** [GPU] Height of the lip sheet: it leaves the crest level, arches over and lands steeply on the lower face. */
 function lipHeightAt(p: WaveParams, x: number, s: number): number {
-  const crest = waveCrestZ(p, x);
-  const width = waveWidth(p, x - p.breakX);
+  const crest = waveCrestZ(x);
+  const width = waveWidth(p, wavePocket(p, x));
   const top = waveHeight(p, x, crest + 0.03 * width);
   const land = waveHeight(p, x, crest - LIP_LANDING * width);
   const out = s * lipThrow(p, x);
-  return top + 0.08 * (top - land) * out * (1 - out) - (top - land) * out * out;
+  const jet = 1 - out * out;
+  const arch = mix(jet, Math.sqrt(Math.max(jet, 0)), 0.55);
+  return land + (top - land) * (arch + 0.1 * out * (1 - out));
 }
 
 // ------------------------------------------------------------------ parameters
@@ -215,29 +252,41 @@ const CALIBRATION: Record<SwellPreset, Calibration> = {
   giant30: calibrate(SWELL_CONFIGS.giant30),
 };
 
-/** Where the wave is breaking right now. Sections run fast, then stall and throw. */
-export function breakingX(t: number, swell: SwellConfig): number {
-  return BREAK_START + swell.peelSpeed * t + 0.3 * swell.peelSpeed * Math.sin(SECTION_RATE * t);
+/** How far wall `side` has peeled from the peak. Negative until the peak throws. */
+function peeled(t: number, swell: SwellConfig, side: WaveSide): number {
+  const { rate, phase } = SECTIONS[side];
+  return swell.peelSpeed * (t - PEAK_BREAKS_AT + SURGE * (Math.sin(rate * t + phase) - Math.sin(phase)));
 }
 
-/** Speed of the breaking point. */
-export function breakingSpeed(t: number, swell: SwellConfig): number {
-  return swell.peelSpeed * (1 + 0.3 * SECTION_RATE * Math.cos(SECTION_RATE * t));
+/** Breaking point of the right-hand wall. Sections run fast, then stall and throw. */
+export function breakRightX(t: number, swell: SwellConfig): number {
+  return peeled(t, swell, 'right');
+}
+
+/** Breaking point of the left-hand wall. */
+export function breakLeftX(t: number, swell: SwellConfig): number {
+  return -peeled(t, swell, 'left');
+}
+
+/** Speed at which wall `side` runs away from the peak. */
+export function breakingSpeed(t: number, swell: SwellConfig, side: WaveSide): number {
+  const { rate, phase } = SECTIONS[side];
+  return swell.peelSpeed * (1 + SURGE * rate * Math.cos(rate * t + phase));
 }
 
 export function waveParams(t: number, swell: SwellConfig): WaveParams {
   const { amp, peakSize } = CALIBRATION[swell.id];
   // The swell feels the canyon and stands up while you are still on the rope.
-  const grow = mix(0.66, 1, smoothstep(0, 8, t));
-  const breakX = breakingX(t, swell);
+  const grow = mix(0.62, 1, smoothstep(0, PEAK_BREAKS_AT, t));
   return {
     amp: amp * grow,
     width: swell.faceWidth,
     power: swell.power,
-    breakX,
-    peakX: breakX + 30 + 8 * Math.sin(0.23 * t),
-    hollow: swell.hollow * (1 - 0.2 * Math.cos(SECTION_RATE * t)),
-    channelX: swell.rideLength,
+    breakRightX: breakRightX(t, swell),
+    breakLeftX: breakLeftX(t, swell),
+    hollow: swell.hollow * (1 - 0.2 * Math.cos(0.42 * t)),
+    channelRightX: swell.rideLength,
+    channelLeftX: -swell.rideLength,
     flow: swell.waveSpeed * t,
     time: t,
     faceScale: (swell.faceHeight * grow) / peakSize,
@@ -254,15 +303,15 @@ export function sampleWaveAt(p: WaveParams, x: number, z: number): WaveSample {
   const gradZ = (waveHeight(p, x, z + EPS) - waveHeight(p, x, z - EPS)) / (2 * EPS);
   const length = Math.hypot(gradX, 1, gradZ);
 
-  const pocket = x - p.breakX;
+  const pocket = wavePocket(p, x);
   const width = waveWidth(p, pocket);
   const channel = waveChannel(p, x);
-  const crestDistance = waveCrestZ(p, x) - z;
+  const crestDistance = waveCrestZ(x) - z;
   const faceU = crestDistance / width;
   const localFaceHeight = p.faceScale * waveSwellSize(pocket) * channel;
   const crestTop = p.amp * waveSwellSize(pocket) * channel * 0.97;
 
-  const line = smoothstep(-10, -3, pocket) * (1 - smoothstep(0.55 * p.hollow, 1.05 * p.hollow, pocket));
+  const line = smoothstep(-10, -3, pocket) * (1 - smoothstep(0.5 * p.hollow, 0.9 * p.hollow, pocket));
   const tube = smoothstep(0.08, 0.22, faceU) * (1 - smoothstep(0.62, 0.8, faceU));
   const barrelDepth = line * tube * smoothstep(0.6, 0.85, channel);
 
@@ -277,6 +326,7 @@ export function sampleWaveAt(p: WaveParams, x: number, z: number): WaveSample {
     faceProgress: clamp((height - (crestTop - localFaceHeight)) / Math.max(localFaceHeight, 0.01), 0, 1),
     faceU,
     crestDistance,
+    side: x < peakX(p) ? 'left' : 'right',
     pocket,
     foamIntensity: waveFoam(p, x, z),
     inBarrelZone: barrelDepth > 0.3,
@@ -294,5 +344,5 @@ export function sampleWave(x: number, z: number, t: number, swell: SwellConfig):
 
 /** Point on the throwing lip, for effects. `s` = 0 at the crest, 1 at the tip. */
 export function sampleLip(p: WaveParams, x: number, s: number): { y: number; z: number } {
-  return { y: lipHeightAt(p, x, s), z: waveCrestZ(p, x) - lipOut(p, x, s) };
+  return { y: lipHeightAt(p, x, s), z: waveCrestZ(x) - lipOut(p, x, s) };
 }

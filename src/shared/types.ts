@@ -29,6 +29,13 @@ export interface PortoProgress {
   discoveredLandmarks: string[];
   bestDeliveryTimeSec: number | null;
   totalDistanceKm: number;
+  /** Loot in the sandbox, whole euros. */
+  cashEur: number;
+  /** Wardrobe choices; the game replaces ids it does not know. */
+  outfit: string;
+  /** `#rrggbb`, or null for the outfit's own colour. */
+  topColor: string | null;
+  headgear: string;
 }
 
 export interface NazareProgress {

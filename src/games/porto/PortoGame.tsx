@@ -1,24 +1,7 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent } from 'react';
-import {
-  Bike,
-  Camera,
-  Check,
-  Clock3,
-  LifeBuoy,
-  Map as MapIcon,
-  MapPin,
-  Megaphone,
-  Moon,
-  Mountain,
-  Navigation,
-  Plane,
-  Sun,
-  Sunset,
-  X,
-  Zap,
-} from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
+import { ArrowUp, Camera, Crosshair, DoorOpen, KeyRound, Layers, MapPin, Moon, Plane, Shirt, Sun, Sunset, Zap } from 'lucide-react';
 import { soundEngine } from '../../shared/audio';
-import { GameShell, GameStage, HudPill, TileEmblem, type ControlsHelp } from '../../shared/components/GameShell';
+import { GameShell, GameStage, HudPill, type ControlsHelp } from '../../shared/components/GameShell';
 import {
   TouchActionButton,
   TouchControlsLayer,
@@ -27,38 +10,45 @@ import {
 } from '../../shared/components/TouchControls';
 import { isTouchDevice } from '../../shared/quality';
 import { PORTO_LANDMARK_COUNT, type GameComponentProps } from '../../shared/types';
-import { PORTO_LANDMARKS, getLandmark, isLandmarkId } from './landmarks';
-import { PortoEngine, type PortoSession } from './PortoEngine';
-import { CityChart, MAP_HEIGHT_M, MAP_WIDTH_M, RadarMap, toMap } from './RadarMap';
-import type { LightingMood, PortoHudSnapshot, PortoLandmark, PortoLandmarkId } from './types';
+import { CitySheet, type CityTab } from './CitySheet';
+import { PortoEngine, type PortoControls, type PortoNotice, type PortoSession } from './PortoEngine';
+import { Dashboard, GEAR_ICONS, GearBar, Prompts, StatusCorner } from './SandboxHud';
+import { WardrobePanel } from './WardrobePanel';
+import { GEAR, getGear } from './combat';
+import { restoreDiscoveries } from './landmarks';
+import type { LightingMood, Look, MapView, PortoHudSnapshot, VehicleId } from './types';
+import { restoreLook } from './wardrobe';
 import './porto.css';
 
 const CONTROLS: ControlsHelp = {
   desktop: [
-    { keys: ['W', '↑'], action: 'Throttle' },
-    { keys: ['S', '↓'], action: 'Brake / reverse' },
-    { keys: ['A', 'D', '←', '→'], action: 'Steer' },
-    { keys: ['Shift'], action: 'Boost' },
-    { keys: ['Space', 'H'], action: 'Horn (drone: climb)' },
-    { keys: ['E'], action: 'Kerb hop (drone: climb)' },
-    { keys: ['Q'], action: 'Drone: descend' },
-    { keys: ['Enter'], action: 'Drop in from flyover / drone' },
-    { keys: ['C'], action: 'Camera: chase, first person, drone' },
-    { keys: ['F'], action: 'Drone on / off' },
-    { keys: ['M'], action: 'Map & fast travel' },
-    { keys: ['T'], action: 'Time of day' },
-    { keys: ['R'], action: 'Back onto the street' },
+    { keys: ['W', 'A', 'S', 'D'], action: 'Drive, or walk where you look' },
+    { keys: ['Shift'], action: 'Boost / sprint' },
+    { keys: ['Space'], action: 'Jump on foot, hop on two wheels, handbrake in cars' },
+    { keys: ['E'], action: 'Get in, steal or get out' },
+    { keys: ['G'], action: 'Rob a golden ring or an armored van' },
+    { keys: ['X', 'J', 'Click'], action: 'Fire' },
+    { keys: ['1', '2', '3', '4'], action: 'Pick gear (Q for the next one)' },
+    { keys: ['U'], action: 'Wardrobe' },
+    { keys: ['V'], action: 'Call any vehicle' },
+    { keys: ['M'], action: 'Places & fast travel' },
+    { keys: ['C'], action: 'Camera: chase, wide, drone' },
+    { keys: ['F'], action: 'Drone on / off (Q / E turn, scroll zooms)' },
+    { keys: ['T', 'N'], action: 'Time of day, satellite / map' },
+    { keys: ['H', 'R'], action: 'Horn, back onto the nearest street' },
+    { keys: ['Drag'], action: 'Look around' },
   ],
   mobile: [
-    { keys: ['Left stick'], action: 'Steer (drone: turn and pitch)' },
-    { keys: ['GAS / FLY'], action: 'Hold to accelerate or fly forward' },
-    { keys: ['BRAKE'], action: 'Hold to slow down / reverse' },
-    { keys: ['Boost'], action: 'Hold for extra speed' },
-    { keys: ['Up / Down'], action: 'Drone: climb and descend' },
-    { keys: ['Horn / Cam / Drone'], action: 'Action buttons above throttle' },
-    { keys: ['Radar / Map'], action: 'Tap the minimap for fast travel' },
+    { keys: ['Left stick'], action: 'Steer, or walk where you look' },
+    { keys: ['GAS', 'BRAKE'], action: 'Drive, slow down, reverse' },
+    { keys: ['Boost', 'Sprint'], action: 'Hold for extra speed' },
+    { keys: ['Exit', 'Enter', 'Steal'], action: 'Get out, or into the nearest vehicle' },
+    { keys: ['Fire'], action: 'Hold to shoot; Gear switches weapon' },
+    { keys: ['Rob'], action: 'Tap the golden pill beside a ring or an armored van' },
+    { keys: ['Drone'], action: 'Fly: drag, pinch, tilt with two fingers, then Drop Here' },
+    { keys: ['Shirt', 'Places'], action: 'Wardrobe, fast travel and vehicles, from the top bar' },
   ],
-  tip: 'Ride into a blue tile beacon to discover a landmark. In drone mode you can fly anywhere over Porto and drop straight onto the street.',
+  tip: 'Shake off the police by staying 200 m ahead for ten seconds, or change outfit where they cannot see you.',
 };
 
 const MOODS: Record<LightingMood, { label: string; next: LightingMood }> = {
@@ -67,38 +57,48 @@ const MOODS: Record<LightingMood, { label: string; next: LightingMood }> = {
   dusk: { label: 'Dusk', next: 'golden' },
 };
 
-const CAMERA_LABEL = { chase: 'Chase', fpv: 'FPV', flyover: 'Drone' } as const;
-
-const POSTCARD_MS = 6500;
-const NOTICE_MS = 3600;
+const VIEWS: Record<MapView, { label: string; next: MapView }> = {
+  satellite: { label: 'Satellite 3D', next: 'vector' },
+  vector: { label: 'Map 3D', next: 'satellite' },
+};
 
 const FIRST_FRAME: PortoHudSnapshot = {
   phase: 'intro',
-  cameraMode: 'flyover',
+  camera: 'chase',
   mood: 'golden',
+  view: 'satellite',
+  status: 'loading',
   speedKmh: 0,
   elevationM: 0,
-  district: 'Rio Douro',
+  district: 'Ribeira',
   boosting: false,
-  x: 0,
-  z: 0,
-  heading: 0,
   discovered: [],
-  delivery: { status: 'idle', stopIndex: 0, totalStops: 4, elapsedSec: 0, targetId: null, lastTimeSec: null, isNewBest: false },
-  targetDistanceM: null,
-  targetBearing: null,
+  mode: 'drive',
+  vehicle: 'scooter',
+  cashEur: 0,
+  stars: 0,
+  escape: 0,
+  pinned: 0,
+  gear: 'unarmed',
+  enter: null,
+  rob: null,
 };
+
+const NOTICE_MS = 2400;
+/** Matches the breakpoint in porto.css where the wardrobe moves from the side to the bottom. */
+const BOTTOM_PANEL = '(max-width: 620px) and (orientation: portrait)';
+
+/** How much of the screen the wardrobe covers, so the character can stand beside it. */
+function wardrobeShare(): { right: number; bottom: number } {
+  if (window.matchMedia(BOTTOM_PANEL).matches) return { right: 0, bottom: 0.56 };
+  return { right: Math.min(400 / window.innerWidth, 0.5), bottom: 0 };
+}
+
+type Overlay = 'help' | 'city' | 'wardrobe';
 
 /** A clicked button must not keep focus, or the next Space press re-triggers it. */
 function releaseFocus(event: ReactMouseEvent<HTMLElement>): void {
   if (event.detail > 0) event.currentTarget.blur();
-}
-
-function formatTime(seconds: number): string {
-  const tenths = Math.max(0, Math.round(seconds * 10));
-  const minutes = Math.floor(tenths / 600);
-  const rem = ((tenths % 600) / 10).toFixed(1).padStart(4, '0');
-  return `${minutes}:${rem}`;
 }
 
 export function PortoGame(props: GameComponentProps) {
@@ -108,88 +108,73 @@ export function PortoGame(props: GameComponentProps) {
   const engineRef = useRef<PortoEngine | null>(null);
   const sessionRef = useRef<PortoSession | null>(null);
   const [hud, setHud] = useState<PortoHudSnapshot>(FIRST_FRAME);
-  const [postcard, setPostcard] = useState<PortoLandmark | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [mapOpen, setMapOpen] = useState(false);
-  const pauses = useRef({ help: false, map: false });
+  const [cityTab, setCityTab] = useState<CityTab | null>(null);
+  const [wardrobeOpen, setWardrobeOpen] = useState(false);
+  const [look, setLook] = useState<Look>(() => restoreLook(progress.porto));
+  const [notice, setNotice] = useState<(PortoNotice & { id: number }) | null>(null);
+  /** Bumped when the browser drops the WebGL context, to rebuild the map in place. */
+  const [generation, setGeneration] = useState(0);
+  const pauses = useRef(new Set<Overlay>());
   const releaseKeysRef = useRef<() => void>(() => undefined);
 
-  // Latest props for engine callbacks without rebuilding the world.
-  const latest = useRef({ progress, onUpdateProgress });
+  // Latest props for engine callbacks without rebuilding the map.
+  const latest = useRef({ progress, onUpdateProgress, look });
   useEffect(() => {
-    latest.current = { progress, onUpdateProgress };
+    latest.current = { progress, onUpdateProgress, look };
   });
 
-  // ---- engine lifecycle: rebuilt only when the graphics quality changes ----------
+  // ---- engine lifecycle: rebuilt only for a quality change or a lost GPU context ----
   useEffect(() => {
     const container = viewRef.current;
     if (!container) return;
-    const saved = latest.current.progress.porto;
     const engine = new PortoEngine({
       container,
       quality,
-      discovered: saved.discoveredLandmarks.filter(isLandmarkId),
-      bestDeliveryTimeSec: saved.bestDeliveryTimeSec,
+      touch,
+      discovered: restoreDiscoveries(latest.current.progress.porto.discoveredLandmarks),
+      look: latest.current.look,
+      cashEur: latest.current.progress.porto.cashEur,
       session: sessionRef.current,
       events: {
         onHud: setHud,
-        onDiscover: (landmark) => {
-          setPostcard(landmark);
-          latest.current.onUpdateProgress((prev) =>
-            prev.porto.discoveredLandmarks.includes(landmark.id)
-              ? prev
-              : {
-                  ...prev,
-                  porto: { ...prev.porto, discoveredLandmarks: [...prev.porto.discoveredLandmarks, landmark.id] },
-                },
-          );
-        },
-        onDeliveryComplete: (timeSec) =>
-          latest.current.onUpdateProgress((prev) => {
-            const best = prev.porto.bestDeliveryTimeSec;
-            return best !== null && best <= timeSec
-              ? prev
-              : { ...prev, porto: { ...prev.porto, bestDeliveryTimeSec: timeSec } };
-          }),
+        onDiscover: (id) =>
+          latest.current.onUpdateProgress((prev) => ({
+            ...prev,
+            porto: { ...prev.porto, discoveredLandmarks: [...restoreDiscoveries(prev.porto.discoveredLandmarks), id] },
+          })),
         onDistance: (km) =>
           latest.current.onUpdateProgress((prev) => ({
             ...prev,
             porto: { ...prev.porto, totalDistanceKm: prev.porto.totalDistanceKm + km },
           })),
-        onSplash: () => setNotice('Fished out of the Douro. The nata stayed dry.'),
+        onCash: (cashEur) => latest.current.onUpdateProgress((prev) => ({ ...prev, porto: { ...prev.porto, cashEur } })),
+        onNotice: (next) => setNotice((last) => ({ ...next, id: (last?.id ?? 0) + 1 })),
+        onContextLost: () => setGeneration((n) => n + 1),
       },
     });
     engineRef.current = engine;
-    engine.setPaused(pauses.current.help || pauses.current.map);
+    engine.setPaused(pauses.current.size > 0);
     engine.start();
     return () => {
       sessionRef.current = engine.exportSession();
       engineRef.current = null;
       engine.dispose();
     };
-  }, [quality]);
+  }, [quality, touch, generation]);
 
   useEffect(() => {
     soundEngine.startPortoAmbience();
-    const flushDistance = (): void => {
-      engineRef.current?.flushProgress();
-    };
+    const flush = (): void => engineRef.current?.flushProgress();
     const onVisibility = (): void => {
-      if (document.hidden) flushDistance();
+      if (document.hidden) flush();
     };
-    window.addEventListener('pagehide', flushDistance);
+    window.addEventListener('pagehide', flush);
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
-      window.removeEventListener('pagehide', flushDistance);
+      window.removeEventListener('pagehide', flush);
       document.removeEventListener('visibilitychange', onVisibility);
     };
   }, []);
-
-  useEffect(() => {
-    if (!postcard) return;
-    const timer = window.setTimeout(() => setPostcard(null), POSTCARD_MS);
-    return () => window.clearTimeout(timer);
-  }, [postcard]);
 
   useEffect(() => {
     if (!notice) return;
@@ -197,40 +182,68 @@ export function PortoGame(props: GameComponentProps) {
     return () => window.clearTimeout(timer);
   }, [notice]);
 
-  // The finished-delivery card clears itself.
-  const deliveryStatus = hud.delivery.status;
-  useEffect(() => {
-    if (deliveryStatus !== 'complete') return;
-    const timer = window.setTimeout(() => engineRef.current?.cancelDelivery(), 8000);
-    return () => window.clearTimeout(timer);
-  }, [deliveryStatus]);
-
-  const setPause = useCallback((reason: 'help' | 'map', on: boolean) => {
-    pauses.current[reason] = on;
-    const paused = pauses.current.help || pauses.current.map;
+  const setPause = useCallback((reason: Overlay, on: boolean) => {
+    if (on) pauses.current.add(reason);
+    else pauses.current.delete(reason);
+    const paused = pauses.current.size > 0;
     if (paused) releaseKeysRef.current();
     engineRef.current?.setPaused(paused);
   }, []);
 
-  const showMap = useCallback(
-    (open: boolean) => {
-      if (open) soundEngine.playUiTap();
-      setMapOpen(open);
-      setPause('map', open);
+  const showCity = useCallback(
+    (tab: CityTab | null) => {
+      if (tab) soundEngine.playUiTap();
+      setCityTab(tab);
+      setPause('city', tab !== null);
     },
     [setPause],
   );
 
+  const showWardrobe = useCallback(
+    (open: boolean) => {
+      if (open) soundEngine.playUiTap();
+      setWardrobeOpen(open);
+      setPause('wardrobe', open);
+      engineRef.current?.setFitting(open ? wardrobeShare() : null);
+    },
+    [setPause],
+  );
+
+  const wear = useCallback((next: Look) => {
+    const { look: worn } = latest.current;
+    // Dragging through the colour picker reports dozens of colours; only pieces tap.
+    if (next.outfit !== worn.outfit || next.headgear !== worn.headgear) soundEngine.playUiTap();
+    setLook(next);
+    engineRef.current?.wear(next);
+    latest.current.onUpdateProgress((prev) => ({ ...prev, porto: { ...prev.porto, ...next } }));
+  }, []);
+
   const dropIn = useCallback(() => {
     soundEngine.unlock();
-    engineRef.current?.dropInToScooter();
+    engineRef.current?.dropIn();
   }, []);
+
+  const summon = useCallback(
+    (id: VehicleId) => {
+      showCity(null);
+      soundEngine.unlock();
+      engineRef.current?.summon(id);
+    },
+    [showCity],
+  );
 
   const cycleMood = useCallback(() => {
     const engine = engineRef.current;
     if (!engine) return;
     soundEngine.playUiTap();
     engine.setMood(MOODS[engine.exportSession().mood].next);
+  }, []);
+
+  const cycleView = useCallback(() => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    soundEngine.playUiTap();
+    engine.setView(VIEWS[engine.exportSession().view].next);
   }, []);
 
   // ---- keyboard -------------------------------------------------------------------
@@ -240,13 +253,14 @@ export function PortoGame(props: GameComponentProps) {
     const sync = (): void => {
       const engine = engineRef.current;
       if (!engine) return;
-      const drone = engine.exportSession().phase === 'drone';
       const c = engine.controls;
       c.throttle = any('KeyW', 'ArrowUp');
       c.brake = any('KeyS', 'ArrowDown');
       c.steer = any('KeyD', 'ArrowRight') - any('KeyA', 'ArrowLeft');
       c.boost = any('ShiftLeft', 'ShiftRight') === 1;
-      c.lift = drone ? any('KeyE', 'Space') - any('KeyQ') : 0;
+      c.handbrake = any('Space') === 1;
+      c.fire = any('KeyX', 'KeyJ') === 1;
+      c.turn = any('KeyE') - any('KeyQ');
     };
     const release = (): void => {
       held.clear();
@@ -256,7 +270,7 @@ export function PortoGame(props: GameComponentProps) {
     const onKeyDown = (event: KeyboardEvent): void => {
       const engine = engineRef.current;
       if (!engine || event.ctrlKey || event.metaKey || event.altKey) return;
-      if (pauses.current.help || pauses.current.map) return;
+      if (pauses.current.size > 0) return;
       const target = event.target;
       const onButton = target instanceof HTMLElement && target.closest('button, a, input, dialog') !== null;
       // Keyboard users tabbing through the HUD keep normal Space / Enter behaviour.
@@ -277,20 +291,39 @@ export function PortoGame(props: GameComponentProps) {
         case 'ArrowRight':
         case 'ShiftLeft':
         case 'ShiftRight':
+        case 'KeyX':
+        case 'KeyJ':
+          break;
         case 'KeyQ':
+          if (first && phase === 'ride') engine.cycleGear();
+          break;
+        case 'Digit1':
+        case 'Digit2':
+        case 'Digit3':
+        case 'Digit4':
+          if (first) engine.selectGear(GEAR[Number(event.code.slice(-1)) - 1]!.id);
+          break;
+        case 'KeyG':
+          if (first) engine.rob();
+          break;
+        case 'KeyU':
+          if (first) showWardrobe(true);
+          break;
+        case 'KeyV':
+          if (first) showCity('vehicles');
           break;
         case 'Enter':
           if (first && phase !== 'ride') dropIn();
           break;
         case 'Space':
           if (phase === 'intro' && first) dropIn();
-          else if (phase === 'ride' && first) engine.honk();
+          else if (first) engine.jump();
           break;
         case 'KeyH':
           if (first) engine.honk();
           break;
         case 'KeyE':
-          if (first) engine.hop();
+          if (first) engine.toggleVehicle();
           break;
         case 'KeyC':
           if (first) engine.cycleCamera();
@@ -299,7 +332,10 @@ export function PortoGame(props: GameComponentProps) {
           if (first) engine.toggleDrone();
           break;
         case 'KeyM':
-          if (first) showMap(true);
+          if (first) showCity('places');
+          break;
+        case 'KeyN':
+          if (first) cycleView();
           break;
         case 'KeyT':
           if (first) cycleMood();
@@ -312,6 +348,7 @@ export function PortoGame(props: GameComponentProps) {
       }
       if (!handled) return;
       event.preventDefault();
+      if (pauses.current.size > 0) return;
       held.add(event.code);
       sync();
     };
@@ -332,21 +369,25 @@ export function PortoGame(props: GameComponentProps) {
       window.removeEventListener('blur', release);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [cycleMood, dropIn, showMap]);
-
-  // Opening a sheet lets go of everything.
-  useEffect(() => {
-    if (!mapOpen || !engineRef.current) return;
-    Object.assign(engineRef.current.controls, { throttle: 0, brake: 0, steer: 0, boost: false, pitch: 0, lift: 0 });
-  }, [mapOpen]);
+  }, [cycleMood, cycleView, dropIn, showCity, showWardrobe]);
 
   const found = hud.discovered.length;
   const riding = hud.phase === 'ride';
+  const flying = hud.phase === 'drone';
   const moodIcon = hud.mood === 'golden' ? <Sunset size={14} /> : hud.mood === 'noon' ? <Sun size={14} /> : <Moon size={14} />;
+  const cameraLabel = flying ? 'Drone' : hud.camera === 'chase' ? 'Chase' : 'Wide';
+
+  const onFoot = hud.mode === 'foot';
+  const GearIcon = GEAR_ICONS[hud.gear];
+  const set = (controls: Partial<PortoControls>): void => {
+    if (engineRef.current) Object.assign(engineRef.current.controls, controls);
+  };
+  const enterOrExit = (): void => engineRef.current?.toggleVehicle();
+  const prompts = <Prompts hud={hud} notice={notice} keys={!touch} onEnter={enterOrExit} onRob={() => engineRef.current?.rob()} />;
 
   return (
     <GameStage game="porto" className="porto">
-      <div ref={viewRef} className="porto-view" />
+      <div ref={viewRef} className="porto-view" data-phase={hud.phase} data-ready={hud.status === 'ready' ? '' : undefined} />
 
       <GameShell
         game="porto"
@@ -359,405 +400,133 @@ export function PortoGame(props: GameComponentProps) {
         controls={CONTROLS}
         onHelpOpenChange={(open) => setPause('help', open)}
       >
-        <HudPill icon={moodIcon} label="Light" value={MOODS[hud.mood].label} tone="gold" onClick={cycleMood} title="Change the time of day (T)" />
+        <HudPill icon={<Layers size={14} />} value={VIEWS[hud.view].label} onClick={cycleView} title="Satellite or map (N)" />
+        <HudPill icon={moodIcon} value={MOODS[hud.mood].label} tone="gold" onClick={cycleMood} title="Time of day (T)" />
+        <HudPill icon={<Camera size={14} />} value={cameraLabel} onClick={() => engineRef.current?.cycleCamera()} title="Camera: chase, wide, drone (C)" />
+        <HudPill
+          icon={<Shirt size={14} />}
+          value={<span className="porto-pill-word">Wardrobe</span>}
+          tone="seafoam"
+          onClick={() => showWardrobe(true)}
+          title="Wardrobe (U)"
+        />
         <HudPill
           icon={<MapPin size={14} />}
-          label="Found"
-          value={`${found}/${PORTO_LANDMARK_COUNT}`}
+          label="Places"
+          value={
+            // Remounting on a new count replays the pulse: the only sign of a discovery.
+            <span key={found} className="porto-count" data-pulse={found > 0 && riding ? '' : undefined}>
+              {found}/{PORTO_LANDMARK_COUNT}
+            </span>
+          }
           tone="azure"
-          onClick={() => showMap(true)}
-          title="Landmarks discovered"
+          onClick={() => showCity('places')}
+          title="Places (M) and vehicles (V)"
         />
-        <HudPill
-          icon={<Camera size={14} />}
-          label="View"
-          value={CAMERA_LABEL[hud.cameraMode]}
-          onClick={() => engineRef.current?.cycleCamera()}
-          title="Change camera (C)"
-        />
-        <HudPill icon={<MapIcon size={14} />} value="Map" tone="seafoam" onClick={() => showMap(true)} title="Map and fast travel (M)" />
       </GameShell>
 
-      {hud.phase === 'intro' ? (
-        <section className="porto-intro glass" aria-label="Scooter Porto">
-          <div className="porto-intro__copy">
-            <p className="eyebrow">Porto, Portugal</p>
-            <h1 className="porto-intro__title">Ponte Dom Luís I &amp; Ribeira</h1>
-          </div>
-          <button type="button" className="btn btn--primary porto-intro__cta" onClick={dropIn}>
-            <Bike size={19} strokeWidth={2.4} aria-hidden="true" />
-            Drop In &amp; Ride
-          </button>
-          {!touch && (
-            <p className="porto-intro__keys">
-              or press <kbd className="kbd">W</kbd> <kbd className="kbd">Space</kbd> <kbd className="kbd">Enter</kbd>
+      {hud.phase === 'intro' && (
+        <section className="porto-intro" aria-label="Scooter Porto">
+          {hud.status === 'offline' && (
+            <p className="porto-intro__note glass" role="status">
+              Can’t reach the map of Porto. Check your connection; it will load as soon as you’re back online.
             </p>
           )}
-        </section>
-      ) : (
-        <>
-          <button
-            type="button"
-            className="porto-radar"
-            aria-label="Open map and fast travel"
-            title="Map and fast travel (M)"
-            onClick={(event) => {
-              releaseFocus(event);
-              showMap(true);
-            }}
-          >
-            <RadarMap hud={hud} size={touch ? 92 : 148} />
-            <span className="porto-radar__north" aria-hidden="true">
-              N
-            </span>
+          <button type="button" className="btn btn--primary porto-cta" onClick={dropIn}>
+            <KeyRound size={19} strokeWidth={2.4} aria-hidden="true" />
+            Drop Into Porto
           </button>
+        </section>
+      )}
 
-          <div className="porto-status">
-            <div className="porto-dash glass" data-boost={hud.boosting ? '' : undefined}>
-              <p className="porto-dash__speed porto-num">
-                {Math.round(hud.speedKmh)}
-                <span className="porto-dash__unit">km/h</span>
-              </p>
-              <div className="porto-dash__place">
-                <span className="porto-dash__district">{hud.district}</span>
-                <span className="porto-dash__height porto-num">
-                  <Mountain size={12} strokeWidth={2.4} aria-hidden="true" /> {Math.round(hud.elevationM)} m
-                </span>
-              </div>
-            </div>
-            <DeliveryPill
-              hud={hud}
-              best={progress.porto.bestDeliveryTimeSec}
-              onStart={() => engineRef.current?.startDelivery()}
-              onStop={() => engineRef.current?.cancelDelivery()}
-            />
-          </div>
-
-          {hud.phase === 'drone' && (
-            <div className="porto-drone">
-              <button
-                type="button"
-                className="btn btn--primary porto-drone__btn"
-                onClick={(event) => {
-                  releaseFocus(event);
-                  dropIn();
-                }}
-              >
-                <Bike size={16} strokeWidth={2.4} aria-hidden="true" />
-                Drop in here
-              </button>
-              {!touch && <p className="porto-drone__hint">W / S fly · A / D turn · E / Q height · drag to look</p>}
+      {riding && (
+        <>
+          <Dashboard hud={hud} />
+          <StatusCorner hud={hud}>{touch && prompts}</StatusCorner>
+          {!touch && (
+            <div className="porto-action">
+              {prompts}
+              <GearBar gear={hud.gear} onSelect={(id) => engineRef.current?.selectGear(id)} />
             </div>
           )}
         </>
       )}
 
-      <div className="porto-toasts" aria-live="polite">
-        {postcard && (
-          <article key={postcard.id} className="porto-postcard">
-            <span className="porto-postcard__tile" aria-hidden="true">
-              <TileEmblem size={44} />
-            </span>
-            <div className="porto-postcard__body">
-              <p className="porto-postcard__eyebrow">
-                Discovered · {postcard.district} · {found}/{PORTO_LANDMARK_COUNT}
-              </p>
-              <h2 className="porto-postcard__name">{postcard.name}</h2>
-              <p className="porto-postcard__fact">{postcard.fact}</p>
-            </div>
-          </article>
-        )}
-        {notice && (
-          <p className="porto-notice glass">
-            <LifeBuoy size={16} aria-hidden="true" /> {notice}
-          </p>
-        )}
-      </div>
+      {flying && (
+        <>
+          <span className="porto-crosshair" aria-hidden="true" />
+          <div className="porto-drone">
+            <button
+              type="button"
+              className="btn btn--primary porto-cta"
+              onClick={(event) => {
+                releaseFocus(event);
+                dropIn();
+              }}
+            >
+              <MapPin size={18} strokeWidth={2.4} aria-hidden="true" />
+              Drop Here
+            </button>
+            {!touch && <p className="porto-drone__hint">Drag to move · right-drag to tilt · scroll to zoom · WASD to fly</p>}
+          </div>
+        </>
+      )}
 
       <TouchControlsLayer
-        visible={touch && hud.phase !== 'intro'}
+        visible={touch && riding}
         left={
-          <VirtualJoystick
-            key={riding ? 'ride' : 'drone'}
-            horizontalOnly={riding}
-            size={riding ? 104 : 112}
-            label={riding ? 'Steer' : 'Look'}
-            onChange={(x, y) => {
-              const engine = engineRef.current;
-              if (!engine) return;
-              engine.controls.steer = x;
-              engine.controls.pitch = riding ? 0 : y;
-            }}
-          />
+          onFoot ? (
+            <VirtualJoystick key="move" size={116} label="Move" onChange={(x, y) => set({ steer: x, throttle: Math.max(0, y), brake: Math.max(0, -y) })} />
+          ) : (
+            <VirtualJoystick key="steer" horizontalOnly size={104} label="Steer" onChange={(x) => set({ steer: x })} />
+          )
         }
         right={
           <div className="porto-pad">
-            <div className="porto-pad__row">
-              <TouchActionButton label="Horn" icon={<Megaphone size={17} />} onPress={() => engineRef.current?.honk()} />
-              <TouchActionButton label="Cam" icon={<Camera size={17} />} onPress={() => engineRef.current?.cycleCamera()} />
-              <TouchActionButton
-                label={riding ? 'Drone' : 'Ride'}
-                icon={riding ? <Plane size={17} /> : <Bike size={17} />}
-                active={!riding}
-                onPress={() => engineRef.current?.toggleDrone()}
-              />
+            <div className="porto-pad__row porto-pad__tools">
+              {onFoot ? (
+                <TouchActionButton label={hud.enter?.steal ? 'Steal' : 'Enter'} icon={<KeyRound size={16} />} active={hud.enter !== null} onPress={enterOrExit} />
+              ) : (
+                <TouchActionButton label="Exit" icon={<DoorOpen size={16} />} onPress={enterOrExit} />
+              )}
+              <TouchActionButton label={getGear(hud.gear).short} icon={<GearIcon size={16} />} onPress={() => engineRef.current?.cycleGear()} />
+              <TouchActionButton label="Drone" icon={<Plane size={16} />} onPress={() => engineRef.current?.toggleDrone()} />
+              <TouchHoldButton label="Fire" size="sm" variant="ghost" icon={<Crosshair size={16} />} onChange={(fire) => set({ fire })} />
             </div>
-            <div className="porto-pad__row">
-              <div className="porto-pad__stack">
-                {riding ? (
-                  <>
-                    <TouchHoldButton
-                      label="Boost"
-                      size="sm"
-                      variant="accent"
-                      icon={<Zap size={15} />}
-                      onChange={(pressed) => {
-                        if (engineRef.current) engineRef.current.controls.boost = pressed;
-                      }}
-                    />
-                    <TouchHoldButton
-                      label="Brake"
-                      size="sm"
-                      variant="brake"
-                      onChange={(pressed) => {
-                        if (engineRef.current) engineRef.current.controls.brake = pressed ? 1 : 0;
-                      }}
-                    />
-                  </>
-                ) : (
-                  <>
-                    <TouchHoldButton
-                      label="Up"
-                      size="sm"
-                      variant="accent"
-                      onChange={(pressed) => {
-                        if (engineRef.current) engineRef.current.controls.lift = pressed ? 1 : 0;
-                      }}
-                    />
-                    <TouchHoldButton
-                      label="Down"
-                      size="sm"
-                      variant="ghost"
-                      onChange={(pressed) => {
-                        if (engineRef.current) engineRef.current.controls.lift = pressed ? -1 : 0;
-                      }}
-                    />
-                  </>
-                )}
+            {onFoot ? (
+              <div key="foot" className="porto-pad__row">
+                <TouchHoldButton label="Sprint" size="sm" variant="accent" icon={<Zap size={15} />} onChange={(boost) => set({ boost })} />
+                <TouchHoldButton label="Jump" size="lg" icon={<ArrowUp size={18} />} onChange={(pressed) => pressed && engineRef.current?.jump()} />
               </div>
-              <TouchHoldButton
-                label={riding ? 'Gas' : 'Fly'}
-                size="lg"
-                onChange={(pressed) => {
-                  if (engineRef.current) engineRef.current.controls.throttle = pressed ? 1 : 0;
-                }}
-              />
-            </div>
+            ) : (
+              <div key="drive" className="porto-pad__row">
+                <div className="porto-pad__stack">
+                  <TouchHoldButton label="Boost" size="sm" variant="accent" icon={<Zap size={15} />} onChange={(boost) => set({ boost })} />
+                  <TouchHoldButton label="Brake" size="sm" variant="brake" onChange={(pressed) => set({ brake: pressed ? 1 : 0 })} />
+                </div>
+                <TouchHoldButton label="Gas" size="lg" onChange={(pressed) => set({ throttle: pressed ? 1 : 0 })} />
+              </div>
+            )}
           </div>
         }
       />
 
-      <TravelSheet
-        open={mapOpen}
-        hud={hud}
-        onClose={() => showMap(false)}
+      <CitySheet
+        tab={cityTab}
+        discovered={hud.discovered}
+        driving={hud.vehicle}
+        onTab={showCity}
+        onClose={() => showCity(null)}
         onTravel={(id) => {
-          showMap(false);
+          showCity(null);
+          soundEngine.unlock();
           soundEngine.playUiTap();
-          engineRef.current?.teleportToLandmark(id);
+          engineRef.current?.travelTo(id);
         }}
+        onSummon={summon}
       />
+      <WardrobePanel open={wardrobeOpen} look={look} stars={hud.stars} onChange={wear} onClose={() => showWardrobe(false)} />
     </GameStage>
-  );
-}
-
-function DeliveryPill({
-  hud,
-  best,
-  onStart,
-  onStop,
-}: {
-  hud: PortoHudSnapshot;
-  best: number | null;
-  onStart: () => void;
-  onStop: () => void;
-}) {
-  const { delivery } = hud;
-  if (delivery.status === 'active' && delivery.targetId) {
-    return (
-      <div className="porto-delivery glass" data-live="">
-        <span
-          className="porto-delivery__arrow"
-          style={{ transform: `rotate(${(((hud.targetBearing ?? 0) * 180) / Math.PI).toFixed(0)}deg)` }}
-          aria-hidden="true"
-        >
-          <Navigation size={17} strokeWidth={2.4} fill="currentColor" />
-        </span>
-        <span className="porto-delivery__stop">
-          <strong>{getLandmark(delivery.targetId).shortName}</strong>
-          <small className="porto-num">
-            {delivery.stopIndex + 1}/{delivery.totalStops} · {Math.round(hud.targetDistanceM ?? 0)} m
-          </small>
-        </span>
-        <span className="porto-delivery__time porto-num">{formatTime(delivery.elapsedSec)}</span>
-        <button
-          type="button"
-          className="porto-delivery__stop-btn"
-          aria-label="Abandon delivery"
-          onClick={(event) => {
-            releaseFocus(event);
-            onStop();
-          }}
-        >
-          <X size={15} strokeWidth={2.6} />
-        </button>
-      </div>
-    );
-  }
-  const done = delivery.status === 'complete';
-  return (
-    <button
-      type="button"
-      className="porto-delivery porto-delivery--start glass"
-      data-done={done ? '' : undefined}
-      onClick={(event) => {
-        releaseFocus(event);
-        onStart();
-      }}
-    >
-      <NataIcon />
-      <span className="porto-delivery__stop">
-        <strong>{done ? (delivery.isNewBest ? 'New best time!' : 'Delivered warm') : 'Pastel de Nata Express'}</strong>
-        <small className="porto-num">
-          {done && delivery.lastTimeSec !== null
-            ? `${formatTime(delivery.lastTimeSec)} · ride again`
-            : best !== null
-              ? `Best ${formatTime(best)}`
-              : '4-stop sprint'}
-        </small>
-      </span>
-      <Clock3 size={16} strokeWidth={2.3} aria-hidden="true" />
-    </button>
-  );
-}
-
-function NataIcon() {
-  return (
-    <svg width="26" height="26" viewBox="0 0 26 26" aria-hidden="true" focusable="false" className="porto-nata">
-      <path d="M3 11h20l-2.6 9.2a2.6 2.6 0 0 1-2.5 1.8H8.1a2.6 2.6 0 0 1-2.5-1.8Z" fill="#c9843a" />
-      <path d="M7.5 12 9 22M13 12v10M18.5 12 17 22" stroke="#9c5f22" strokeWidth="1.1" fill="none" />
-      <ellipse cx="13" cy="10.5" rx="10.5" ry="5.2" fill="#e3a552" />
-      <ellipse cx="13" cy="10" rx="8.4" ry="3.9" fill="#ffd45e" />
-      <ellipse cx="10.3" cy="9.3" rx="2" ry="1" fill="#8a4513" />
-      <ellipse cx="15.6" cy="10.7" rx="1.7" ry="0.9" fill="#8a4513" />
-      <ellipse cx="14.2" cy="8.3" rx="1" ry="0.5" fill="#8a4513" />
-    </svg>
-  );
-}
-
-function TravelSheet({
-  open,
-  hud,
-  onClose,
-  onTravel,
-}: {
-  open: boolean;
-  hud: PortoHudSnapshot;
-  onClose: () => void;
-  onTravel: (id: PortoLandmarkId) => void;
-}) {
-  const ref = useRef<HTMLDialogElement>(null);
-  const titleId = useId();
-
-  useEffect(() => {
-    const dialog = ref.current;
-    if (!dialog) return;
-    if (open && !dialog.open) dialog.showModal();
-    else if (!open && dialog.open) dialog.close();
-  }, [open]);
-
-  const place = (x: number, z: number): CSSProperties => {
-    const [mx, mz] = toMap(x, z);
-    return { left: `${(mx / MAP_WIDTH_M) * 100}%`, top: `${(mz / MAP_HEIGHT_M) * 100}%` };
-  };
-
-  return (
-    <dialog
-      ref={ref}
-      className="porto-sheet"
-      aria-labelledby={titleId}
-      onClose={onClose}
-      onClick={(event) => {
-        if (event.target === event.currentTarget) onClose();
-      }}
-      onKeyDown={(event) => {
-        event.stopPropagation();
-        if (!event.repeat && event.key.toLowerCase() === 'm') onClose();
-      }}
-      onKeyUp={(event) => event.stopPropagation()}
-    >
-      {open && (
-        <div className="porto-sheet__panel">
-          <header className="porto-sheet__head">
-            <div>
-              <p className="eyebrow">
-                {hud.discovered.length} of {PORTO_LANDMARK_COUNT} discovered
-              </p>
-              <h2 id={titleId} className="porto-sheet__title">
-                Where to?
-              </h2>
-            </div>
-            <button type="button" className="icon-btn" aria-label="Close map" onClick={onClose}>
-              <X size={18} strokeWidth={2.2} />
-            </button>
-          </header>
-          <div className="porto-sheet__grid">
-            <div className="porto-chart" style={{ aspectRatio: `${MAP_WIDTH_M} / ${MAP_HEIGHT_M}` }}>
-              <CityChart />
-              <span className="porto-chart__river" aria-hidden="true">
-                Rio Douro
-              </span>
-              {PORTO_LANDMARKS.map((landmark, i) => (
-                <button
-                  key={landmark.id}
-                  type="button"
-                  className="porto-chart__pin"
-                  tabIndex={-1}
-                  data-found={hud.discovered.includes(landmark.id) ? '' : undefined}
-                  style={place(landmark.x, landmark.z)}
-                  aria-label={`Travel to ${landmark.name}`}
-                  onClick={() => onTravel(landmark.id)}
-                >
-                  {i + 1}
-                </button>
-              ))}
-              <span
-                className="porto-chart__you"
-                style={{ ...place(hud.x, hud.z), rotate: `${180 - (hud.heading * 180) / Math.PI}deg` }}
-                aria-hidden="true"
-              />
-            </div>
-            <ol className="porto-places">
-              {PORTO_LANDMARKS.map((landmark, i) => {
-                const isFound = hud.discovered.includes(landmark.id);
-                return (
-                  <li key={landmark.id}>
-                    <button type="button" className="porto-place" data-found={isFound ? '' : undefined} onClick={() => onTravel(landmark.id)}>
-                      <span className="porto-place__no porto-num">{isFound ? <Check size={14} strokeWidth={3} aria-hidden="true" /> : i + 1}</span>
-                      <span className="porto-place__text">
-                        <strong>{landmark.name}</strong>
-                        <small>{landmark.subtitle}</small>
-                      </span>
-                      <Navigation size={15} strokeWidth={2.2} aria-hidden="true" />
-                    </button>
-                  </li>
-                );
-              })}
-            </ol>
-          </div>
-        </div>
-      )}
-    </dialog>
   );
 }
 

@@ -4,7 +4,7 @@ const STORAGE_KEY = 'atlantico.progress.v1';
 const MAX_LANDMARKS = 64;
 
 export const DEFAULT_PROGRESS: SavedProgress = {
-  porto: { discoveredLandmarks: [], bestDeliveryTimeSec: null, totalDistanceKm: 0 },
+  porto: { discoveredLandmarks: [], bestDeliveryTimeSec: null, totalDistanceKm: 0, cashEur: 0, outfit: 'ribeira', topColor: null, headgear: 'none' },
   nazare: { biggestWaveM: 0, bestScore: 0, longestBarrelSec: 0, wavesRidden: 0 },
   settings: { quality: 'auto', muted: false },
 };
@@ -24,6 +24,10 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 /** Finite, non-negative number or the fallback. */
 function nonNegative(value: unknown, fallback: number): number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : fallback;
+}
+
+function shortString(value: unknown, fallback: string): string {
+  return typeof value === 'string' && value.length > 0 && value.length <= 24 ? value : fallback;
 }
 
 function stringList(value: unknown): string[] {
@@ -55,6 +59,11 @@ export function sanitizeProgress(raw: unknown): SavedProgress {
     out.porto.bestDeliveryTimeSec =
       typeof best === 'number' && Number.isFinite(best) && best > 0 ? best : null;
     out.porto.totalDistanceKm = nonNegative(p.totalDistanceKm, 0);
+    // Added with the sandbox; saves from before it simply start with the defaults.
+    out.porto.cashEur = Math.round(nonNegative(p.cashEur, 0));
+    out.porto.outfit = shortString(p.outfit, DEFAULT_PROGRESS.porto.outfit);
+    out.porto.topColor = typeof p.topColor === 'string' && /^#[0-9a-f]{6}$/i.test(p.topColor) ? p.topColor : null;
+    out.porto.headgear = shortString(p.headgear, DEFAULT_PROGRESS.porto.headgear);
   }
 
   if (isRecord(raw.nazare)) {

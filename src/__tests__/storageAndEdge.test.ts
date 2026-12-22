@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createSurfState, stepSurf } from '../games/nazare/surfPhysics';
+import { DEFAULT_LOOK, restoreLook } from '../games/porto/wardrobe';
 import { DEFAULT_PROGRESS, sanitizeProgress } from '../shared/storage';
 
 describe('storage sanitization', () => {
@@ -36,6 +37,29 @@ describe('storage sanitization', () => {
     expect(clean.nazare.longestBarrelSec).toBe(0);
     expect(clean.nazare.wavesRidden).toBe(5);
     expect(clean.settings).toEqual({ quality: 'high', muted: true });
+  });
+});
+
+describe('sandbox progress', () => {
+  it('gives players from before the sandbox safe defaults and keeps what they had', () => {
+    const { porto } = sanitizeProgress({ porto: { discoveredLandmarks: ['ribeira'], totalDistanceKm: 12.5 } });
+    expect(porto.discoveredLandmarks).toEqual(['ribeira']);
+    expect(porto.totalDistanceKm).toBe(12.5);
+    expect(porto.cashEur).toBe(0);
+    expect(restoreLook(porto)).toEqual(DEFAULT_LOOK);
+  });
+
+  it('keeps a saved wallet and look through a round trip', () => {
+    const saved = { ...DEFAULT_PROGRESS, porto: { ...DEFAULT_PROGRESS.porto, cashEur: 23_500, outfit: 'biker', topColor: '#2563c9', headgear: 'mask' } };
+    const { porto } = sanitizeProgress(JSON.parse(JSON.stringify(saved)));
+    expect(porto.cashEur).toBe(23_500);
+    expect(restoreLook(porto)).toEqual({ outfit: 'biker', topColor: '#2563c9', headgear: 'mask' });
+  });
+
+  it('never lets a tampered save reach the renderer', () => {
+    const { porto } = sanitizeProgress({ porto: { cashEur: -900, outfit: 'clown', topColor: 'url(evil)', headgear: 7 } });
+    expect(porto.cashEur).toBe(0);
+    expect(restoreLook(porto)).toEqual(DEFAULT_LOOK);
   });
 });
 

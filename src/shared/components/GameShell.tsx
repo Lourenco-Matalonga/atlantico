@@ -247,7 +247,7 @@ export const DEFAULT_CONTROLS: Record<PlayableGameId, ControlsHelp> = {
       { keys: ['W', '↑'], action: 'Throttle' },
       { keys: ['S', '↓'], action: 'Brake / reverse' },
       { keys: ['A', 'D', '←', '→'], action: 'Steer' },
-      { keys: ['Space'], action: 'Horn' },
+      { keys: ['E'], action: 'Get in, steal or get out' },
       { keys: ['C'], action: 'Change camera' },
       { keys: ['F'], action: 'Drone flyover' },
     ],
@@ -255,10 +255,9 @@ export const DEFAULT_CONTROLS: Record<PlayableGameId, ControlsHelp> = {
       { keys: ['Left stick'], action: 'Steer' },
       { keys: ['GAS'], action: 'Hold to accelerate' },
       { keys: ['BRAKE'], action: 'Hold to slow down / reverse' },
-      { keys: ['Horn'], action: 'Beep-beep' },
-      { keys: ['Cam'], action: 'Change camera' },
+      { keys: ['Exit', 'Enter'], action: 'Get out, or into the nearest vehicle' },
     ],
-    tip: 'Ride up to a glowing marker to discover a landmark.',
+    tip: 'Open Places to jump to a landmark, or pass one to add it to your count.',
   },
   nazare: {
     desktop: [

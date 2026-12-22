@@ -5,11 +5,17 @@ export type WeatherMood = 'golden' | 'storm' | 'glassy';
 export type SurfCameraMode = 'chase' | 'barrel' | 'heli';
 export type SurfPhase = 'tow' | 'drop' | 'riding' | 'wipeout' | 'complete';
 
+/** Seen by a surfer facing the beach: a left peels toward -x, a right toward +x. */
+export type WaveSide = 'left' | 'right';
+/** -1 = left, +1 = right, 0 = not committed yet. */
+export type RideDirection = -1 | 0 | 1;
+
 /**
  * One canyon swell. Everything is in metres and seconds.
  *
  * The game runs in the wave's own frame: the crest stays near z = 0, the shore
- * is toward -z, the open Atlantic toward +z, and the wave peels toward +x.
+ * is toward -z and the open Atlantic toward +z. The peak stands up at x = 0 and
+ * splits into two walls, one peeling toward -x and one toward +x.
  */
 export interface SwellConfig {
   readonly id: SwellPreset;
@@ -20,20 +26,20 @@ export interface SwellConfig {
   readonly faceWidth: number;
   /** Concavity of the face: higher is flatter at the bottom, steeper at the top. */
   readonly power: number;
-  /** Mean speed of the breaking point along the wave. */
+  /** Mean speed at which each breaking point runs away from the peak. */
   readonly peelSpeed: number;
   /** How fast the wave itself runs at the shore. */
   readonly waveSpeed: number;
   /** Mean length of the hollow section ahead of the whitewater. */
   readonly hollow: number;
-  /** Distance down the line where the canyon ends and the shoulder goes soft. */
+  /** Distance from the peak, either way, where the canyon ends and the shoulder goes soft. */
   readonly rideLength: number;
-  /** How hard the face drives the board: below ~0.037 you must work to stay ahead. */
+  /** How hard the steep face drives the board. */
   readonly push: number;
+  /** How firmly the pocket holds a surfer in place: softer on the big days. */
+  readonly grip: number;
   /** Where a hands-off surfer settles on the face (0 = crest, 1 = trough). */
   readonly restLine: number;
-  /** Seconds a standing surfer survives under the lip. */
-  readonly lipGrace: number;
   readonly scoreScale: number;
 }
 
@@ -43,10 +49,15 @@ export interface WaveParams {
   readonly amp: number;
   readonly width: number;
   readonly power: number;
-  readonly breakX: number;
-  readonly peakX: number;
+  /**
+   * Where each wall is breaking. Until the peak throws, left is still to the
+   * right of right: the two walls overlap and nothing has broken.
+   */
+  readonly breakRightX: number;
+  readonly breakLeftX: number;
   readonly hollow: number;
-  readonly channelX: number;
+  readonly channelRightX: number;
+  readonly channelLeftX: number;
   /** Metres of water that have run under the wave so far. */
   readonly flow: number;
   readonly time: number;
@@ -70,7 +81,9 @@ export interface WaveSample {
   faceU: number;
   /** Metres shoreward of the crest line (negative = behind the wave). */
   crestDistance: number;
-  /** Metres ahead of the breaking point (negative = in the whitewater). */
+  /** Which wall this point belongs to. */
+  side: WaveSide;
+  /** Metres ahead of the nearest breaking point (negative = in the whitewater). */
   pocket: number;
   foamIntensity: number;
   inBarrelZone: boolean;
@@ -84,23 +97,24 @@ export interface WaveSample {
 }
 
 export interface SurfInput {
-  /** -1 = carve left (down the face), +1 = carve right (up the face). */
+  /** -1 = turn left, +1 = turn right, as seen from behind the surfer. */
   steer: number;
-  /** +1 = lean forward and drop, -1 = stall and climb. */
+  /** +1 = lean forward and drop, -1 = lean back: climb and stall. */
   trim: number;
-  /** Tuck in the barrel, pump on the open face. */
+  /** Pump on the open face, grab the rail in the barrel. Always optional. */
   pump: boolean;
   /** Let go of the tow rope. */
   release: boolean;
 }
 
-export type WipeoutCause = 'whitewater' | 'closeout' | 'lip' | 'pearl';
+export type WipeoutCause = 'whitewater' | 'closeout';
 export type RideExit = 'shoulder' | 'kickout';
 
 export type SurfEvent =
   | { readonly type: 'release'; readonly sweetSpot: number; readonly auto: boolean }
   | { readonly type: 'bottomTurn'; readonly bonus: number }
   | { readonly type: 'snap'; readonly bonus: number }
+  | { readonly type: 'cutback'; readonly bonus: number }
   | { readonly type: 'barrelEnter' }
   | { readonly type: 'barrelExit'; readonly seconds: number; readonly bonus: number }
   | { readonly type: 'wipeout'; readonly cause: WipeoutCause }
@@ -117,10 +131,16 @@ export interface SurfState {
   readonly z: number;
   /** Speed along the board, in the wave frame. */
   readonly speed: number;
-  /** Track across the face: 0 = straight down the line, + = climbing. */
+  /** Track over the water: 0 = straight at the beach, +π/2 = right along the wall, -π/2 = left. */
   readonly heading: number;
   readonly headingRate: number;
-  /** Smoothed rail angle, -1..1. */
+  /** The wall the surfer has committed to. */
+  readonly direction: RideDirection;
+  /** The wall the surfer is on right now. */
+  readonly rideSide: WaveSide;
+  /** Last side picked on the rope, -1..1. */
+  readonly towAim: number;
+  /** Smoothed rail angle, -1 = hard left, +1 = hard right. */
   readonly lean: number;
   /** 0 = standing tall, 1 = fully tucked. */
   readonly crouch: number;
@@ -135,16 +155,15 @@ export interface SurfState {
   readonly barrelRun: number;
   readonly barrelTime: number;
   readonly bestSingleBarrel: number;
-  /** Seconds spent standing up under the lip. */
-  readonly lipExposure: number;
   readonly foamExposure: number;
-  readonly pearlExposure: number;
   /** Seconds since the last bonus manoeuvre, so one turn never pays twice. */
   readonly turnCooldown: number;
   /** Deepest point of the current descent, as face position. */
   readonly dropDepth: number;
   /** Lowest point since the last lip snap: a snap has to be earned from below. */
   readonly climbedFrom: number;
+  /** How far the current cutback has swung back toward the peak, radians. */
+  readonly cutbackSwing: number;
   /** 0..1, feeds the score multiplier. */
   readonly flow: number;
   readonly multiplier: number;
@@ -160,6 +179,17 @@ export interface SurfState {
   readonly events: readonly SurfEvent[];
 }
 
+/** Every position on the pocket bar is 0..1 from the far left wall to the far right one. */
+export interface PocketBarView {
+  foamFrom: number;
+  foamTo: number;
+  leftBarrel: number;
+  rightBarrel: number;
+  /** Width of one barrel pocket. */
+  barrelWidth: number;
+  surfer: number;
+}
+
 export interface NazareHudSnapshot {
   phase: SurfPhase;
   swell: SwellPreset;
@@ -169,27 +199,22 @@ export interface NazareHudSnapshot {
   speedKmh: number;
   score: number;
   multiplier: number;
+  /** The wall being ridden, or `peak` while it is still undecided. */
+  direction: WaveSide | 'peak';
   towSweetSpot: number;
-  /** 0..1 position of the surfer on the pocket bar (0 = foam, 1 = shoulder). */
-  pocketPosition: number;
-  /** Barrel section on the same bar. */
-  barrelStart: number;
-  barrelEnd: number;
-  faceProgress: number;
+  bar: PocketBarView;
   inBarrel: boolean;
   barrelDepth: number;
   barrelRun: number;
-  barrelTime: number;
-  needsTuck: boolean;
-  /** The tube is about to close: time to drive out. */
-  closing: boolean;
-  summary: RideSummary | null;
+  /** The whitewater is on the surfer's tail. */
+  danger: boolean;
 }
 
 export interface RideSummary {
   outcome: 'wipeout' | 'complete';
   cause: WipeoutCause | null;
   exit: RideExit | null;
+  side: WaveSide;
   peakWaveM: number;
   topSpeedKmh: number;
   distanceM: number;

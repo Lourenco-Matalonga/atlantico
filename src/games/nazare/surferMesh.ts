@@ -1,6 +1,7 @@
 /**
- * Surfer, tow board, safety jet-ski and rope. Local axes: +x nose, +y up,
- * +z the wave side (the surfer rides front-side, chest to the wall).
+ * Surfer, tow board, safety jet-ski and rope. Local axes: +x nose, +y up, +z the
+ * right-hand rail. Poses are drawn for a right (wall on +z) and mirrored through
+ * `facing` for a left, so the surfer always rides chest to the wall.
  */
 import * as THREE from 'three';
 import { disposeTree, fuse, painted } from './meshKit';
@@ -33,8 +34,10 @@ const UPPER_ARM = 0.31;
 const FOREARM = 0.33;
 
 export interface SurferMotion {
-  /** -1..1, positive carves up the face. */
+  /** -1 = hard on the left rail, +1 = hard on the right one. */
   lean: number;
+  /** Which side the wall is on: +1 right, -1 left, and everything between while turning round. */
+  facing: number;
   crouch: number;
   towing: number;
   cheering: number;
@@ -161,10 +164,10 @@ function bend(root: THREE.Vector3, end: THREE.Vector3, upper: number, lower: num
   out.copy(root).addScaledVector(scratchA, along).addScaledVector(scratchB, off);
 }
 
-const KNEE_POLE_FRONT = new THREE.Vector3(0.45, 0.25, 0.85).normalize();
-const KNEE_POLE_BACK = new THREE.Vector3(0.1, 0.25, 0.95).normalize();
-const ELBOW_POLE_FRONT = new THREE.Vector3(0.1, -0.9, 0.35).normalize();
-const ELBOW_POLE_BACK = new THREE.Vector3(-0.35, -0.85, 0.2).normalize();
+const KNEE_POLE_FRONT: V3 = [0.45, 0.25, 0.85];
+const KNEE_POLE_BACK: V3 = [0.1, 0.25, 0.95];
+const ELBOW_POLE_FRONT: V3 = [0.1, -0.9, 0.35];
+const ELBOW_POLE_BACK: V3 = [-0.35, -0.85, 0.2];
 
 export class SurferMesh {
   /** Positioned and oriented by the engine: +x along the track, +y off the water. */
@@ -191,6 +194,8 @@ export class SurferMesh {
   private readonly axisZ = new THREE.Vector3();
   private readonly basis = new THREE.Matrix4();
   private readonly target = new THREE.Vector3();
+  private readonly pole = new THREE.Vector3();
+  private facing = 1;
 
   constructor(scale: number) {
     const paint = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.42, metalness: 0.02 });
@@ -230,13 +235,16 @@ export class SurferMesh {
   update(m: SurferMotion): void {
     const { stand, tow, tuck, carveUp, carveDown, cheer } = POSES;
     const carve = Math.min(Math.abs(m.lean), 1) * (1 - 0.55 * m.crouch);
-    const turned = m.lean > 0 ? carveUp : carveDown;
+    this.facing = m.facing;
+    // Leaning toward the wall climbs it, whichever side the wall is on.
+    const turned = m.lean * m.facing > 0 ? carveUp : carveDown;
     const blend = (key: keyof Pose, out: THREE.Vector3): void => {
       out.set(...stand[key]);
       out.lerp(this.target.set(...tuck[key]), m.crouch * (1 - m.towing));
       out.lerp(this.target.set(...turned[key]), carve * (1 - m.towing));
       out.lerp(this.target.set(...tow[key]), m.towing);
       out.lerp(this.target.set(...cheer[key]), m.cheering);
+      out.z *= m.facing;
     };
     blend('hip', this.hip);
     blend('chest', this.chest);
@@ -258,15 +266,16 @@ export class SurferMesh {
 
     // ---- torso: up the spine, opened toward the nose
     this.axisY.subVectors(this.chest, this.hip).normalize();
-    this.axisZ.set(0.55 - 0.3 * m.towing, 0, 0.85).normalize();
+    this.axisZ.set(0.55 - 0.3 * m.towing, 0, 0.85 * m.facing).normalize();
     this.axisZ.addScaledVector(this.axisY, -this.axisZ.dot(this.axisY)).normalize();
     this.axisX.crossVectors(this.axisY, this.axisZ);
     this.torso.position.copy(this.hip);
     this.torso.quaternion.setFromRotationMatrix(this.basis.makeBasis(this.axisX, this.axisY, this.axisZ));
 
-    // Shoulders follow the torso; the front shoulder is the one nearer the nose.
+    // Shoulders follow the torso; the front shoulder is the one nearer the nose, which
+    // is the surfer's left on a right-hander and their right on a left-hander.
     const shoulder = (side: number, out: THREE.Vector3): THREE.Vector3 =>
-      out.copy(this.hip).addScaledVector(this.axisY, 0.5).addScaledVector(this.axisX, 0.225 * side);
+      out.copy(this.hip).addScaledVector(this.axisY, 0.5).addScaledVector(this.axisX, 0.225 * side * m.facing);
 
     this.arm('armF', 'foreF', shoulder(1, this.root), this.frontHand, ELBOW_POLE_FRONT);
     this.arm('armB', 'foreB', shoulder(-1, this.root), this.backHand, ELBOW_POLE_BACK);
@@ -274,7 +283,7 @@ export class SurferMesh {
     // ---- head looks down the line
     this.head.position.copy(this.hip).addScaledVector(this.axisY, 0.76);
     this.head.position.x += 0.03;
-    this.axisZ.set(0.95, -0.05 + 0.1 * m.crouch, 0.22 + 0.25 * m.lean).normalize();
+    this.axisZ.set(0.95, -0.05 + 0.1 * m.crouch, 0.22 * m.facing + 0.3 * m.lean).normalize();
     this.axisY.set(0, 1, 0).addScaledVector(this.axisZ, -this.axisZ.y).normalize();
     this.axisX.crossVectors(this.axisY, this.axisZ);
     this.head.quaternion.setFromRotationMatrix(this.basis.makeBasis(this.axisX, this.axisY, this.axisZ));
@@ -307,25 +316,29 @@ export class SurferMesh {
     this.group.removeFromParent();
   }
 
-  private arm(upper: 'armF' | 'armB', lower: 'foreF' | 'foreB', root: THREE.Vector3, hand: THREE.Vector3, pole: THREE.Vector3): void {
+  private mirrored([x, y, z]: V3): THREE.Vector3 {
+    return this.pole.set(x, y, z * this.facing).normalize();
+  }
+
+  private arm(upper: 'armF' | 'armB', lower: 'foreF' | 'foreB', root: THREE.Vector3, hand: THREE.Vector3, pole: V3): void {
     this.end.copy(hand);
-    bend(root, this.end, UPPER_ARM, FOREARM, pole, this.mid);
+    bend(root, this.end, UPPER_ARM, FOREARM, this.mirrored(pole), this.mid);
     hand.copy(this.end);
     this.limbs[upper].set(root, this.mid);
     this.limbs[lower].set(this.mid, this.end);
   }
 
-  private leg(thigh: 'thighF' | 'thighB', shin: 'shinF' | 'shinB', foot: 'footF' | 'footB', at: THREE.Vector3, hipX: number, pole: THREE.Vector3): void {
+  private leg(thigh: 'thighF' | 'thighB', shin: 'shinF' | 'shinB', foot: 'footF' | 'footB', at: THREE.Vector3, hipX: number, pole: V3): void {
     this.root.copy(this.hip);
     this.root.x += hipX;
     this.end.copy(at);
     this.end.y += 0.06;
-    bend(this.root, this.end, THIGH, SHIN, pole, this.mid);
+    bend(this.root, this.end, THIGH, SHIN, this.mirrored(pole), this.mid);
     this.limbs[thigh].set(this.root, this.mid);
     this.limbs[shin].set(this.mid, this.end);
     // Feet lie across the board, toes toward the wave.
-    this.mid.copy(at).add(this.target.set(-0.03, 0, -0.08));
-    this.end.copy(at).add(this.target.set(0.05, 0, 0.14));
+    this.mid.copy(at).add(this.target.set(-0.03, 0, -0.08 * this.facing));
+    this.end.copy(at).add(this.target.set(0.05, 0, 0.14 * this.facing));
     this.limbs[foot].set(this.mid, this.end);
   }
 }

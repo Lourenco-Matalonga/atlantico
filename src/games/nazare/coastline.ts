@@ -6,8 +6,11 @@ import { Facets, disposeTree, fuse, painted } from './meshKit';
 import { createRandom } from './noiseTexture';
 import { SHORE_Z } from './waterShader';
 
-/** Seaward tip of the headland and how much larger than life it is built. */
-const TIP_Z = -84;
+/**
+ * Seaward tip of the headland and how much larger than life it is built. The group's
+ * origin is the headland: the lineup lies toward +x, open beach beyond that.
+ */
+const TIP_Z = -172;
 const SCALE = 1.55;
 const FORT_Y = 38;
 const INLAND = 470;
@@ -46,7 +49,7 @@ function headlandOutline(random: () => number): Ring {
 function outward(ring: Ring, i: number): THREE.Vector2 {
   const a = ring[Math.max(i - 1, 0)]!;
   const b = ring[Math.min(i + 1, ring.length - 1)]!;
-  return new THREE.Vector2(a.y - b.y, b.x - a.x).normalize().negate();
+  return new THREE.Vector2(a.y - b.y, b.x - a.x).normalize();
 }
 
 function buildCliff(ring: Ring, random: () => number): THREE.BufferGeometry {
@@ -212,27 +215,43 @@ function buildTown(random: () => number): THREE.BufferGeometry {
   return fuse(parts);
 }
 
+/** Height up the bluff (0..1), metres set back from its foot, and the colour of that layer. */
+const BLUFF_BANDS = [
+  [0.12, 0, '#a88a5e'],
+  [0.3, 9, '#8f6f4b'],
+  [0.46, 14, '#b9935f'],
+  [0.63, 22, '#80634a'],
+  [0.82, 30, '#a7845a'],
+  [1, 52, '#6e7446'],
+] as const;
+
 /** Beach, dunes and the bluffs that run north, plus the far coast to the south. */
 function buildShore(random: () => number): THREE.BufferGeometry {
   const facets = new Facets();
   const from = -2600;
   const to = 2600;
-  const columns = 170;
+  const columns = 260;
   const profile = (x: number): [number, number, THREE.Color][] => {
     const wobble = 26 * Math.sin(x * 0.0042) + 9 * Math.sin(x * 0.019);
     // The plateau of Sítio: the headland grows out of the same high ground.
     const sitio = smooth(-620, -60, x);
     const south = smooth(260, 900, x);
-    const bluff = 34 + 16 * Math.sin(x * 0.0031 + 1.2) + 9 * Math.sin(x * 0.013) + 84 * sitio;
+    // Past the open beach the coast climbs again into a long line of sandstone cliffs.
+    const cliffs = smooth(420, 1050, x) * (0.75 + 0.25 * Math.sin(x * 0.0067));
+    const bluff = 34 + 16 * Math.sin(x * 0.0031 + 1.2) + 9 * Math.sin(x * 0.013) + 84 * sitio + 62 * cliffs;
     const edge = SHORE_Z + wobble + 60 * south;
     return [
       [edge + 26, -2.5, new THREE.Color('#94795a')],
       [edge - 6, 1.2, new THREE.Color('#a98a63')],
       [edge - 40, 4.2, new THREE.Color('#e2c597')],
       [edge - 130, 9, new THREE.Color('#e8d2a6')],
-      [edge - 175, 17 + 4 * Math.sin(x * 0.05), new THREE.Color('#b5a67a')],
-      [edge - 205, 14 + bluff * 0.62, new THREE.Color('#7d6b52')],
-      [edge - 250, 14 + bluff, new THREE.Color('#6e7446')],
+      [edge - 172, 15 + 5 * Math.sin(x * 0.05), new THREE.Color('#c2ae7e')],
+      // The bluff: gullied, banded sandstone rather than one clean slope.
+      ...BLUFF_BANDS.map(([rise, back, color], k): [number, number, THREE.Color] => {
+        const gully = 14 * Math.sin(x * 0.029 + k * 0.22) * Math.sin(x * 0.0117 + 1.3) + 5 * Math.sin(x * 0.071 + k * 0.4);
+        const lift = 0.05 * bluff * Math.sin(x * 0.047 + k * 2.3);
+        return [edge - 188 - back - gully, 14 + bluff * rise + (rise < 1 ? lift : 0), new THREE.Color(color)];
+      }),
       [edge - 620, 22 + bluff * 1.16, new THREE.Color('#4f6442')],
     ];
   };
@@ -247,7 +266,7 @@ function buildShore(random: () => number): THREE.BufferGeometry {
       const [bz, by] = b[k]!;
       const [az2, ay2, far] = a[k + 1]!;
       const [bz2, by2] = b[k + 1]!;
-      tone.copy(color).lerp(far, 0.5).multiplyScalar(k < 3 ? 0.98 + random() * 0.04 : 0.9 + random() * 0.16);
+      tone.copy(color).lerp(far, 0.5).multiplyScalar(k < 3 ? 0.98 + random() * 0.04 : 0.92 + random() * 0.14);
       facets.quad(new THREE.Vector3(x0, ay, az), new THREE.Vector3(x1, by, bz), new THREE.Vector3(x1, by2, bz2), new THREE.Vector3(x0, ay2, az2), tone);
     }
   }
@@ -418,6 +437,7 @@ export class Coastline {
         uniforms: { ...env },
         transparent: true,
         depthWrite: false,
+        side: THREE.DoubleSide,
       }),
     );
     mist.frustumCulled = false;
@@ -483,7 +503,8 @@ export class Coastline {
     this.flag.rotation.y = -2.3;
 
     this.headland.add(cliff, fort, surf, mist, lantern, this.beams, this.crowd, pole, this.flag);
-    this.headland.scale.setScalar(SCALE);
+    // Built with its busy side toward -x: mirrored, so the fort and the crowd face the lineup.
+    this.headland.scale.set(-SCALE, SCALE, SCALE);
     this.headland.position.set(0, 0, TIP_Z);
     const shore = new THREE.Mesh(buildShore(random), rock);
     this.group.add(this.headland, shore);

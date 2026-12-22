@@ -1,14 +1,14 @@
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import {
   ArrowRight,
+  Building2,
+  CarFront,
   HardDrive,
   Keyboard,
-  Layers2,
-  Plane,
   Ship,
   Smartphone,
-  SunMoon,
   Tornado,
+  Vault,
   Waves,
 } from 'lucide-react';
 import { preloadGame } from '../games/registry';
@@ -20,7 +20,7 @@ import {
   type QualityTier,
   type SavedProgress,
 } from '../shared/types';
-import { EMPTY_VALUE, formatClock, formatDecimal, formatScore } from './format';
+import { EMPTY_VALUE, formatDecimal, formatScore } from './format';
 import { HeroCanvas } from './HeroCanvas';
 import { NazareVista } from './vistas/NazareVista';
 import { PortoVista } from './vistas/PortoVista';
@@ -51,14 +51,14 @@ const ICON = { size: 15, strokeWidth: 2.3, 'aria-hidden': true } as const;
 
 const FEATURES: Record<PlayableGameId, CardFeature[]> = {
   porto: [
-    { icon: <Plane {...ICON} />, label: 'Drone Flyover → Drop In' },
-    { icon: <Layers2 {...ICON} />, label: 'Double-Deck Bridge' },
-    { icon: <SunMoon {...ICON} />, label: '3 Lighting Moods' },
+    { icon: <Building2 {...ICON} />, label: 'The Whole Real City' },
+    { icon: <CarFront {...ICON} />, label: '6 Vehicles to Steal' },
+    { icon: <Vault {...ICON} />, label: 'Heists & Chases' },
   ],
   nazare: [
-    { icon: <Ship {...ICON} />, label: 'Jet-Ski Tow-In' },
+    { icon: <Ship {...ICON} />, label: 'Lefts & Rights A-Frame' },
     { icon: <Waves {...ICON} />, label: 'Up to 30m Swells' },
-    { icon: <Tornado {...ICON} />, label: 'Hollow Barrels' },
+    { icon: <Tornado {...ICON} />, label: 'Auto-Tuck Barrels' },
   ],
 };
 
@@ -78,7 +78,6 @@ function portoStats({ porto }: SavedProgress): CardStat[] {
       ),
     },
     { label: 'Distance', value: formatDecimal(porto.totalDistanceKm), unit: 'km' },
-    { label: 'Best delivery', value: formatClock(porto.bestDeliveryTimeSec) },
   ];
 }
 
@@ -92,7 +91,7 @@ function nazareStats({ nazare }: SavedProgress): CardStat[] {
 
 function hasProgress(game: PlayableGameId, { porto, nazare }: SavedProgress): boolean {
   return game === 'porto'
-    ? porto.discoveredLandmarks.length > 0 || porto.totalDistanceKm > 0
+    ? porto.discoveredLandmarks.length > 0 || porto.totalDistanceKm > 0 || porto.cashEur > 0
     : nazare.wavesRidden > 0 || nazare.bestScore > 0 || nazare.biggestWaveM > 0;
 }
 
@@ -287,11 +286,11 @@ export function HomePage({
           <GameCard
             game="porto"
             index={1}
-            genre="Open-city ride"
+            genre="Open-world sandbox"
             place="Porto · Rio Douro"
             title="Scooter Porto"
-            blurb="Drop in from a drone flyover and thread a scooter through the Ribeira, over the Ponte Dom Luís I and up to the Clérigos tower."
-            cta="Ride Porto"
+            blurb="Walk, drive and steal your way across the whole real city, on true hills and between its own buildings. Crack a vault, change clothes, lose the police over the Dom Luís bridge."
+            cta="Play Porto"
             stats={portoStats(progress)}
             resumable={hasProgress('porto', progress)}
             renderVista={(live) => <PortoVista live={live} />}
@@ -303,7 +302,7 @@ export function HomePage({
             genre="Big-wave surf"
             place="Nazaré · Praia do Norte"
             title="Surf Nazaré"
-            blurb="Take the jet-ski rope into the canyon swell under the Farol, let go, and hold your line through hollow emerald barrels."
+            blurb="Tow into the A-frame canyon peak and split left toward the Farol or right down Praia do Norte through 30-meter hollow emerald barrels."
             cta="Surf Nazaré"
             stats={nazareStats(progress)}
             resumable={hasProgress('nazare', progress)}

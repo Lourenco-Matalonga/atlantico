@@ -11,82 +11,116 @@
 
 /* ---------------------------------------------------------------- telemetry */
 
-.nz-stats {
+.nz-strip {
+  display: flex;
   flex-direction: row;
-  gap: 22px;
-  padding: 2px 4px;
+  align-items: center;
+  gap: clamp(10px, 2.4vw, 22px);
+  padding: 7px 16px 8px;
+  border-radius: var(--r-md);
+  background: rgb(var(--ink-rgb) / 0.5);
+  border: 1px solid var(--glass-border);
+  backdrop-filter: blur(10px) saturate(140%);
+  transition: border-color 260ms ease;
+}
+
+.nz.is-lowfx .nz-strip {
+  backdrop-filter: none;
+  background: rgb(var(--ink-rgb) / 0.68);
+}
+
+.nz-strip[data-barrel] {
+  border-color: rgb(94 242 198 / 0.7);
 }
 
 .nz-stat {
-  filter: drop-shadow(0 1px 6px rgb(var(--ink-rgb) / 0.55));
+  min-width: 0;
+  align-items: flex-start;
 }
 
 .nz-stat .hud-stat__label {
-  color: rgb(var(--porcelain-rgb) / 0.82);
+  color: rgb(var(--porcelain-rgb) / 0.78);
+  white-space: nowrap;
 }
 
 .nz-stat .hud-stat__value {
-  font-size: clamp(1.375rem, 1rem + 1.4vw, 2.125rem);
+  font-size: clamp(1.125rem, 0.95rem + 0.8vw, 1.5rem);
+  white-space: nowrap;
 }
 
-.nz-stats--right {
-  text-align: right;
+/* Digits change many times a second: reserve their room so nothing jitters. */
+.nz-stat:nth-child(1) {
+  width: 5.2em;
 }
 
-.nz-stats--right .nz-stat {
-  align-items: flex-end;
+.nz-stat:nth-child(2) {
+  width: 5.4em;
 }
 
-.nz-barrel[data-live] .hud-stat__label {
-  color: var(--gold);
+.nz-stat:last-child {
+  width: 6em;
 }
 
-.nz-barrel[data-live] .hud-stat__value {
-  background: linear-gradient(100deg, #5ef2c6, var(--gold));
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  text-shadow: none;
+.nz-dir {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: 5.75rem;
+  height: 30px;
+  border-radius: var(--r-pill);
+  background: rgb(var(--porcelain-rgb) / 0.14);
+  color: var(--porcelain);
+  font-size: 0.8125rem;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
 }
 
-.nz-barrel[data-live] .hud-stat__unit {
-  color: var(--gold);
+.nz-dir[data-direction='left'],
+.nz-dir[data-direction='right'] {
+  background: var(--seafoam);
+  color: var(--ink-950);
 }
 
-/* ------------------------------------------------------------- barrel banner */
+/* -------------------------------------------------------------- barrel timer */
 
 .nz-tube {
   position: absolute;
   z-index: 21;
-  top: calc(var(--hud-top) + 14px);
+  top: calc(var(--hud-top) + 82px);
   left: 50%;
   translate: -50% 0;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 2px;
+  gap: 4px;
   pointer-events: none;
-  text-align: center;
-  animation: nz-tube-in 520ms var(--ease-out) both;
-}
-
-.nz-tube__title {
-  font-family: var(--font-display);
-  font-size: clamp(1.375rem, 1rem + 2vw, 2.375rem);
-  font-weight: 700;
-  line-height: 1.05;
-  letter-spacing: -0.01em;
-  color: #fff3d6;
-  text-shadow:
-    0 0 calc(12px + 26px * var(--depth)) rgb(94 242 198 / calc(0.35 + 0.6 * var(--depth))),
-    0 2px 10px rgb(var(--ink-rgb) / 0.6);
+  animation: nz-tube-in 420ms var(--ease-out) both;
 }
 
 .nz-tube__time {
-  font-size: 1.0625rem;
-  font-weight: 600;
-  color: var(--gold);
-  text-shadow: 0 1px 8px rgb(var(--ink-rgb) / 0.8);
+  min-width: 2.4ch;
+  text-align: center;
+  font-size: clamp(2.5rem, 2rem + 2.4vw, 4rem);
+  font-weight: 700;
+  line-height: 0.95;
+  letter-spacing: -0.05em;
+  background: linear-gradient(100deg, #5ef2c6 10%, var(--gold) 90%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  filter: drop-shadow(0 2px 8px rgb(var(--ink-rgb) / 0.75));
+}
+
+.nz-tube__label {
+  padding: 3px 10px;
+  border-radius: var(--r-pill);
+  background: rgb(var(--ink-rgb) / 0.6);
+  color: #b9ffe6;
+  font-size: 0.75rem;
+  font-weight: 700;
+  line-height: 1.2;
 }
 
 @keyframes nz-tube-in {
@@ -101,7 +135,7 @@
 .nz-moment {
   position: absolute;
   z-index: 21;
-  top: calc(var(--hud-top) + 18px);
+  top: calc(var(--hud-top) + 86px);
   left: 50%;
   translate: -50% 0;
   display: flex;
@@ -143,190 +177,152 @@
   }
 }
 
-/* -------------------------------------------- release prompt + pocket bar */
+/* ------------------------------------------------- drop-in prompt + peak bar */
 
 .nz-deck {
-  width: min(27rem, calc(100% - 2 * var(--hud-edge)));
-  gap: 12px;
+  width: min(26rem, calc(100% - 2 * var(--hud-edge)));
+  gap: 14px;
 }
 
-.nz-release {
+.nz-drop {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  pointer-events: auto;
+}
+
+.nz-drop button {
   display: inline-flex;
   align-items: center;
-  gap: 0.75rem;
-  min-height: 56px;
-  padding: 0 1.5rem;
+  justify-content: center;
+  gap: 6px;
+  min-height: 48px;
   border-radius: var(--r-pill);
-  background: rgb(var(--ink-rgb) / 0.72);
-  border: 2px solid rgb(var(--porcelain-rgb) / 0.5);
+  border: 1.5px solid rgb(var(--porcelain-rgb) / 0.42);
+  background: rgb(var(--ink-rgb) / 0.66);
   color: var(--porcelain);
-  font-size: 1.0625rem;
-  font-weight: 800;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  touch-action: none;
-  animation: nz-breathe 1400ms ease-in-out infinite;
+  font-size: 0.9375rem;
+  font-weight: 700;
+  white-space: nowrap;
+  touch-action: manipulation;
+  transition:
+    background-color 160ms ease,
+    border-color 160ms ease,
+    color 160ms ease;
 }
 
-.nz-release[data-hot] {
-  background: linear-gradient(100deg, var(--seafoam), #b7ef7a);
-  border-color: #eafff3;
+.nz-drop__side {
+  flex: 0 1 7rem;
+  padding: 0 1rem;
+}
+
+.nz-drop .nz-drop__side:hover {
+  border-color: var(--porcelain);
+}
+
+.nz-drop .nz-drop__side[data-on] {
+  background: var(--seafoam);
+  border-color: var(--seafoam);
   color: var(--ink-950);
-  animation: nz-hot 420ms ease-in-out infinite alternate;
 }
 
-.nz-release[data-hot] .kbd {
+.nz-drop .nz-drop__go {
+  flex: 1 1 auto;
+  gap: 10px;
+  min-height: 56px;
+  padding: 0 1.25rem;
+  border-color: rgb(var(--porcelain-rgb) / 0.7);
+  font-size: 1.125rem;
+  font-weight: 800;
+}
+
+.nz-drop[data-hot] .nz-drop__go,
+.nz-drop[data-hot] .nz-drop__side[data-on] {
+  background: linear-gradient(100deg, #5ef2c6, var(--gold));
+  border-color: #fff3d6;
+  color: var(--ink-950);
+  animation: nz-hot 520ms ease-in-out infinite alternate;
+}
+
+.nz-drop[data-hot] .nz-drop__go .kbd {
   border-color: rgb(var(--ink-rgb) / 0.5);
   background: rgb(var(--ink-rgb) / 0.14);
   color: var(--ink-950);
 }
 
-@keyframes nz-breathe {
-  50% {
-    transform: scale(1.035);
-    border-color: var(--seafoam);
-  }
+.nz-drop__or {
+  color: rgb(var(--porcelain-rgb) / 0.86);
+  font-size: 0.875rem;
+  font-weight: 600;
+  text-shadow: 0 1px 6px rgb(var(--ink-rgb) / 0.9);
 }
 
 @keyframes nz-hot {
-  from {
-    box-shadow: 0 0 0 0 rgb(var(--seafoam-rgb) / 0.7);
-  }
   to {
-    transform: scale(1.06);
-    box-shadow: 0 0 0 14px rgb(var(--seafoam-rgb) / 0);
+    transform: scale(1.03);
   }
 }
 
-.nz-warning {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.625rem;
-  padding: 0.375rem 1rem;
-  border-radius: var(--r-pill);
-  background: var(--terracotta);
-  color: #fff;
-  font-size: 1.125rem;
-  font-weight: 800;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  animation: nz-hot 240ms ease-in-out infinite alternate;
-}
-
-.nz-warning .kbd {
-  border-color: rgb(255 255 255 / 0.5);
-  background: rgb(0 0 0 / 0.18);
-}
-
-.nz-coach {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: center;
-  gap: 0.3125rem 0.5rem;
-  font-size: 0.8125rem;
-  font-weight: 600;
-  text-shadow: 0 1px 6px rgb(var(--ink-rgb) / 0.8);
-}
-
-.nz-coach .kbd {
-  min-width: 1.5rem;
-  height: 1.375rem;
-  background: rgb(var(--ink-rgb) / 0.6);
-}
-
-.nz-coach .kbd:not(:first-child) {
-  margin-left: 0.5rem;
-}
-
-.nz-pocket {
-  width: 100%;
-}
-
-.nz-pocket__track {
+.nz-peak {
   position: relative;
-  height: 14px;
+  width: 100%;
+  height: 12px;
   border-radius: var(--r-pill);
-  background: linear-gradient(90deg, rgb(8 74 86 / 0.86), rgb(6 38 66 / 0.8));
-  border: 1px solid rgb(var(--porcelain-rgb) / 0.3);
-  overflow: hidden;
+  background: rgb(6 44 66 / 0.82);
+  border: 1px solid rgb(var(--porcelain-rgb) / 0.32);
 }
 
-.nz-pocket__foam {
-  position: absolute;
-  inset: 0 auto 0 0;
-  width: 13%;
-  background:
-    radial-gradient(circle at 88% 30%, #fff 0 4px, transparent 5px),
-    radial-gradient(circle at 78% 84%, #fff 0 5px, transparent 6px),
-    linear-gradient(90deg, #fff 62%, rgb(255 255 255 / 0));
-}
-
-.nz-pocket__zone {
+.nz-peak > span {
   position: absolute;
   top: 0;
   bottom: 0;
-  left: var(--zone-from);
-  width: var(--zone-size);
-  background: linear-gradient(90deg, rgb(94 242 198 / 0.55), rgb(var(--gold-rgb) / 0.75));
-  transition: background-color 160ms linear;
 }
 
-.nz-pocket[data-tow] .nz-pocket__zone {
-  background: rgb(94 242 160 / 0.6);
+.nz-peak__pocket {
+  opacity: 0.8;
 }
 
-.nz-pocket[data-in] .nz-pocket__zone {
-  box-shadow: 0 0 16px 2px rgb(var(--gold-rgb) / 0.8);
-  filter: brightness(1.3);
+.nz-peak__pocket[data-side='left'] {
+  background: linear-gradient(90deg, rgb(94 242 198 / 0.1), #5ef2c6 60%, var(--gold));
 }
 
-.nz-pocket__rail {
-  position: absolute;
+.nz-peak__pocket[data-side='right'] {
+  background: linear-gradient(270deg, rgb(94 242 198 / 0.1), #5ef2c6 60%, var(--gold));
+}
+
+.nz-peak[data-in] .nz-peak__pocket {
+  opacity: 1;
+}
+
+.nz-peak__foam {
+  border-radius: 6px;
+  background: #fff;
+}
+
+.nz-peak .nz-peak__rail {
   inset: 0 8px;
   transform: translateX(calc(var(--at) * 100%));
   transition: transform 90ms linear;
 }
 
-.nz-pocket__marker {
+.nz-peak__marker {
   position: absolute;
   top: 50%;
   left: 0;
-  width: 10px;
-  height: 22px;
-  margin: -11px 0 0 -5px;
-  border-radius: 4px;
-  background: #ffc814;
-  border: 2px solid var(--ink-950);
+  width: 11px;
+  height: 24px;
+  margin: -12px 0 0 -5.5px;
+  border-radius: 5px;
+  background: #ff5f1f;
+  border: 2px solid #fff;
+  box-shadow: 0 1px 5px rgb(var(--ink-rgb) / 0.7);
 }
 
-.nz-pocket[data-danger] .nz-pocket__track {
+.nz-peak[data-danger] {
   border-color: #ff8d66;
-  box-shadow: 0 0 0 3px rgb(var(--terracotta-rgb) / 0.55);
-}
-
-.nz-pocket__legend {
-  position: relative;
-  display: flex;
-  justify-content: space-between;
-  margin-top: 5px;
-  font-size: 0.6875rem;
-  font-weight: 700;
-  line-height: 1;
-  color: rgb(var(--porcelain-rgb) / 0.86);
-  text-shadow: 0 1px 5px rgb(var(--ink-rgb) / 0.9);
-}
-
-.nz-pocket__name {
-  position: absolute;
-  left: calc(var(--zone-from) + var(--zone-size) / 2);
-  transform: translateX(-50%);
-  color: #a6ffdf;
-  white-space: nowrap;
-}
-
-.nz-pocket[data-in] .nz-pocket__name {
-  color: var(--gold);
+  box-shadow: 0 0 0 4px rgb(var(--terracotta-rgb) / 0.7);
 }
 
 /* ---------------------------------------------------------------- wet lens */
@@ -346,7 +342,7 @@
     radial-gradient(ellipse 8px 11px at 71% 17%, rgb(255 255 255 / 0.3), rgb(255 255 255 / 0.05) 62%, transparent 70%),
     radial-gradient(ellipse 5px 7px at 95% 58%, rgb(255 255 255 / 0.4), rgb(255 255 255 / 0.06) 62%, transparent 70%),
     radial-gradient(ellipse 5px 7px at 5% 47%, rgb(255 255 255 / 0.38), rgb(255 255 255 / 0.06) 62%, transparent 70%),
-    radial-gradient(115% 100% at 50% 48%, transparent 52%, rgb(4 60 62 / 0.5) 82%, rgb(3 28 40 / 0.86) 100%);
+    radial-gradient(115% 100% at 50% 48%, transparent 58%, rgb(4 60 62 / 0.38) 86%, rgb(3 28 40 / 0.7) 100%);
 }
 
 .nz-lens[data-soaked] {
@@ -472,20 +468,6 @@
   color: var(--gold);
 }
 
-.nz-card__tip {
-  display: flex;
-  gap: 8px;
-  margin-top: 14px;
-  font-size: 0.875rem;
-  line-height: 1.4;
-  color: var(--text-dim);
-}
-
-.nz-card__tip > svg {
-  margin-top: 2px;
-  color: var(--azure);
-}
-
 .nz-card__next {
   width: 100%;
   margin-top: 16px;
@@ -521,15 +503,24 @@
   gap: 10px;
 }
 
-/* On touch the big thumb button releases; the deck keeps only the timing bar. */
-@media (pointer: coarse) {
-  .nz-release {
-    display: none;
-  }
+/* Two-word labels stack, so they stay inside the round button. */
+.nz-pad .tc-btn--hold .tc-btn__label {
+  max-width: 4.8em;
+  line-height: 1.12;
+}
 
+/* The scorecard sits above the thumbs, never under them. */
+@media (pointer: coarse) {
   .nz-card {
-    background: rgb(var(--ink-rgb) / 0.9);
+    background: rgb(var(--ink-rgb) / 0.95);
   }
+}
+
+.game-stage.nz:has(.tc-layer) .nz-card {
+  right: auto;
+  left: 50%;
+  bottom: calc(var(--safe-b) + var(--hud-edge) + var(--hud-lift));
+  translate: -50% 0;
 }
 
 /* Three cyclers share one row on a phone: the icon already says what each one is. */
@@ -539,45 +530,94 @@
   }
 }
 
-@media (max-width: 620px) {
-  .nz-stats {
-    gap: 14px;
+/* Between a phone and a tablet the pills share the top row with the shell: give the names room. */
+@media (min-width: 621px) and (max-width: 700px) {
+  .nz .shell-bar__slot .hud-pill {
+    gap: 5px;
+    padding-inline: 8px;
+  }
+}
+
+@media (max-width: 480px) {
+  .nz-strip {
+    justify-content: space-between;
+    gap: 6px;
+    width: calc(100% - 2 * var(--hud-edge));
+    max-width: none;
+    padding: 6px 12px 7px;
   }
 
   .nz-stat .hud-stat__value {
-    font-size: 1.25rem;
+    font-size: 1.0625rem;
   }
 
-  .nz-tube,
-  .nz-moment {
-    top: calc(var(--hud-top) + 66px);
+  .nz-stat:nth-child(1) {
+    width: 3.6em;
+  }
+
+  .nz-stat:nth-child(2) {
+    width: 4.7em;
+  }
+
+  .nz-stat:last-child {
+    width: 5em;
+  }
+
+  .nz-dir {
+    width: 4.6rem;
+    height: 26px;
+    font-size: 0.75rem;
   }
 }
 
 @media (max-width: 400px) {
   .nz-card__grid {
-    grid-template-columns: repeat(2, auto);
-    justify-content: start;
-    column-gap: 40px;
+    grid-template-columns: repeat(2, 1fr);
   }
 }
 
 @media (orientation: landscape) and (max-height: 540px) {
   .game-stage.nz:has(.tc-layer) {
     --hud-lift: 0px;
+    --hud-inset-r: 164px;
   }
 
   .game-stage.nz:has(.tc-layer) .nz-deck {
-    max-width: min(22rem, calc(100vw - var(--hud-inset-l) - var(--hud-inset-r) - 24px));
+    width: min(20rem, calc(100vw - var(--hud-inset-l) - var(--hud-inset-r) - var(--safe-l) - var(--safe-r) - 20px));
+    gap: 10px;
+  }
+
+  .nz-drop__side {
+    padding: 0 0.625rem;
+  }
+
+  .nz-strip {
+    padding: 4px 12px 5px;
   }
 
   .nz-stat .hud-stat__value {
-    font-size: 1.125rem;
+    font-size: 1.0625rem;
+  }
+
+  .nz-tube,
+  .nz-moment {
+    top: calc(var(--hud-top) + 62px);
+  }
+
+  .nz-tube__time {
+    font-size: 2rem;
   }
 
   .nz-card {
     bottom: calc(var(--safe-b) + 8px);
     padding: 12px 16px 14px;
+  }
+
+  /* The stick is gone once the ride is over: its corner belongs to the card. */
+  .game-stage.nz:has(.tc-layer) .nz-card {
+    left: calc(var(--safe-l) + var(--hud-edge));
+    width: min(26rem, calc(100vw - var(--hud-inset-r) - var(--safe-l) - var(--safe-r) - 2 * var(--hud-edge)));
+    translate: none;
   }
 
   .nz-card__score {
@@ -593,16 +633,10 @@
   .nz-card__grid {
     padding-top: 8px;
   }
-
-  .nz-card__tip {
-    display: none;
-  }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .nz-release,
-  .nz-release[data-hot],
-  .nz-warning,
+  .nz-drop[data-hot] .nz-drop__go,
   .nz-tube,
   .nz-moment,
   .nz-card {
