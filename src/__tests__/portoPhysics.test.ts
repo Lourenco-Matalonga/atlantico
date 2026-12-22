@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { BRIDGES, deckHeight, rideSurface } from '../games/porto/bridges';
-import { makeBuilding, signedArea, tileAt } from '../games/porto/buildingTiles';
-import { RideCameraRig, blendPose, distanceForZoom, zoomForDistance, type CameraPose } from '../games/porto/cameraRig';
-import { readTileTemplate } from '../games/porto/cityBlocks';
+import { BRIDGES, deckHeight, deckOver, keepOnDeck, rideSurface } from '../games/porto/bridges';
+import { RideCameraRig, blendPose, dragDrone, eyeOf, type CameraPose, type Subject } from '../games/porto/cameraRig';
+import { belowDeck } from '../games/porto/houses';
+import { HeightPatch, type LocalHouse } from '../games/porto/localTile';
+import { DEM_TILE_PX, DemLoader, LAND_FLOOR_M, bilinear, decodeTerrarium, lngLatToDemPixel } from '../games/porto/demLoader';
 import {
   PORTO_BOUNDS,
   bearingBetween,
@@ -30,15 +31,19 @@ import {
   restoreDiscoveries,
 } from '../games/porto/landmarks';
 import { ARMED_SPRINT_SPEED_MS, SPRINT_SPEED_MS, WALK_SPEED_MS, stepOnFoot, type WalkInput } from '../games/porto/onFoot';
+import { makeBuilding, readTileTemplate, signedArea, tileAt } from '../games/porto/osmTiles';
 import { nearestRoadSpot } from '../games/porto/roads';
 import type { LngLat, PortoLandmarkId, VehicleId } from '../games/porto/types';
 import { VEHICLES, getVehicle } from '../games/porto/vehicles';
 import { WallMap } from '../games/porto/walls';
+import { PLACE_ENTRIES, inGreaterPorto, parseAddresses, searchAddresses, searchLocal, simplify, streetEntries, type SearchEntry } from '../games/porto/streetSearch';
+import { WaterMap } from '../games/porto/water';
 import { PORTO_LANDMARK_COUNT } from '../shared/types';
 
 const HOME: LngLat = [-8.62, 41.15];
 const IDLE: ScooterInput = { throttle: 0, brake: 0, steer: 0, boost: false, hop: false };
 const FLAT: GroundSampler = () => 50;
+const SCOOTER: Subject = { halfLengthM: getVehicle('scooter').halfLengthM, eyes: [0, 1.5, -0.4] };
 /** Ground that climbs towards the north with the given rise over run. */
 const northSlope =
   (grade: number): GroundSampler =>
@@ -248,20 +253,20 @@ describe('buildings in the way', () => {
 
   it('pulls the chase camera in front of a wall behind the scooter', () => {
     const walls = wallsOf(box(12));
-    // Ride away from the house, 8 m in front of it.
-    const state = createScooter(offsetMeters(HOME, 0, 22), 180, 50);
+    // Ride away from the house, 4 m in front of it.
+    const state = createScooter(offsetMeters(HOME, 0, 26), 180, 50);
     const distance = (withWalls: boolean): number => {
       const rig = new RideCameraRig();
       rig.snap(state, 'chase');
-      let pose = rig.follow(state, 'chase', 1 / 60, 1, () => 50);
+      let pose = rig.follow(state, 'chase', 1 / 60, SCOOTER, () => 50);
       for (let i = 0; i < 120; i += 1) {
-        pose = rig.follow(state, 'chase', 1 / 60, 1, () => 50, withWalls ? (...args) => walls.clearView(...args) : null);
+        pose = rig.follow(state, 'chase', 1 / 60, SCOOTER, () => 50, withWalls ? (...args) => walls.clearView(...args) : null);
       }
       return pose.distanceM;
     };
-    expect(distance(false)).toBeCloseTo(20, 1);
-    expect(distance(true)).toBeLessThan(13);
-    expect(distance(true)).toBeGreaterThanOrEqual(7);
+    expect(distance(false)).toBeCloseTo(6.6, 1);
+    expect(distance(true)).toBeLessThan(5);
+    expect(distance(true)).toBeGreaterThanOrEqual(3.4);
   });
 
   it('addresses the vector tile that holds a point and rejects a malformed tile index', () => {
@@ -326,10 +331,38 @@ describe('bridges', () => {
     expect(deckHeight(upper!, -8.6131, 41.1406)).toBeNull();
   });
 
+  it('knows which houses it passes over', () => {
+    const square = (at: LngLat, half: number): LngLat[] => [offsetMeters(at, -half, -half), offsetMeters(at, half, -half), offsetMeters(at, half, half), offsetMeters(at, -half, half)];
+    const underUpperDeck: LngLat = [-8.60993, 41.1415];
+    expect(deckOver(square(underUpperDeck, 5))).toBeCloseTo(67.4, 1);
+    expect(deckOver(square(underUpperDeck, 40))).toBeCloseTo(67.4, 1);
+    expect(deckOver(square(HOME, 5))).toBeNull();
+  });
+
+  it('keeps houses below the deck and off the road', () => {
+    const ring: LngLat[] = [HOME, offsetMeters(HOME, 8, 0), offsetMeters(HOME, 8, 8)];
+    const ground = (metres: number): HeightPatch => new HeightPatch(new Float32Array(4).fill(metres), 1, 0, 0, 1, 1);
+    const house = (deckM: number | null): LocalHouse => ({ rings: [[[0, 0], [8, 0], [8, 8]]], center: [5, 3], deckM, source: makeBuilding([ring], 20) });
+    expect(belowDeck(house(null), ground(60))!.source.heightM).toBe(20);
+    expect(belowDeck(house(67), ground(30))!.source.heightM).toBe(20);
+    expect(belowDeck(house(67), ground(50))!.source.heightM).toBeCloseTo(11, 6);
+    expect(belowDeck(house(67), ground(66))).toBeNull();
+  });
+
   it('keeps the scooter on the deck it came from', () => {
     expect(rideSurface(...middle, 67, 0)).toBeCloseTo(67, 0);
     expect(rideSurface(...middle, 9, 0)).toBeCloseTo(9, 0);
     expect(rideSurface(...HOME, 67, 71)).toBe(71);
+  });
+
+  it('has railings on the deck and none for those passing below', () => {
+    const [upper] = domLuis!.decks;
+    const over = travel(middle, 76, 12);
+    const held = keepOnDeck(middle, over, 67)!;
+    expect(held.kept).toBeLessThan(0.5);
+    expect(deckHeight({ ...upper!, widthM: upper!.widthM - 2 }, ...held.at)).not.toBeNull();
+    expect(keepOnDeck(middle, over, 30)).toBeNull();
+    expect(keepOnDeck(HOME, over, 67)).toBeNull();
   });
 });
 
@@ -350,13 +383,6 @@ describe('dropping in from the drone', () => {
 describe('camera', () => {
   const pose: CameraPose = { lng: HOME[0], lat: HOME[1], altitudeM: 50, distanceM: 20, pitch: 74, bearing: 350 };
 
-  it('converts eye distance to map zoom and back', () => {
-    for (const distance of [8, 27, 135, 900]) {
-      expect(distanceForZoom(zoomForDistance(distance, 41.15, 800, 50), 41.15, 800, 50)).toBeCloseTo(distance, 6);
-    }
-    expect(zoomForDistance(20, 41.15, 800, 50) - zoomForDistance(40, 41.15, 800, 50)).toBeCloseTo(1, 9);
-  });
-
   it('blends between poses, crossing north the short way', () => {
     const to: CameraPose = { ...pose, bearing: 20, distanceM: 80 };
     expect(blendPose(pose, to, 0, 1).distanceM).toBeCloseTo(20, 6);
@@ -370,11 +396,34 @@ describe('camera', () => {
     const rig = new RideCameraRig();
     const state = createScooter(HOME, 45, 50);
     rig.snap(state, 'chase');
-    const flat = rig.follow(state, 'chase', 1 / 60, 1.25, () => 62.5);
+    const flat = rig.follow(state, 'chase', 1 / 60, SCOOTER, () => 50);
     expect(flat.bearing).toBeCloseTo(45, 6);
     let blocked = flat;
-    for (let i = 0; i < 60; i += 1) blocked = rig.follow(state, 'chase', 1 / 60, 1.25, () => 72);
+    for (let i = 0; i < 60; i += 1) blocked = rig.follow(state, 'chase', 1 / 60, SCOOTER, () => 54);
     expect(blocked.pitch).toBeLessThan(flat.pitch - 5);
+    expect(eyeOf(blocked).altitudeM).toBeGreaterThan(54);
+  });
+
+  it('looks through the rider\'s own eyes, which hop and lean with the machine', () => {
+    const rig = new RideCameraRig();
+    const state = { ...createScooter(HOME, 90, 50), hopHeight: 0.5, lean: 0.4 };
+    rig.snap(state, 'fpv');
+    const pose = rig.follow(state, 'fpv', 1 / 60, SCOOTER, () => 50);
+    const eye = eyeOf(pose);
+    expect(eye.altitudeM).toBeCloseTo(50.5 + 1.5 * Math.cos(0.4), 3);
+    // Heading east, leaning right puts the head to the south.
+    expect((HOME[1] - eye.at[1]) * 111_132).toBeCloseTo(1.5 * Math.sin(0.4), 1);
+    expect(pose.bearing).toBeCloseTo(90, 6);
+    expect(pose.roll).toBeGreaterThan(0.2);
+  });
+
+  it('drags the ground along with the finger, whichever way the drone faces', () => {
+    const over: CameraPose = { ...pose, distanceM: 400, pitch: 30, bearing: 90 };
+    const pulledRight = dragDrone(over, 100, 0, 800, 52);
+    // Facing east, pulling the city to the right moves the view north.
+    expect(pulledRight.lat).toBeGreaterThan(HOME[1]);
+    expect(pulledRight.lng).toBeCloseTo(HOME[0], 9);
+    expect(metersBetween(HOME, [pulledRight.lng, pulledRight.lat])).toBeCloseTo((2 * 400 * Math.tan((26 * Math.PI) / 180) * 100) / 800, 3);
   });
 });
 
@@ -466,5 +515,193 @@ describe('on foot', () => {
     expect(north).toBeLessThan(5);
     expect(north).toBeGreaterThan(3);
     expect(end.lng).toBeGreaterThan(HOME[0] + 0.00002);
+  });
+});
+
+describe('terrain', () => {
+  const px = (r: number, g: number, b: number): number[] => [r, g, b, 255];
+  const at = (i: number, j: number): LngLat => {
+    // Invert the projection by bisection, so the test does not repeat the formula under test.
+    let [west, east, north, south] = [-9, -8, 41.5, 40.8];
+    for (let k = 0; k < 60; k += 1) {
+      const middle: LngLat = [(west + east) / 2, (north + south) / 2];
+      const [x, y] = lngLatToDemPixel(middle);
+      if (x < i) west = middle[0];
+      else east = middle[0];
+      if (y < j) north = middle[1];
+      else south = middle[1];
+    }
+    return [(west + east) / 2, (north + south) / 2];
+  };
+  const [tx, ty] = lngLatToDemPixel(HOME).map((v) => Math.floor(v / DEM_TILE_PX)) as [number, number];
+  const filled = (height: (i: number, j: number) => number): Float32Array => Float32Array.from({ length: DEM_TILE_PX ** 2 }, (_, k) => height(k % DEM_TILE_PX, Math.floor(k / DEM_TILE_PX)));
+
+  it('decodes Terrarium colours into metres', () => {
+    const heights = decodeTerrarium([...px(128, 0, 0), ...px(128, 80, 128), ...px(127, 246, 0), ...px(0, 0, 0)]);
+    expect([...heights]).toEqual([0, 80.5, -10, -32768]);
+  });
+
+  it('interpolates between four samples and stops at the edges', () => {
+    const grid = [0, 10, 20, 30];
+    expect(bilinear(grid, 2, 2, 0.5, 0.5)).toBe(15);
+    expect(bilinear(grid, 2, 2, 1, 0)).toBe(10);
+    expect(bilinear(grid, 2, 2, 0.25, 1)).toBe(22.5);
+    expect(bilinear(grid, 2, 2, -4, 9)).toBe(20);
+  });
+
+  it('is a slope where the data is a slope, everywhere inside the tile', () => {
+    const dem = new DemLoader(() => new Promise(() => undefined));
+    dem.insert(tx, ty, filled((i) => 20 + i * 0.5));
+    for (const [i, j] of [[40, 40], [40.25, 90.5], [180.75, 13.1]] as const) {
+      // Pixel centres sit half a pixel past their corners.
+      expect(dem.sampleElevation(...at(tx * DEM_TILE_PX + i, ty * DEM_TILE_PX + j))).toBeCloseTo(20 + (i - 0.5) * 0.5, 2);
+    }
+    const [east, up, north] = dem.sampleNormal(...at(tx * DEM_TILE_PX + 100, ty * DEM_TILE_PX + 100));
+    expect(east).toBeLessThan(-0.04);
+    expect(up).toBeGreaterThan(0.99);
+    expect(north).toBeCloseTo(0, 6);
+  });
+
+  it('never dips below the quays, however noisy the sea floor is', () => {
+    const dem = new DemLoader(() => new Promise(() => undefined));
+    dem.insert(tx, ty, filled((i, j) => ((i + j) % 2 === 0 ? -14 : 2)));
+    for (let k = 10; k < 240; k += 23) expect(dem.sampleElevation(...at(tx * DEM_TILE_PX + k, ty * DEM_TILE_PX + k))).toBe(LAND_FLOOR_M);
+  });
+
+  it('answers null in flight, asks for each tile once, and then knows', async () => {
+    const asked: string[] = [];
+    let arrived = 0;
+    const dem = new DemLoader(
+      (x, y) => {
+        asked.push(`${x}/${y}`);
+        return Promise.resolve(filled(() => 73));
+      },
+      () => (arrived += 1),
+    );
+    const spot = at(tx * DEM_TILE_PX + 128, ty * DEM_TILE_PX + 128);
+    expect(dem.sampleElevation(...spot)).toBeNull();
+    expect(dem.sampleElevation(...spot)).toBeNull();
+    expect(dem.sampleNormal(...spot)).toEqual([0, 1, 0]);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(dem.sampleElevation(...spot)).toBeCloseTo(73, 6);
+    expect(asked).toEqual([`${tx}/${ty}`]);
+    expect(arrived).toBe(1);
+  });
+});
+
+describe('the river', () => {
+  const ring = (points: readonly (readonly [number, number])[]): LngLat[] => points.map(([e, n]) => offsetMeters(HOME, e, n));
+  /** Water 200 m wide from 20 m north of HOME, with a 20 m island in it. */
+  const river = (reversed = false): WaterMap => {
+    const outline = ring([[-300, 20], [300, 20], [300, 220], [-300, 220]]);
+    const island = ring([[-10, 100], [10, 100], [10, 120], [-10, 120]]);
+    const water = new WaterMap();
+    water.set('river', [[reversed ? [...outline].reverse() : outline, island]]);
+    return water;
+  };
+  const north = ([, lat]: LngLat): number => (lat - HOME[1]) * 111_132;
+
+  it('knows water from land and from the islands in it', () => {
+    const water = river();
+    expect(water.contains(offsetMeters(HOME, 0, 60))).toBe(true);
+    expect(water.contains(HOME)).toBe(false);
+    expect(water.contains(offsetMeters(HOME, 0, 110))).toBe(false);
+    water.delete('river');
+    expect(water.contains(offsetMeters(HOME, 0, 60))).toBe(false);
+  });
+
+  it.each([false, true])('stops everyone at the quay (outline drawn backwards: %s)', (reversed) => {
+    const water = river(reversed);
+    const quay: Obstacles = (from, to, _elevationM, clearanceM) => water.slide(from, to, 0, clearanceM);
+    const ridden = ride(createScooter(HOME, 0, 5), { throttle: 1, boost: true }, 6, () => 5, quay);
+    expect(north(position(ridden))).toBeGreaterThan(17);
+    expect(north(position(ridden))).toBeLessThan(20);
+    // Met at an angle, the shore turns the ride along it.
+    const along = ride(createScooter(HOME, 60, 5), { throttle: 1 }, 6, () => 5, quay);
+    expect(north(position(along))).toBeLessThan(20);
+    expect((along.lng - HOME[0]) * 83_000).toBeGreaterThan(30);
+  });
+
+  it('lets a bridge pass overhead', () => {
+    expect(river().slide(HOME, offsetMeters(HOME, 0, 60), 0).kept).toBeLessThan(1);
+    expect(river().slide(HOME, offsetMeters(HOME, 0, 60), 9).kept).toBe(1);
+  });
+
+  it('brings anyone set down in the water ashore', () => {
+    const water = river();
+    const spot = water.ashore(offsetMeters(HOME, 60, 40), 200)!;
+    expect(water.contains(spot)).toBe(false);
+    expect(metersBetween(spot, offsetMeters(HOME, 60, 40))).toBeLessThan(30);
+    expect(water.ashore(HOME, 200)).toBe(HOME);
+    expect(water.ashore(offsetMeters(HOME, 150, 120), 30)).toBeNull();
+  });
+});
+
+describe('find my street', () => {
+  const street = (name: string, at: LngLat = HOME): SearchEntry => ({ name, at, place: null });
+  const streets = [street('Rua de Santa Catarina'), street('Rua das Flores'), street('Travessa das Flores'), street('Avenida da Boavista'), street('Rua do Doutor António Granjo'), street('Praça da República')];
+  const names = (query: string, entries: Iterable<SearchEntry> = streets): string[] => searchLocal(query, entries).map(({ name }) => name);
+
+  it('ignores accents, case, abbreviations and house numbers', () => {
+    expect(simplify('  R. do Dr. ANTÓNIO  Granjo ')).toBe('rua do doutor antonio granjo');
+    expect(names('praca republica')).toEqual(['Praça da República']);
+    expect(names('Av. Boavista 1277, Porto')).toEqual(['Avenida da Boavista']);
+    expect(names('r dr antonio')).toEqual(['Rua do Doutor António Granjo']);
+  });
+
+  it('puts the closest name first and asks for two letters', () => {
+    expect(names('rua das flores')).toEqual(['Rua das Flores']);
+    expect(names('flores')).toHaveLength(2);
+    expect(names('f')).toEqual([]);
+    expect(names('oxford street')).toEqual([]);
+    expect(searchLocal('ribeira', [...streets, street('Rua da Ribeira Velha'), ...PLACE_ENTRIES])[0]!.place).toBe('ribeira');
+  });
+
+  it('prefers the street in the middle of town among namesakes, little words or not', () => {
+    const far = street('Rua Santa Catarina', offsetMeters(HOME, -6000, 4000));
+    expect(searchLocal('rua sta catarina', [far, ...streets]).map(({ name }) => name)).toEqual(['Rua de Santa Catarina', 'Rua Santa Catarina']);
+  });
+
+  it('lists one street once, and namesakes across town separately', () => {
+    const pieces = [HOME, offsetMeters(HOME, 90, 0), offsetMeters(HOME, 0, 3000)].map((at) => street('Rua Nova', at));
+    expect(names('rua nova', pieces)).toHaveLength(2);
+    expect(names('rua', Array.from({ length: 40 }, (_, i) => street(`Rua ${i} de Maio`)))).toHaveLength(6);
+  });
+
+  it('places a loaded street at the middle of its line', () => {
+    const path = [HOME, offsetMeters(HOME, 50, 0), offsetMeters(HOME, 100, 0)];
+    expect(streetEntries([{ name: 'Rua X', path }])[0]).toEqual({ name: 'Rua X', at: path[1], place: null });
+  });
+
+  it('accepts addresses inside Greater Porto only', () => {
+    expect(inGreaterPorto(HOME)).toBe(true);
+    expect(inGreaterPorto([-9.14, 38.72])).toBe(false);
+    const rows = [
+      { lon: '-8.6149', lat: '41.1431', display_name: '123, Rua das Flores, Baixa, Porto, 4050-265, Portugal' },
+      { lon: '-9.14', lat: '38.72', display_name: 'Rua das Flores, Lisboa, Portugal' },
+      { lon: 'x', lat: '41.1', display_name: 'Broken' },
+      { lon: '-8.61', lat: '41.15' },
+      null,
+    ];
+    expect(parseAddresses(rows)).toEqual([{ name: 'Rua das Flores 123', detail: 'Baixa, Porto, 4050-265', at: [-8.6149, 41.1431], place: null }]);
+    expect(parseAddresses({ error: 'busy' })).toEqual([]);
+  });
+
+  it('asks the geocoder for Greater Porto only, and reports failures', async () => {
+    let asked = '';
+    const reply = (body: string, status = 200): typeof fetch => (input) => {
+      asked = String(input);
+      return Promise.resolve(new Response(body, { status }));
+    };
+    const { signal } = new AbortController();
+    await expect(searchAddresses('Rua das Flores 1 & 2', signal, reply('[]'))).resolves.toEqual([]);
+    const { searchParams } = new URL(asked);
+    expect(searchParams.get('q')).toBe('Rua das Flores 1 & 2');
+    expect(searchParams.get('bounded')).toBe('1');
+    const [west, north, east, south] = searchParams.get('viewbox')!.split(',').map(Number);
+    expect([west, south]).toEqual([PORTO_BOUNDS.west, PORTO_BOUNDS.south]);
+    expect([east, north]).toEqual([PORTO_BOUNDS.east, PORTO_BOUNDS.north]);
+    await expect(searchAddresses('x', signal, reply('', 503))).rejects.toThrow('503');
   });
 });

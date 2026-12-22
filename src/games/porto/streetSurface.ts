@@ -1,0 +1,426 @@
+/**
+ * Carriageways, kerbs, pavements and markings as one clean surface.
+ *
+ * Every street is stamped into a grid of signed distances (about a metre apart), then the grid is
+ * cut along the zero lines. However streets meet, the junction comes out as one sheet of asphalt
+ * with rounded kerbs: no overlapping ribbons, no pavement running across the road.
+ */
+import { HeightPatch, boundsOf, inRect, overlaps, type LocalStreet, type LocalTile, type Point, type Rect } from './localTile';
+import { MeshSink } from './meshSink';
+
+/** Heights above the terrain. */
+export const ROAD_LIFT_M = 0.05;
+const PATH_LIFT_M = 0.08;
+export const SIDEWALK_LIFT_M = 0.19;
+const PAINT_LIFT_M = 0.014;
+const FAR = 99;
+/** How far from a wall its shadowed corner reaches. */
+const CORNER_M = 3;
+
+/** What a surface vertex belongs to, as the street shader reads it. */
+export const SURFACE = { road: 0, sidewalk: 1, path: 2, kerb: 3 } as const;
+
+export interface Junction {
+  at: Point;
+  /** From the centre to where the crossings start. */
+  radiusM: number;
+  arms: Arm[];
+}
+
+export interface Arm {
+  street: LocalStreet;
+  /** Index of the junction in the street's points, and which way the arm leaves it. */
+  index: number;
+  step: 1 | -1;
+  direction: Point;
+}
+
+const RANK: Record<LocalStreet['kind'], number> = { motorway: 6, trunk: 5, primary: 4, secondary: 3, tertiary: 2, minor: 1, service: 0 };
+
+export const rankOf = (street: LocalStreet): number => RANK[street.kind];
+
+/** Where streets meet. Tiles store shared corners on slightly different grids, so near is near enough. */
+export function findJunctions(streets: readonly LocalStreet[]): Junction[] {
+  const cells = new Map<string, { at: Point; arms: Arm[] }[]>();
+  const nodes: { at: Point; arms: Arm[] }[] = [];
+  const nodeAt = (at: Point): { at: Point; arms: Arm[] } => {
+    const cx = Math.floor(at[0] / 2);
+    const cz = Math.floor(at[1] / 2);
+    for (let x = cx - 1; x <= cx + 1; x += 1) for (let z = cz - 1; z <= cz + 1; z += 1) for (const node of cells.get(`${x}/${z}`) ?? []) if (Math.hypot(node.at[0] - at[0], node.at[1] - at[1]) < 1.2) return node;
+    const node = { at, arms: [] };
+    const key = `${cx}/${cz}`;
+    const cell = cells.get(key);
+    if (cell) cell.push(node);
+    else cells.set(key, [node]);
+    nodes.push(node);
+    return node;
+  };
+  for (const street of streets) {
+    if (street.kind === 'motorway') continue;
+    const { points } = street;
+    points.forEach((at, index) => {
+      const node = nodeAt(at);
+      for (const step of [1, -1] as const) {
+        const next = points[index + step];
+        if (!next) continue;
+        const length = Math.hypot(next[0] - at[0], next[1] - at[1]);
+        if (length < 0.05) continue;
+        node.arms.push({ street, index, step, direction: [(next[0] - at[0]) / length, (next[1] - at[1]) / length] });
+      }
+    });
+  }
+  return nodes
+    .filter(({ arms }) => arms.filter(({ street }) => rankOf(street) > 0).length >= 3)
+    .map(({ at, arms }) => ({ at, arms, radiusM: Math.max(...arms.map(({ street }) => street.halfM)) + 0.6 }));
+}
+
+/** Follow an arm away from its junction. Null past the end of the street. */
+export function alongArm({ street, index, step }: Arm, metres: number): { at: Point; direction: Point } | null {
+  let left = metres;
+  for (let i = index; ; i += step) {
+    const a = street.points[i];
+    const b = street.points[i + step];
+    if (!a || !b) return null;
+    const length = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    if (length < 0.01) continue;
+    const direction: Point = [(b[0] - a[0]) / length, (b[1] - a[1]) / length];
+    if (left <= length) return { at: [a[0] + direction[0] * left, a[1] + direction[1] * left], direction };
+    left -= length;
+  }
+}
+
+/** Points spaced evenly along a line, each with the direction there. */
+export function* walkLine(points: readonly Point[], everyM: number, startM = 0): Generator<{ at: Point; direction: Point; metres: number }> {
+  let next = startM;
+  let travelled = 0;
+  for (let i = 1; i < points.length; i += 1) {
+    const a = points[i - 1]!;
+    const b = points[i]!;
+    const length = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    if (length < 0.01) continue;
+    const direction: Point = [(b[0] - a[0]) / length, (b[1] - a[1]) / length];
+    while (next <= travelled + length) {
+      const t = next - travelled;
+      yield { at: [a[0] + direction[0] * t, a[1] + direction[1] * t], direction, metres: next };
+      next += everyM;
+    }
+    travelled += length;
+  }
+}
+
+/** Signed distances around a chunk, sampled on its grid. */
+export class StreetField {
+  /** To the kerb: negative on the carriageway. */
+  readonly road: Float32Array;
+  /** To the outer edge of the pavement. */
+  readonly walk: Float32Array;
+  /** To the edge of a footpath. */
+  readonly path: Float32Array;
+  /** Metres from the centre line of the street underfoot, signed. */
+  readonly lateral: Float32Array;
+  readonly cobbled: Uint8Array;
+  /** To the nearest wall, up to `CORNER_M`. */
+  readonly wall: Float32Array;
+  readonly indoors: Uint8Array;
+  private readonly owner: Int16Array;
+  readonly stepX: number;
+  readonly stepZ: number;
+
+  constructor(
+    readonly cells: number,
+    readonly rect: Rect,
+  ) {
+    const count = (cells + 1) ** 2;
+    this.road = new Float32Array(count).fill(FAR);
+    this.walk = new Float32Array(count).fill(FAR);
+    this.path = new Float32Array(count).fill(FAR);
+    this.lateral = new Float32Array(count);
+    this.wall = new Float32Array(count).fill(CORNER_M);
+    this.cobbled = new Uint8Array(count);
+    this.indoors = new Uint8Array(count);
+    this.owner = new Int16Array(count).fill(-1);
+    this.stepX = (rect.x1 - rect.x0) / cells;
+    this.stepZ = (rect.z1 - rect.z0) / cells;
+  }
+
+  /** Visit grid points within `reach` of a segment, with their distance and side. */
+  private stamp([ax, az]: Point, [bx, bz]: Point, reach: number, visit: (node: number, distance: number, side: number) => void): void {
+    const { rect, stepX, stepZ, cells } = this;
+    const i0 = Math.max(0, Math.ceil((Math.min(ax, bx) - reach - rect.x0) / stepX));
+    const i1 = Math.min(cells, Math.floor((Math.max(ax, bx) + reach - rect.x0) / stepX));
+    const j0 = Math.max(0, Math.ceil((Math.min(az, bz) - reach - rect.z0) / stepZ));
+    const j1 = Math.min(cells, Math.floor((Math.max(az, bz) + reach - rect.z0) / stepZ));
+    const dx = bx - ax;
+    const dz = bz - az;
+    const lengthSq = dx * dx + dz * dz;
+    if (lengthSq < 1e-6) return;
+    const length = Math.sqrt(lengthSq);
+    for (let j = j0; j <= j1; j += 1) {
+      const z = rect.z0 + j * stepZ - az;
+      for (let i = i0; i <= i1; i += 1) {
+        const x = rect.x0 + i * stepX - ax;
+        const t = Math.min(1, Math.max(0, (x * dx + z * dz) / lengthSq));
+        const distance = Math.hypot(x - dx * t, z - dz * t);
+        if (distance <= reach) visit(j * (cells + 1) + i, distance, (z * dx - x * dz) / length);
+      }
+    }
+  }
+
+  addStreet(street: LocalStreet, id: number): void {
+    const { points, halfM, sidewalkM, cobbled } = street;
+    const reach = halfM + sidewalkM + 2.5 * Math.max(this.stepX, this.stepZ);
+    for (let i = 1; i < points.length; i += 1) {
+      this.stamp(points[i - 1]!, points[i]!, reach, (node, distance, side) => {
+        this.walk[node] = Math.min(this.walk[node]!, distance - halfM - sidewalkM);
+        if (distance - halfM >= this.road[node]!) return;
+        this.road[node] = distance - halfM;
+        this.lateral[node] = side;
+        this.cobbled[node] = cobbled ? 1 : 0;
+        this.owner[node] = id;
+      });
+    }
+  }
+
+  addPath(points: readonly Point[], halfM: number, old: boolean): void {
+    for (let i = 1; i < points.length; i += 1) {
+      this.stamp(points[i - 1]!, points[i]!, halfM + 2.5 * this.stepX, (node, distance) => {
+        if (distance - halfM >= this.path[node]!) return;
+        this.path[node] = distance - halfM;
+        if (old && this.road[node]! > 0) this.cobbled[node] = 1;
+      });
+    }
+  }
+
+  addWalls(rings: readonly (readonly Point[])[]): void {
+    for (const ring of rings) {
+      ring.forEach((a, i) => this.stamp(a, ring[(i + 1) % ring.length]!, CORNER_M, (node, distance) => {
+        this.wall[node] = Math.min(this.wall[node]!, distance);
+      }));
+    }
+    // Even-odd along each grid row.
+    const { rect, stepX, stepZ, cells } = this;
+    const box = boundsOf(rings[0]!);
+    const j1 = Math.min(cells, Math.floor((box.z1 - rect.z0) / stepZ));
+    for (let j = Math.max(0, Math.ceil((box.z0 - rect.z0) / stepZ)); j <= j1; j += 1) {
+      const z = rect.z0 + j * stepZ;
+      const crossings: number[] = [];
+      for (const ring of rings) {
+        ring.forEach((a, i) => {
+          const b = ring[(i + 1) % ring.length]!;
+          if (a[1] <= z !== b[1] <= z) crossings.push(a[0] + ((b[0] - a[0]) * (z - a[1])) / (b[1] - a[1]));
+        });
+      }
+      crossings.sort((p, q) => p - q);
+      for (let k = 1; k < crossings.length; k += 2) {
+        const to = Math.min(cells, Math.floor((crossings[k]! - rect.x0) / stepX));
+        for (let i = Math.max(0, Math.ceil((crossings[k - 1]! - rect.x0) / stepX)); i <= to; i += 1) this.indoors[j * (cells + 1) + i] = 1;
+      }
+    }
+  }
+
+  private node([x, z]: Point): number {
+    const i = Math.round((x - this.rect.x0) / this.stepX);
+    const j = Math.round((z - this.rect.z0) / this.stepZ);
+    return i < 0 || j < 0 || i > this.cells || j > this.cells ? -1 : j * (this.cells + 1) + i;
+  }
+
+  /** Value of one of the fields at the grid point nearest to a place; `outside` beyond the chunk. */
+  read(field: ArrayLike<number>, at: Point, outside: number): number {
+    const node = this.node(at);
+    return node < 0 ? outside : field[node]!;
+  }
+
+  sameStreet(nodes: readonly number[]): boolean {
+    const first = this.owner[nodes[0]!];
+    return nodes.every((node) => this.owner[node] === first);
+  }
+}
+
+export function fieldFor(tile: LocalTile, rect: Rect, cells: number): StreetField {
+  const field = new StreetField(cells, rect);
+  tile.streets.forEach((street, id) => {
+    if (overlaps(boundsOf(street.points), rect, 16)) field.addStreet(street, id);
+  });
+  for (const { points, halfM, old } of tile.paths) if (overlaps(boundsOf(points), rect, 6)) field.addPath(points, halfM, old);
+  for (const { rings, source } of tile.houses) if (source.minHeightM < 2.4 && overlaps(boundsOf(rings[0]!), rect, CORNER_M)) field.addWalls(rings);
+  return field;
+}
+
+// ------------------------------------------------------------------------------ surface
+
+/** Columns of a polygon corner while it is being cut. */
+const X = 0;
+const Z = 1;
+const ROAD = 2;
+const WALK = 3;
+const PATH = 4;
+const LATERAL = 5;
+const COBBLE = 6;
+const WALL = 7;
+type Corner = number[];
+
+/** Keep the part of a polygon where `sign × column` is negative. */
+function cut(polygon: readonly Corner[], column: number, sign: 1 | -1): Corner[] {
+  const out: Corner[] = [];
+  for (let i = 0; i < polygon.length; i += 1) {
+    const a = polygon[i]!;
+    const b = polygon[(i + 1) % polygon.length]!;
+    const fa = a[column]! * sign;
+    const fb = b[column]! * sign;
+    if (fa <= 0) out.push(a);
+    if (fa < 0 !== fb < 0 && fa !== 0 && fb !== 0) {
+      const t = fa / (fa - fb);
+      const mid = a.map((value, k) => value + (b[k]! - value) * t);
+      mid[column] = 0;
+      out.push(mid);
+    }
+  }
+  return out.length >= 3 ? out : [];
+}
+
+/** Largest square of grid cells drawn as one. */
+const BLOCK = 8;
+
+export function buildSurface(field: StreetField, height: HeightPatch): MeshSink {
+  const sink = new MeshSink({ surface: { size: 4, kind: 'float' } });
+  const { cells, rect, stepX, stepZ } = field;
+  const side = cells + 1;
+
+  const corner = (i: number, j: number): Corner => {
+    const node = j * side + i;
+    return [rect.x0 + i * stepX, rect.z0 + j * stepZ, field.road[node]!, field.walk[node]!, field.path[node]!, field.lateral[node]!, field.cobbled[node]!, field.wall[node]!];
+  };
+  const emit = (polygon: readonly Corner[], kind: number, lift: number): void => {
+    if (polygon.length < 3) return;
+    const base = polygon.map((c) => {
+      const [nx, ny, nz] = height.normal(c[X]!, c[Z]!);
+      const a = kind === SURFACE.path ? -c[PATH]! : c[ROAD]!;
+      return sink.vertex(c[X]!, height.at(c[X]!, c[Z]!) + lift, c[Z]!, nx, ny, nz, a, kind === SURFACE.road ? c[LATERAL]! : c[WALL]!, c[COBBLE]!, kind);
+    });
+    for (let k = 2; k < base.length; k += 1) sink.triangle(base[0]!, base[k - 1]!, base[k]!);
+  };
+  /** Vertical faces where a polygon ends on a zero line. */
+  const step = (polygon: readonly Corner[], column: number, top: number, bottom: number): void => {
+    for (let k = 0; k < polygon.length; k += 1) {
+      const a = polygon[k]!;
+      const b = polygon[(k + 1) % polygon.length]!;
+      if (Math.abs(a[column]!) > 1e-5 || Math.abs(b[column]!) > 1e-5) continue;
+      const dx = b[X]! - a[X]!;
+      const dz = b[Z]! - a[Z]!;
+      const length = Math.hypot(dx, dz);
+      if (length < 1e-4) continue;
+      // The polygon is on the left of its edges, so the face looks right.
+      const [nx, nz] = [-dz / length, dx / length];
+      const at = (c: Corner, lift: number, v: number): number => sink.vertex(c[X]!, height.at(c[X]!, c[Z]!) + lift, c[Z]!, nx, 0.15, nz, v, c[WALL]!, c[COBBLE]!, SURFACE.kerb);
+      sink.quad(at(a, bottom, 0), at(b, bottom, 0), at(b, top, 1), at(a, top, 1));
+    }
+  };
+
+  const cell = (i: number, j: number, size: number): void => {
+    // Counter-clockwise from above, where z points down the page.
+    const quad = [corner(i, j), corner(i, j + size), corner(i + size, j + size), corner(i + size, j)];
+    if (quad.some((c) => c[ROAD]! < 0)) emit(cut(quad, ROAD, 1), SURFACE.road, ROAD_LIFT_M);
+    if (quad.some((c) => c[WALK]! < 0) && quad.some((c) => c[ROAD]! > 0)) {
+      const walk = cut(cut(quad, ROAD, -1), WALK, 1);
+      emit(walk, SURFACE.sidewalk, SIDEWALK_LIFT_M);
+      step(walk, ROAD, SIDEWALK_LIFT_M, ROAD_LIFT_M - 0.03);
+      step(walk, WALK, SIDEWALK_LIFT_M, -0.25);
+    }
+    if (quad.some((c) => c[PATH]! < 0) && quad.some((c) => c[WALK]! > 0)) emit(cut(cut(quad, PATH, 1), WALK, -1), SURFACE.path, PATH_LIFT_M);
+  };
+
+  /** One quad where nothing changes, else four smaller squares. */
+  const block = (i: number, j: number, size: number): void => {
+    let near = false;
+    let plain = true;
+    const nodes: number[] = [];
+    for (let b = 0; b <= size; b += 1) {
+      for (let a = 0; a <= size; a += 1) {
+        const node = (j + b) * side + i + a;
+        nodes.push(node);
+        if (field.road[node]! < 1 || field.walk[node]! < 1 || field.path[node]! < 1) near = true;
+        if (field.road[node]! > -0.05) plain = false;
+      }
+    }
+    if (!near) return;
+    if (size === 1 || (plain && field.sameStreet(nodes))) {
+      cell(i, j, size);
+      return;
+    }
+    const half = size / 2;
+    for (const [a, b] of [[0, 0], [half, 0], [0, half], [half, half]] as const) block(i + a, j + b, half);
+  };
+  for (let j = 0; j < cells; j += BLOCK) for (let i = 0; i < cells; i += BLOCK) block(i, j, BLOCK);
+  return sink;
+}
+
+// ------------------------------------------------------------------------------ paint
+
+/** Centre lines, lane lines, stop lines and zebra crossings. */
+export function buildPaint(tile: LocalTile, junctions: readonly Junction[], rect: Rect, height: HeightPatch): MeshSink {
+  const sink = new MeshSink();
+  /** A strip centred on `at`, `length` along the direction and `width` across. */
+  const strip = (at: Point, [dx, dz]: Point, length: number, width: number): void => {
+    if (!inRect(rect, at)) return;
+    const pieces = Math.max(1, Math.round(length / 2.5));
+    let last: [number, number] | null = null;
+    for (let k = 0; k <= pieces; k += 1) {
+      const along = (k / pieces - 0.5) * length;
+      const pair = [-width / 2, width / 2].map((across) => {
+        const x = at[0] + dx * along - dz * across;
+        const z = at[1] + dz * along + dx * across;
+        return sink.vertex(x, height.at(x, z) + ROAD_LIFT_M + PAINT_LIFT_M, z, 0, 1, 0);
+      }) as [number, number];
+      if (last) sink.quad(last[0], last[1], pair[1], pair[0]);
+      last = pair;
+    }
+  };
+  const nearJunction = (at: Point, margin: number): boolean => junctions.some((j) => Math.abs(j.at[0] - at[0]) < 30 && Math.hypot(j.at[0] - at[0], j.at[1] - at[1]) < j.radiusM + margin);
+
+  for (const street of tile.streets) {
+    const rank = rankOf(street);
+    if (rank < 2 || street.cobbled || !overlaps(boundsOf(street.points), rect)) continue;
+    const { halfM, oneway } = street;
+    const lanes = Math.max(1, Math.round((halfM * 2) / 3.3));
+    const offsets = oneway ? Array.from({ length: lanes - 1 }, (_, i) => (i + 1) * ((halfM * 2) / lanes) - halfM) : lanes >= 4 ? [-halfM / 2, 0, halfM / 2] : [0];
+    for (const { at, direction } of walkLine(street.points, 6, 3)) {
+      if (nearJunction(at, 6.5)) continue;
+      for (const offset of offsets) strip([at[0] - direction[1] * offset, at[1] + direction[0] * offset], direction, 2.8, 0.13);
+    }
+    // Edge lines where there is no kerb to follow.
+    if (rank >= 5) {
+      for (const { at, direction } of walkLine(street.points, 5, 2.5)) {
+        for (const side of [-1, 1]) strip([at[0] - direction[1] * side * (halfM - 0.45), at[1] + direction[0] * side * (halfM - 0.45)], direction, 5.02, 0.15);
+      }
+    }
+  }
+
+  /** Middles and half widths of the crossings so far: where streets meet at a sharp angle, one zebra serves both. */
+  const zebras: { at: Point; halfM: number }[] = [];
+  for (const junction of junctions) {
+    if (!inRect({ x0: rect.x0 - 60, z0: rect.z0 - 60, x1: rect.x1 + 60, z1: rect.z1 + 60 }, junction.at) || !junction.arms.some(({ street }) => rankOf(street) >= 2)) continue;
+    for (const arm of junction.arms) {
+      const { street } = arm;
+      if (rankOf(street) < 1 || rankOf(street) > 4 || street.cobbled) continue;
+      const crossing = alongArm(arm, junction.radiusM + 2.6);
+      if (!crossing || !alongArm(arm, junction.radiusM + 9) || junctions.some((other) => other !== junction && Math.hypot(other.at[0] - crossing.at[0], other.at[1] - crossing.at[1]) < other.radiusM + 3)) continue;
+      const { at, direction } = crossing;
+      if (zebras.some((other) => Math.hypot(other.at[0] - at[0], other.at[1] - at[1]) < (other.halfM + street.halfM) * 0.85)) continue;
+      zebras.push({ at, halfM: street.halfM });
+      const across: Point = [-direction[1], direction[0]];
+      const stripes = Math.floor((street.halfM * 2 - 0.5) / 1);
+      for (let k = 0; k < stripes; k += 1) {
+        const offset = (k - (stripes - 1) / 2) * 1;
+        strip([at[0] + across[0] * offset, at[1] + across[1] * offset], direction, 3, 0.5);
+      }
+      // Traffic keeps right, so it arrives on the left of someone walking away.
+      const stop = alongArm(arm, junction.radiusM + 5);
+      const arrives = !street.oneway || arm.step === -1;
+      if (!stop || !arrives) continue;
+      const width = street.oneway ? street.halfM * 2 - 0.5 : street.halfM - 0.4;
+      const offset = street.oneway ? 0 : -(width / 2 + 0.15);
+      strip([stop.at[0] - stop.direction[1] * offset, stop.at[1] + stop.direction[0] * offset], [-stop.direction[1], stop.direction[0]], width, 0.35);
+    }
+  }
+  return sink;
+}

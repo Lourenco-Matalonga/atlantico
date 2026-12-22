@@ -18,7 +18,7 @@ export interface VehicleSpec {
   /** Riders sit out in the open, so their outfit shows. */
   open: boolean;
   massKg: number;
-  /** Half the footprint as drawn on the road, metres. */
+  /** Half the footprint on the road, metres. */
   halfLengthM: number;
   halfWidthM: number;
   /** Wanted stars for stealing one. */
@@ -37,8 +37,8 @@ const CAR: Handling = {
   maxLean: -2.6 * DEG,
   hopSpeedMs: 0,
   driftDeg: 7,
-  wheelRadiusM: 0.42,
-  clearanceM: 1.5,
+  wheelRadiusM: 0.335,
+  clearanceM: 1.15,
 };
 
 export const VEHICLES: readonly VehicleSpec[] = [
@@ -50,8 +50,8 @@ export const VEHICLES: readonly VehicleSpec[] = [
     handling: { ...CLASSIC_SCOOTER, topSpeedMs: kph(64), boostSpeedMs: kph(86) },
     open: true,
     massKg: 190,
-    halfLengthM: 1.3,
-    halfWidthM: 0.55,
+    halfLengthM: 0.98,
+    halfWidthM: 0.4,
     hijackStars: 1,
     voice: 'scooter',
     paints: ['#22a7a0', '#d8432f', '#f0c23b', '#7fb7d9', '#f3efe2'],
@@ -64,8 +64,8 @@ export const VEHICLES: readonly VehicleSpec[] = [
     handling: { ...CAR, topSpeedMs: kph(135), boostSpeedMs: kph(170), driveAccel: 10.5, boostAccel: 14, brakeDecel: 17, yawRate: 1.95, yawFalloff: 0.066, driftDeg: 13, maxLean: -1.6 * DEG },
     open: false,
     massKg: 1450,
-    halfLengthM: 2.9,
-    halfWidthM: 1.3,
+    halfLengthM: 2.24,
+    halfWidthM: 1.02,
     hijackStars: 1,
     voice: 'sport',
     paints: ['#e8491f', '#1668d8', '#f2b61c', '#e9edf0', '#1f8a5b'],
@@ -78,8 +78,8 @@ export const VEHICLES: readonly VehicleSpec[] = [
     handling: { ...CAR, topSpeedMs: kph(105), boostSpeedMs: kph(124), driveAccel: 6.2, boostAccel: 8.4, brakeDecel: 12 },
     open: false,
     massKg: 1550,
-    halfLengthM: 3,
-    halfWidthM: 1.2,
+    halfLengthM: 2.32,
+    halfWidthM: 0.92,
     hijackStars: 1,
     voice: 'car',
     paints: ['#15171a'],
@@ -89,11 +89,11 @@ export const VEHICLES: readonly VehicleSpec[] = [
     name: 'Douro Superbike',
     short: 'Superbike',
     blurb: 'Knee-down lean and the quickest launch in town',
-    handling: { ...CLASSIC_SCOOTER, topSpeedMs: kph(150), boostSpeedMs: kph(182), driveAccel: 11.5, boostAccel: 15, brakeDecel: 14, turnRadiusM: 2.8, yawRate: 1.9, yawFalloff: 0.07, maxLean: 50 * DEG, wheelRadiusM: 0.45 },
+    handling: { ...CLASSIC_SCOOTER, topSpeedMs: kph(150), boostSpeedMs: kph(182), driveAccel: 11.5, boostAccel: 15, brakeDecel: 14, turnRadiusM: 2.8, yawRate: 1.9, yawFalloff: 0.07, maxLean: 50 * DEG, wheelRadiusM: 0.32 },
     open: true,
     massKg: 270,
-    halfLengthM: 1.5,
-    halfWidthM: 0.5,
+    halfLengthM: 1.06,
+    halfWidthM: 0.38,
     hijackStars: 1,
     voice: 'sport',
     paints: ['#1448b8', '#c81e2b', '#1c1e22', '#e8ecef'],
@@ -103,11 +103,11 @@ export const VEHICLES: readonly VehicleSpec[] = [
     name: 'Banco Armored Cash Van',
     short: 'Cash Van',
     blurb: 'Five tonnes that move everyone else aside',
-    handling: { ...CAR, topSpeedMs: kph(92), boostSpeedMs: kph(104), driveAccel: 4.2, boostAccel: 5.6, brakeDecel: 9.5, turnRadiusM: 5.6, yawRate: 1.35, driftDeg: 3, maxLean: -4 * DEG, wheelRadiusM: 0.55, clearanceM: 1.65 },
+    handling: { ...CAR, topSpeedMs: kph(92), boostSpeedMs: kph(104), driveAccel: 4.2, boostAccel: 5.6, brakeDecel: 9.5, turnRadiusM: 5.6, yawRate: 1.35, driftDeg: 3, maxLean: -4 * DEG, wheelRadiusM: 0.425, clearanceM: 1.25 },
     open: false,
     massKg: 5200,
-    halfLengthM: 3.6,
-    halfWidthM: 1.4,
+    halfLengthM: 2.95,
+    halfWidthM: 1.08,
     hijackStars: 2,
     voice: 'truck',
     paints: ['#2f4038'],
@@ -120,8 +120,8 @@ export const VEHICLES: readonly VehicleSpec[] = [
     handling: { ...CAR, topSpeedMs: kph(128), boostSpeedMs: kph(155), driveAccel: 8.6, boostAccel: 11.5, brakeDecel: 14, yawRate: 1.85, yawFalloff: 0.07, driftDeg: 9 },
     open: false,
     massKg: 1700,
-    halfLengthM: 3,
-    halfWidthM: 1.2,
+    halfLengthM: 2.32,
+    halfWidthM: 0.92,
     hijackStars: 2,
     voice: 'car',
     paints: ['#f4f6f8'],
@@ -210,7 +210,7 @@ function circles(kind: VehicleId | null, pose: Readonly<GeoScooterState>): { at:
   if (kind === null) return [{ at, r: 0.45 }];
   const { halfLengthM, halfWidthM } = getVehicle(kind);
   const reach = halfLengthM - halfWidthM;
-  if (halfWidthM < 1) return [{ at, r: halfWidthM + 0.25 }];
+  if (halfWidthM < 0.6) return [{ at, r: halfWidthM + 0.2 }];
   return [-1, 0, 1].map((side) => ({ at: travel(at, pose.bearingDeg, side * reach), r: halfWidthM }));
 }
 

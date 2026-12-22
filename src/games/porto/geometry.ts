@@ -58,6 +58,15 @@ export class GeoBatch {
     return this;
   }
 
+  /** A thin bar seen from arm's length at best: a three-sided tube without ends. */
+  slat(material: string, a: Vec3, b: Vec3, radius: number, color = '#ffffff'): this {
+    const from = new THREE.Vector3(...a);
+    const along = new THREE.Vector3(...b).sub(from);
+    const matrix = new THREE.Matrix4().compose(from.addScaledVector(along, 0.5), new THREE.Quaternion().setFromUnitVectors(UP, along.clone().normalize()), new THREE.Vector3(1, 1, 1));
+    this.push(material, new THREE.CylinderGeometry(radius, radius, along.length(), 3, 1, true).toNonIndexed(), matrix, color);
+    return this;
+  }
+
   build(materials: Readonly<Record<string, THREE.Material>>): THREE.Group {
     const group = new THREE.Group();
     for (const [key, parts] of this.parts) {

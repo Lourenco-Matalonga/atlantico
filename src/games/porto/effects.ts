@@ -1,4 +1,4 @@
-/** Tracers, sparks, electric arcs and the golden rings that mark a robbery. No textures, no blending tricks: they read against any map style. */
+/** Tracers, sparks, electric arcs and the golden rings that mark a robbery. No textures, no blending tricks: they read against any street. */
 import * as THREE from 'three';
 import { METERS_PER_DEG_LAT, METERS_PER_DEG_LNG } from './geoPhysics';
 import { HEISTS, type HeistTarget } from './heists';
@@ -55,7 +55,7 @@ export class Effects {
   private readonly tracerMesh = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial({ toneMapped: false }), MAX_TRACERS);
   private readonly dummy = new THREE.Object3D();
 
-  constructor(private readonly exaggeration: number) {
+  constructor() {
     for (const mesh of [this.sparkMesh, this.tracerMesh]) {
       mesh.frustumCulled = false;
       mesh.count = 0;
@@ -68,7 +68,7 @@ export class Effects {
     return this.sparks.length === 0 && this.tracers.length === 0 && this.rings.length === 0;
   }
 
-  /** @param fromM,toM true metres above sea level */
+  /** @param fromM,toM metres above sea level */
   tracer(gear: GearId, from: LngLat, to: LngLat, fromM: number, toM: number): void {
     const style = TRACERS[gear];
     if (!style || this.tracers.length >= MAX_TRACERS) return;
@@ -165,7 +165,7 @@ export class Effects {
   }
 
   private local([lng, lat]: LngLat, elevationM: number): THREE.Vector3 {
-    return new THREE.Vector3((lng - this.anchor[0]) * METERS_PER_DEG_LNG, elevationM * this.exaggeration, -(lat - this.anchor[1]) * METERS_PER_DEG_LAT);
+    return new THREE.Vector3((lng - this.anchor[0]) * METERS_PER_DEG_LNG, elevationM, -(lat - this.anchor[1]) * METERS_PER_DEG_LAT);
   }
 }
 
@@ -197,7 +197,7 @@ export class HeistBeacons {
     });
   }
 
-  /** @param groundAt drawn terrain height */
+  /** @param groundAt terrain height */
   update(dt: number, focus: LngLat, isReady: (id: HeistId) => boolean, groundAt: (at: LngLat) => number | null): void {
     this.time += dt;
     for (const beacon of this.beacons) {

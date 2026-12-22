@@ -1,5 +1,5 @@
 /**
- * The open-world game on top of the map: who the player is, what they drive, carry, steal
+ * The open-world game in the city: who the player is, what they drive, carry, steal
  * and owe the police. Pure: it asks the city questions through `World` and reports what
  * happened as events, which the engine turns into pictures and sound.
  */
@@ -15,8 +15,8 @@ import { disguiseRelief } from './wardrobe';
 import { positionOf, type World } from './world';
 
 const DEG = Math.PI / 180;
-/** Height of a gun barrel above the road, drawn metres. */
-const MUZZLE_M = 1.75;
+/** Height of a gun barrel above the road. */
+const MUZZLE_M = 1.38;
 /** Places are robbed standing still or rolling up, not at full tilt. */
 const ROB_SPEED_MS = 6;
 const ROB_VAN_SPEED_MS = 15;
@@ -266,7 +266,7 @@ export class Sandbox {
   }
 
   private halfWidth(): number {
-    return this.car ? getVehicle(this.car.kind).halfWidthM : 0.5;
+    return this.car ? getVehicle(this.car.kind).halfWidthM : 0.4;
   }
 
   private topSpeed(): number {

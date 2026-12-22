@@ -39,12 +39,12 @@ void main() {
   float r = length(c);
   if (r > 1.0) discard;
   float n = texture2D(uNoise, gl_PointCoord * 0.31 + vLook.yz).r;
-  float cloud = smoothstep(1.0, 0.1, r + (n - 0.5) * 1.1);
+  float cloud = (1.0 - smoothstep(0.1, 1.0, r + (n - 0.5) * 1.1)) * (1.0 - smoothstep(0.62, 1.0, r));
   // look.w: 0 = billowing cloud, 1 = a handful of separate drops.
   vec2 g = gl_PointCoord * 9.0 + vLook.yz * 37.0;
   vec4 seed = texture2D(uNoise, (floor(g) + 0.5) * 0.137);
   float drop = length(fract(g) - 0.5 - (seed.gb - 0.5) * 0.5) / (0.1 + 0.26 * fract(seed.r * 7.0));
-  float drops = smoothstep(1.0, 0.35, drop) * step(0.45, fract(seed.r * 13.0)) * smoothstep(1.0, 0.3, r);
+  float drops = (1.0 - smoothstep(0.35, 1.0, drop)) * step(0.45, fract(seed.r * 13.0)) * (1.0 - smoothstep(0.3, 1.0, r));
   float a = vLook.x * mix(cloud, drops, vLook.w);
   if (a < 0.01) discard;
   float top = clamp(0.5 - c.y * 0.45 + (n - 0.5) * 0.7, 0.0, 1.0);
@@ -84,6 +84,7 @@ export class SprayPool {
   private readonly velocity: Float32Array;
   /** age, life, start size, growth, alpha, gravity, drag */
   private readonly spec: Float32Array;
+  private readonly live: readonly THREE.BufferAttribute[];
   private cursor = 0;
 
   constructor(count: number, env: EnvUniforms) {
@@ -96,9 +97,13 @@ export class SprayPool {
     const geometry = new THREE.BufferGeometry();
     const dynamic = (array: Float32Array, width: number): THREE.BufferAttribute =>
       new THREE.BufferAttribute(array, width).setUsage(THREE.DynamicDrawUsage);
-    geometry.setAttribute('position', dynamic(this.position, 3));
-    geometry.setAttribute('size', dynamic(this.size, 1));
-    geometry.setAttribute('look', dynamic(this.look, 4));
+    const position = dynamic(this.position, 3);
+    const size = dynamic(this.size, 1);
+    const look = dynamic(this.look, 4);
+    this.live = [position, size, look];
+    geometry.setAttribute('position', position);
+    geometry.setAttribute('size', size);
+    geometry.setAttribute('look', look);
     const material = new THREE.ShaderMaterial({
       vertexShader: SPRAY_VERTEX,
       fragmentShader: SPRAY_FRAGMENT,
@@ -172,7 +177,7 @@ export class SprayPool {
       size[i] = (spec[s + 2] ?? 0) * (1 + (spec[s + 3] ?? 0) * f);
       look[i * 4] = (spec[s + 4] ?? 0) * Math.min(f * 9, 1) * (1 - f) ** 1.3;
     }
-    for (const name of ['position', 'size', 'look']) this.points.geometry.getAttribute(name).needsUpdate = true;
+    for (const attribute of this.live) attribute.needsUpdate = true;
   }
 
   clear(): void {
@@ -206,13 +211,17 @@ void main() {
 `;
 const TRAIL_FRAGMENT = /* glsl */ `
 ${ENV_GLSL}
+uniform float uBeam;
 varying vec3 vTrail;
 varying vec3 vWorld;
 void main() {
   float side = abs(vTrail.x);
-  float lace = texture2D(uNoise, vec2(vTrail.x * 0.16, vTrail.z * 0.07)).a;
+  // Measured in metres across as well as along, so the froth keeps its grain as the line spreads.
+  float across = vTrail.x * uBeam;
+  float lace = texture2D(uNoise, vec2(across * 0.16, vTrail.z * 0.07)).a;
+  lace = mix(lace, texture2D(uNoise, vec2(across * 0.43 + 0.2, vTrail.z * 0.19 + across * 0.05)).a, 0.5);
   float soft = texture2D(uNoise, vec2(vTrail.x * 0.09 + 0.4, vTrail.z * 0.035)).r;
-  float core = smoothstep(1.0, 0.1, side + (soft - 0.5) * 0.9);
+  float core = 1.0 - smoothstep(0.1, 1.0, side + (soft - 0.5) * 0.9);
   float a = vTrail.y * core * smoothstep(0.2, 0.75, lace * 0.55 + soft * 0.55 + vTrail.y * 0.3);
   a *= smoothstep(2.0, 7.0, length(vWorld - cameraPosition));
   if (a < 0.01) discard;
@@ -240,7 +249,8 @@ export class BoardTrail {
   private sinceLast = 0;
   private mark = 0;
 
-  constructor(env: EnvUniforms) {
+  /** `beam` widens the line for anything broader than a board; `reach` is how far over the back of the wave it survives. */
+  constructor(env: EnvUniforms, private readonly beam = 1, private readonly reach = 4) {
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute('position', new THREE.BufferAttribute(this.position, 3).setUsage(THREE.DynamicDrawUsage));
     geometry.setAttribute('trail', new THREE.BufferAttribute(this.trail, 3).setUsage(THREE.DynamicDrawUsage));
@@ -256,7 +266,7 @@ export class BoardTrail {
       new THREE.ShaderMaterial({
         vertexShader: TRAIL_VERTEX,
         fragmentShader: TRAIL_FRAGMENT,
-        uniforms: { ...env },
+        uniforms: { ...env, uBeam: { value: beam } },
         transparent: true,
         depthWrite: false,
         side: THREE.DoubleSide,
@@ -273,7 +283,7 @@ export class BoardTrail {
       const point = this.points[i]!;
       point.z += drift * dt;
       point.age += dt;
-      if (point.age < TRAIL_SECONDS && point.z < waveCrestZ(point.x) + 4) {
+      if (point.age < TRAIL_SECONDS && point.z < waveCrestZ(point.x) + this.reach) {
         this.points[write] = point;
         write += 1;
       }
@@ -294,13 +304,14 @@ export class BoardTrail {
     const n = this.points.length;
     for (let i = 0; i < n; i += 1) {
       const point = this.points[i]!;
-      const a = this.points[Math.max(i - 1, 0)]!;
-      const b = this.points[Math.min(i + 1, n - 1)]!;
+      // A wide reach for the direction, so a sudden swerve cannot fold the ribbon over itself.
+      const a = this.points[Math.max(i - 3, 0)]!;
+      const b = this.points[Math.min(i + 3, n - 1)]!;
       const tx = b.x - a.x;
       const tz = b.z - a.z;
       const length = Math.hypot(tx, tz) || 1;
-      const half = 0.32 + point.age * (0.5 + 1.1 * point.power);
-      const alpha = Math.min(0.3 + point.power, 1) * (1 - point.age / TRAIL_SECONDS) ** 1.4 * Math.min(i / 2, 1);
+      const half = this.beam * (0.32 + point.age * (0.5 + 1.1 * point.power) * (this.beam > 1 ? 0.6 : 1));
+      const alpha = Math.min(0.3 + point.power, 1) * (1 - point.age / TRAIL_SECONDS) ** 1.4 * Math.min(i / 2, (n - 1 - i) / 5, 1);
       for (const side of [-1, 1]) {
         const k = i * 6 + (side > 0 ? 3 : 0);
         const px = point.x - (tz / length) * half * side;

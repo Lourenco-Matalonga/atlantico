@@ -1,11 +1,10 @@
-/** Scooter Porto — domain types shared by the pure simulation, the 3D map and the HUD. */
+/** Scooter Porto — domain types shared by the pure simulation, the 3D city and the HUD. */
 
 /** `[longitude, latitude]` in degrees (GeoJSON order). */
 export type LngLat = readonly [lng: number, lat: number];
 
 export type LightingMood = 'golden' | 'noon' | 'dusk';
-export type MapView = 'satellite' | 'vector';
-export type RideCamera = 'chase' | 'wide';
+export type RideCamera = 'chase' | 'fpv' | 'wide';
 /** `intro` = opening orbit, `ride` = in the city on foot or at a wheel, `drone` = free flight. */
 export type PortoPhase = 'intro' | 'ride' | 'drone';
 /** `offline` = no map tiles arrived; the page keeps retrying. */
@@ -77,11 +76,12 @@ export interface PortoHudSnapshot extends SandboxHud {
   phase: PortoPhase;
   camera: RideCamera;
   mood: LightingMood;
-  view: MapView;
   status: MapStatus;
   speedKmh: number;
   elevationM: number;
   district: string;
+  /** Real name of the street underfoot, once known. */
+  street: string | null;
   boosting: boolean;
   discovered: readonly PortoLandmarkId[];
 }

@@ -1,4 +1,4 @@
-/** What the sandbox simulation may ask of the city around it. The engine answers from the map; tests from plain numbers. */
+/** What the sandbox simulation may ask of the city around it. The engine answers from the streamed city; tests from plain numbers. */
 import { METERS_PER_DEG_LAT, METERS_PER_DEG_LNG, damp, offsetMeters, wrapBearing, type GeoScooterState, type GroundSampler, type Obstacles } from './geoPhysics';
 import type { RoadNetwork } from './roads';
 import type { LngLat } from './types';
@@ -8,6 +8,8 @@ export interface World {
   obstacles: Obstacles;
   /** Metres of open air from one point towards another at chest height, capped at their distance. */
   sight(from: LngLat, to: LngLat): number;
+  /** Metres to the stop line of a red light ahead, or null when the way is clear. Cities without lights leave it out. */
+  redLight?(at: LngLat, headingDeg: number): number | null;
   roads: RoadNetwork;
   /** 0..1 */
   random(): number;

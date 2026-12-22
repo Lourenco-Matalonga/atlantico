@@ -1,12 +1,15 @@
 import { Mesh } from 'three';
 import { describe, expect, it } from 'vitest';
+import { droneMoved } from '../games/porto/cameraRig';
 import { CharacterMesh } from '../games/porto/characterMesh';
 import { GEAR, fireShot, getGear, nextGear } from '../games/porto/combat';
 import { createScooter, metersBetween, offsetMeters, travel } from '../games/porto/geoPhysics';
 import { HEISTS, HEIST_COOLDOWN_S, HEIST_SECONDS, HeistDesk, VAN_PAYOUT_EUR, VAN_STARS, getHeist } from '../games/porto/heists';
 import { BUST_FINE_EUR, BUST_SECONDS, ESCAPE_SECONDS, MAX_STARS, PoliceForce, Wanted, cruisersFor, hitCruiser } from '../games/porto/police';
+import { Pedestrians } from '../games/porto/pedestrians';
 import { RoadNetwork } from '../games/porto/roads';
 import { Sandbox, type SandboxEvent, type SandboxInput } from '../games/porto/sandbox';
+import { aspectFor, type SignalJunction } from '../games/porto/signals';
 import type { LngLat, VehicleId } from '../games/porto/types';
 import { clearOfVehicle, findContact, getVehicle, reachableVehicle, stepOut, type Vehicle } from '../games/porto/vehicles';
 import { DEFAULT_LOOK, OUTFITS, disguiseRelief, wearOutfit } from '../games/porto/wardrobe';
@@ -29,7 +32,7 @@ function dice(seed = 7): () => number {
 function gridCity(centre: LngLat = HOME): World {
   const roads = new RoadNetwork();
   const lines = Array.from({ length: 21 }, (_, i) => (i - 10) * 60);
-  const street = (path: LngLat[]) => ({ path, oneway: false, bridge: false, widthM: 8, speedMs: 9 });
+  const street = (path: LngLat[]) => ({ path, kind: 'minor' as const, oneway: false, bridge: false, widthM: 8, speedMs: 9 });
   roads.add(lines.map((n) => street(lines.map((e) => offsetMeters(centre, e, n)))));
   roads.add(lines.map((e) => street(lines.map((n) => offsetMeters(centre, e, n)))));
   return { ground: () => 50, obstacles: (_from, to) => ({ at: to, kept: 1 }), sight: metersBetween, roads, random: dice() };
@@ -426,5 +429,111 @@ describe('fitting room', () => {
     const van = createScooter(travel(HOME, 0, 5), 90, 50);
     expect(clearOfVehicle(HOME, travel(HOME, 0, 9), 'armored', van)).toBeLessThan(4);
     expect(clearOfVehicle(HOME, travel(HOME, 180, 9), 'armored', van)).toBeCloseTo(9, 3);
+  });
+});
+
+describe('the drone', () => {
+  it('counts as looking around until it has moved 25 m', () => {
+    expect(droneMoved(HOME, HOME)).toBe(false);
+    expect(droneMoved(HOME, travel(HOME, 40, 24))).toBe(false);
+    expect(droneMoved(HOME, travel(HOME, 40, 26))).toBe(true);
+    expect(droneMoved(null, HOME)).toBe(true);
+  });
+
+  it('leaves the police, the traffic and the heists as they were when it comes back to the same spot', () => {
+    const world = gridCity();
+    const game = newGame({ trafficSize: 6 });
+    play(game, world, 6, { throttle: 0.5 });
+    game.wanted.raise(3);
+    play(game, world, 3, { throttle: 0.4 });
+    const before = {
+      stars: game.wanted.stars,
+      cash: game.cashEur,
+      player: positionOf(game.pose),
+      cruisers: [...game.police.cruisers],
+      cars: game.traffic.vehicles.map(({ car }) => car.id),
+      ready: HEISTS.map(({ id }) => game.heists.isReady(id)),
+      gear: game.gear,
+    };
+    expect(before.cruisers.length).toBeGreaterThan(0);
+    // Up for two seconds and straight back down: the city lives on, nobody is reset.
+    for (let i = 0; i < 2 / DT; i += 1) game.stepAmbient(DT, world);
+    expect(positionOf(game.pose)).toEqual(before.player);
+    expect(droneMoved(before.player, positionOf(game.pose))).toBe(false);
+    expect(game.wanted.stars).toBe(before.stars);
+    expect(game.cashEur).toBe(before.cash);
+    expect(game.gear).toBe(before.gear);
+    expect(game.police.cruisers).toEqual(expect.arrayContaining(before.cruisers));
+    expect(game.traffic.vehicles.map(({ car }) => car.id)).toEqual(expect.arrayContaining(before.cars));
+    expect(HEISTS.map(({ id }) => game.heists.isReady(id))).toEqual(before.ready);
+  });
+});
+
+describe('traffic lights', () => {
+  const junction: SignalJunction = { at: HOME, axisDeg: 20, seed: 0.3 };
+
+  it('never give both streets the way, and every street gets its turn', () => {
+    const seen = new Set<string>();
+    for (let t = 0; t < 80; t += 0.25) {
+      const main = aspectFor(junction, 20, t);
+      const cross = aspectFor(junction, 110, t);
+      expect(main === 'red' || cross === 'red').toBe(true);
+      expect(aspectFor(junction, 200, t)).toBe(main);
+      seen.add(`${main}/${cross}`);
+    }
+    expect([...seen].sort()).toEqual(['amber/red', 'green/red', 'red/amber', 'red/green', 'red/red']);
+  });
+
+  it('hold drivers who have reached the line', () => {
+    const world: World = { ...gridCity(), redLight: () => 1 };
+    const game = newGame({ at: offsetMeters(HOME, 25, 25), trafficSize: 6 });
+    play(game, world, 12);
+    const speeds = game.traffic.vehicles.filter(({ occupied }) => occupied).map(({ pose }) => Math.abs(pose.speedMs));
+    expect(speeds.length).toBeGreaterThan(0);
+    expect(Math.max(...speeds)).toBeLessThan(1.5);
+  });
+});
+
+describe('people on the pavements', () => {
+  const crowdAround = (seconds: number) => {
+    const world = gridCity();
+    const crowd = new Pedestrians(20);
+    const focus = createScooter(HOME, 0, 50);
+    const step = (n: number): void => {
+      for (let i = 0; i < n / DT; i += 1) crowd.step(DT, { world, focus, driving: true, viewBearing: 0 });
+    };
+    step(seconds);
+    return { crowd, world, step };
+  };
+
+  it('fill the streets and keep to the pavement', () => {
+    const { crowd, world } = crowdAround(12);
+    expect(crowd.walkers).toHaveLength(20);
+    const onRoad = crowd.walkers.filter(({ at }) => world.roads.nearest(at, 20)!.distanceM < 3.6);
+    // Someone is always crossing at a corner.
+    expect(onRoad.length).toBeLessThan(5);
+  });
+
+  it('run from gunfire and calm down again', () => {
+    const { crowd, step } = crowdAround(4);
+    const away = (): number => crowd.walkers.filter(({ fearS }) => fearS > 0).length;
+    const [walker] = crowd.walkers;
+    const from = metersBetween(walker!.at, HOME);
+    crowd.scatter(HOME, 500);
+    expect(away()).toBe(crowd.walkers.length);
+    step(2);
+    expect(walker!.speedMs).toBeGreaterThan(3);
+    expect(metersBetween(walker!.at, HOME)).toBeGreaterThan(from + 3);
+    step(9);
+    expect(away()).toBe(0);
+  });
+
+  it('step back from a horn, but only close by', () => {
+    const { crowd } = crowdAround(4);
+    const [walker] = crowd.walkers;
+    crowd.honk(travel(walker!.at, 0, 300));
+    expect(walker!.dodgeS).toBe(0);
+    crowd.honk(travel(walker!.at, 0, 5));
+    expect(walker!.dodgeS).toBeGreaterThan(1);
   });
 });

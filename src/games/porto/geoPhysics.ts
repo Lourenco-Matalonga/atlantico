@@ -1,8 +1,8 @@
 /**
- * Vehicle simulation in real GPS coordinates. Pure: no map, no WebGL, no DOM.
+ * Vehicle simulation in real GPS coordinates. Pure: no scenery, no WebGL, no DOM.
  *
- * Bearings are compass degrees (0 = north, 90 = east), clockwise positive, exactly like
- * MapLibre's `bearing`. Heights are true metres above sea level.
+ * Bearings are compass degrees (0 = north, 90 = east), clockwise positive.
+ * Heights are true metres above sea level.
  */
 import type { LngLat } from './types';
 
@@ -160,7 +160,7 @@ export function clampToPorto([lng, lat]: LngLat): LngLat {
 }
 
 /**
- * The map reports an unloaded tile as exactly 0 m. Only believe sea level when the
+ * An unloaded or empty elevation tile reads as exactly 0 m. Only believe sea level when the
  * scooter is already near it; anywhere else a hard zero means "not loaded yet".
  */
 export function trustedElevation(raw: number | null, lastKnownM: number): number | null {

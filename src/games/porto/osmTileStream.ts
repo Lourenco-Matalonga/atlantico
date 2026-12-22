@@ -1,0 +1,329 @@
+/**
+ * Streams the city around the player: real OpenStreetMap tiles and terrain in, streets, walls,
+ * water and names for the game, and built geometry for the scene, nearest first.
+ */
+import { cellOf, chunkRect, type BlockData, type ChunkData, type ChunkOptions } from './chunkBuilder';
+import { BLOCK_PATCH, CHUNK_PATCH, type TileSummary } from './cityProtocol';
+import type { CityWorker } from './cityWorker';
+import { DEM_TILE_PX, type DemLoader } from './demLoader';
+import { METERS_PER_DEG_LAT, METERS_PER_DEG_LNG } from './geoPhysics';
+import { BLOCKS, CHUNKS, PATCH_MARGIN, nearestOnLine, tileFrame, type Point, type Rect } from './localTile';
+import { DATA_ZOOM, readTileTemplate, tileAt, type NamedStreet, type TileId } from './osmTiles';
+import { RoadNetwork } from './roads';
+import type { SignSheet } from './signPainter';
+import { SignalMap } from './signals';
+import type { LngLat } from './types';
+import { WallMap } from './walls';
+import { WaterMap } from './water';
+
+const TILE_JSON = 'https://tiles.openfreemap.org/planet';
+/** The release to use when the index itself is down. */
+const FALLBACK_TEMPLATE = 'https://tiles.openfreemap.org/planet/20261220_080001_pt/{z}/{x}/{y}.pbf';
+const RETRY_MS = 5000;
+/** Tiles this close feed the streets that traffic, police and pedestrians use. */
+const STREETS_M = 700;
+/** Old streets are dropped once this many tiles' worth have piled up. */
+const MAX_STREET_TILES = 6;
+/** Chunks linger this far past their welcome, so turning round costs nothing. */
+const LINGER_M = 130;
+/** The worker is kept this many jobs ahead. */
+const MAX_JOBS = 2;
+const NAME_REACH_M = 16;
+
+export interface StreamBudget {
+  /** How far street-level detail reaches, metres. */
+  detailM: number;
+  /** How far the skyline reaches. */
+  skylineM: number;
+  chunk: ChunkOptions;
+  blockCover: number;
+}
+
+/** Where built pieces go. Local metres start at `origin`, x east and z south. */
+export interface CitySink {
+  addChunk(key: string, origin: LngLat, cell: readonly [number, number], chunk: ChunkData & { sheet: SignSheet | null }): void;
+  removeChunk(key: string): void;
+  addBlock(key: string, origin: LngLat, block: BlockData): void;
+  removeBlock(key: string): void;
+}
+
+interface Tile {
+  id: TileId;
+  origin: LngLat;
+  widthM: number;
+  depthM: number;
+  summary: TileSummary | null;
+  loading: boolean;
+  retryAt: number;
+}
+
+interface Piece {
+  key: string;
+  tile: Tile;
+  distance: number;
+  x: number;
+  z: number;
+}
+
+type State = 'building' | 'built';
+
+export class CityStream {
+  readonly roads = new RoadNetwork();
+  readonly walls = new WallMap();
+  readonly water = new WaterMap();
+  readonly signals = new SignalMap();
+
+  private readonly tiles = new Map<string, Tile>();
+  private readonly chunks = new Map<string, State>();
+  private readonly blocks = new Map<string, State>();
+  private readonly streetTiles = new Set<string>();
+  private template: Promise<string> | null = null;
+  private jobs = 0;
+  private disposed = false;
+  private failedAt = 0;
+
+  constructor(
+    private readonly worker: CityWorker,
+    private readonly dem: DemLoader,
+    private readonly budget: StreamBudget,
+    private readonly sink: CitySink,
+  ) {}
+
+  /** Something to stand on has been built. */
+  get isReady(): boolean {
+    for (const state of this.chunks.values()) if (state === 'built') return true;
+    return false;
+  }
+
+  /** The last attempt to reach the map failed and nothing has worked since. */
+  get isFailing(): boolean {
+    return this.failedAt > 0;
+  }
+
+  /** Everything within `radiusM` is on screen. */
+  isBuilt(at: LngLat, radiusM: number): boolean {
+    const wanted = this.piecesAround(at, CHUNKS, radiusM);
+    return wanted.length > 0 && wanted.every(({ key }) => this.chunks.get(key) === 'built');
+  }
+
+  /** @param detail false from high above, where street furniture is not worth building */
+  update(focus: LngLat, detail: boolean): void {
+    const { detailM, skylineM } = this.budget;
+    this.loadTiles(focus, Math.max(detailM, skylineM));
+    this.feedStreets(focus);
+    this.evict(focus);
+
+    const chunks = detail ? this.piecesAround(focus, CHUNKS, detailM).filter(({ key }) => !this.chunks.has(key)) : [];
+    const blocks = this.piecesAround(focus, BLOCKS, skylineM).filter(({ key }) => !this.blocks.has(key));
+    // The street first, then the view, then the rest of the neighbourhood.
+    const queue = [...chunks.filter(({ distance }) => distance < 120).map((piece) => ({ piece, detail: true })), ...blocks.slice(0, 1).map((piece) => ({ piece, detail: false })), ...chunks.filter(({ distance }) => distance >= 120).map((piece) => ({ piece, detail: true })), ...blocks.slice(1).map((piece) => ({ piece, detail: false }))];
+    for (const job of queue) {
+      if (this.jobs >= MAX_JOBS) break;
+      if (job.detail) this.buildChunk(job.piece);
+      else this.buildBlock(job.piece);
+    }
+  }
+
+  /** The street someone is on, or null. */
+  streetName(at: LngLat): string | null {
+    let best: { name: string; distanceM: number } | null = null;
+    for (const { summary, origin, widthM, depthM } of this.tiles.values()) {
+      const here = local(origin, at);
+      if (!summary || distanceTo({ x0: 0, z0: 0, x1: widthM, z1: depthM }, here) > 0) continue;
+      for (const { name, path } of summary.names) {
+        const near = nearestOnLine(path.map((p) => local(origin, p)), here);
+        if (near && near.distanceM < (best?.distanceM ?? NAME_REACH_M)) best = { name, distanceM: near.distanceM };
+      }
+    }
+    return best?.name ?? null;
+  }
+
+  /** Every named street in the tiles that are here. */
+  *names(): Generator<NamedStreet> {
+    for (const { summary } of this.tiles.values()) if (summary) yield* summary.names;
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    for (const [key, state] of this.chunks) if (state === 'built') this.sink.removeChunk(key);
+    for (const [key, state] of this.blocks) if (state === 'built') this.sink.removeBlock(key);
+    this.chunks.clear();
+    this.blocks.clear();
+    this.tiles.clear();
+  }
+
+  // ------------------------------------------------------------------------ tiles
+
+  private loadTiles(focus: LngLat, reachM: number): void {
+    const home = tileAt(focus);
+    const wanted: { tile: Tile; distance: number }[] = [];
+    for (let dx = -1; dx <= 1; dx += 1) {
+      for (let dy = -1; dy <= 1; dy += 1) {
+        const id = { x: home.x + dx, y: home.y + dy };
+        const key = `${id.x}/${id.y}`;
+        let tile = this.tiles.get(key);
+        if (!tile) {
+          tile = { id, ...tileFrame(id), summary: null, loading: false, retryAt: 0 };
+          const distance = distanceTo({ x0: 0, z0: 0, x1: tile.widthM, z1: tile.depthM }, local(tile.origin, focus));
+          if (distance > reachM) continue;
+          this.tiles.set(key, tile);
+        }
+        wanted.push({ tile, distance: distanceTo({ x0: 0, z0: 0, x1: tile.widthM, z1: tile.depthM }, local(tile.origin, focus)) });
+      }
+    }
+    wanted.sort((a, b) => a.distance - b.distance);
+    let loading = [...this.tiles.values()].filter((tile) => tile.loading).length;
+    for (const { tile } of wanted) {
+      if (loading >= 2) break;
+      if (tile.loading || tile.summary || performance.now() < tile.retryAt) continue;
+      loading += 1;
+      void this.load(tile);
+    }
+  }
+
+  private async load(tile: Tile): Promise<void> {
+    tile.loading = true;
+    try {
+      this.template ??= resolveTemplate();
+      const url = (await this.template).replace('{z}', String(DATA_ZOOM)).replace('{x}', String(tile.id.x)).replace('{y}', String(tile.id.y));
+      const summary = await this.worker.run('tile', { id: tile.id, url });
+      if (this.disposed) return;
+      tile.summary = summary;
+      this.failedAt = 0;
+      const key = `${tile.id.x}/${tile.id.y}`;
+      this.water.set(key, summary.water);
+      this.signals.set(key, summary.signals);
+    } catch (error) {
+      if (this.disposed) return;
+      console.warn('[porto] map tile:', error);
+      this.failedAt = performance.now();
+      tile.retryAt = this.failedAt + RETRY_MS;
+      this.template = null;
+    } finally {
+      tile.loading = false;
+    }
+  }
+
+  private feedStreets(focus: LngLat): void {
+    const near = [...this.tiles].filter(([, { summary, origin, widthM, depthM }]) => summary && distanceTo({ x0: 0, z0: 0, x1: widthM, z1: depthM }, local(origin, focus)) < STREETS_M);
+    const fresh = near.filter(([key]) => !this.streetTiles.has(key));
+    if (fresh.length === 0) return;
+    let adding = fresh;
+    if (this.streetTiles.size + fresh.length > MAX_STREET_TILES) {
+      this.roads.clear();
+      this.streetTiles.clear();
+      adding = near;
+    }
+    for (const [key, { summary }] of adding) {
+      this.streetTiles.add(key);
+      // Driveways and car parks are for the player, not for traffic.
+      this.roads.add(summary!.streets.filter(({ kind }) => kind !== 'service'));
+    }
+  }
+
+  private evict(focus: LngLat): void {
+    const { detailM, skylineM } = this.budget;
+    const keep = (pieces: Piece[]): Set<string> => new Set(pieces.map(({ key }) => key));
+    const chunks = keep(this.piecesAround(focus, CHUNKS, detailM + LINGER_M));
+    for (const [key, state] of this.chunks) {
+      if (state === 'building' || chunks.has(key)) continue;
+      this.chunks.delete(key);
+      this.walls.remove(key);
+      this.sink.removeChunk(key);
+    }
+    const blocks = keep(this.piecesAround(focus, BLOCKS, skylineM + LINGER_M * 3));
+    for (const [key, state] of this.blocks) {
+      if (state === 'building' || blocks.has(key)) continue;
+      this.blocks.delete(key);
+      this.sink.removeBlock(key);
+    }
+    const home = tileAt(focus);
+    for (const [key, tile] of this.tiles) {
+      if (tile.loading || Math.max(Math.abs(tile.id.x - home.x), Math.abs(tile.id.y - home.y)) <= 1) continue;
+      // A piece of it may still be on the bench.
+      if ([...this.chunks, ...this.blocks].some(([piece, state]) => state === 'building' && piece.startsWith(`${key}/`))) continue;
+      this.tiles.delete(key);
+      this.water.delete(key);
+      this.signals.delete(key);
+      void this.worker.run('drop', { id: tile.id });
+    }
+  }
+
+  // ----------------------------------------------------------------------- pieces
+
+  /** Squares of the loaded tiles within a distance, nearest first. */
+  private piecesAround(focus: LngLat, across: number, reachM: number): Piece[] {
+    const out: Piece[] = [];
+    for (const [key, tile] of this.tiles) {
+      if (!tile.summary) continue;
+      const here = local(tile.origin, focus);
+      if (distanceTo({ x0: 0, z0: 0, x1: tile.widthM, z1: tile.depthM }, here) > reachM) continue;
+      for (let x = 0; x < across; x += 1) {
+        for (let z = 0; z < across; z += 1) {
+          const distance = distanceTo(chunkRect(tile, x, z, across), here);
+          if (distance <= reachM) out.push({ key: `${key}/${across}/${x}/${z}`, tile, distance, x, z });
+        }
+      }
+    }
+    return out.sort((a, b) => a.distance - b.distance);
+  }
+
+  private heights({ id }: Tile, x: number, z: number, across: number, size: number): Float32Array | null {
+    const side = DEM_TILE_PX / across;
+    return this.dem.patch(id.x * DEM_TILE_PX + x * side - PATCH_MARGIN, id.y * DEM_TILE_PX + z * side - PATCH_MARGIN, size);
+  }
+
+  private buildChunk({ key, tile, x, z }: Piece): void {
+    const heights = this.heights(tile, x, z, CHUNKS, CHUNK_PATCH);
+    if (!heights) return;
+    this.build(this.chunks, key, this.worker.run('chunk', { id: tile.id, cx: x, cz: z, heights, options: this.budget.chunk }, [heights.buffer]), (chunk) => {
+      this.walls.add(chunk.solids, key);
+      this.sink.addChunk(key, tile.origin, cellOf(tile, x, z), chunk);
+    });
+  }
+
+  private buildBlock({ key, tile, x, z }: Piece): void {
+    const heights = this.heights(tile, x, z, BLOCKS, BLOCK_PATCH);
+    if (!heights) return;
+    this.build(this.blocks, key, this.worker.run('block', { id: tile.id, bx: x, bz: z, heights, coverSize: this.budget.blockCover }, [heights.buffer]), (block) => this.sink.addBlock(key, tile.origin, block));
+  }
+
+  private build<T>(states: Map<string, State>, key: string, job: Promise<T>, place: (piece: T) => void): void {
+    states.set(key, 'building');
+    this.jobs += 1;
+    job.then(
+      (piece) => {
+        this.jobs -= 1;
+        if (this.disposed) return;
+        states.set(key, 'built');
+        place(piece);
+      },
+      (error: unknown) => {
+        this.jobs -= 1;
+        if (this.disposed) return;
+        // Leave it marked as built: a piece that cannot be made once will not be made by trying for ever.
+        states.set(key, 'built');
+        console.warn('[porto] city:', error);
+      },
+    );
+  }
+}
+
+function local(origin: LngLat, [lng, lat]: LngLat): Point {
+  return [(lng - origin[0]) * METERS_PER_DEG_LNG, (origin[1] - lat) * METERS_PER_DEG_LAT];
+}
+
+function distanceTo({ x0, z0, x1, z1 }: Rect, [x, z]: Point): number {
+  return Math.hypot(Math.max(x0 - x, 0, x - x1), Math.max(z0 - z, 0, z - z1));
+}
+
+async function resolveTemplate(): Promise<string> {
+  try {
+    const response = await fetch(TILE_JSON);
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    return readTileTemplate(await response.json());
+  } catch (error) {
+    console.warn('[porto] tile index:', error);
+    return FALLBACK_TEMPLATE;
+  }
+}

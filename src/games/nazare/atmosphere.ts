@@ -1,5 +1,6 @@
 /** Light, haze and sky for the three moods. Every shader shares these uniforms by reference. */
 import * as THREE from 'three';
+import { createSkyPanorama } from './gear';
 import type { WeatherMood } from './types';
 
 interface MoodLook {
@@ -35,13 +36,13 @@ const LOOKS: Record<WeatherMood, MoodLook> = {
     horizon: '#ffc987',
     haze: '#e8b48a',
     hazeDensity: 0.00062,
-    cloud: 0.4,
+    cloud: 0.33,
     cloudLight: '#ffe2b8',
     cloudDark: '#8d97a8',
-    deep: '#041a2c',
-    mid: '#0a4c56',
-    glow: '#1cb487',
-    glowPower: 0.95,
+    deep: '#04152f',
+    mid: '#084a60',
+    glow: '#1fbd8c',
+    glowPower: 1.02,
     ripple: 0.85,
     whitecaps: 0.25,
     hemiSky: '#ffdcb0',
@@ -60,8 +61,8 @@ const LOOKS: Record<WeatherMood, MoodLook> = {
     cloud: 0.98,
     cloudLight: '#b4c0c6',
     cloudDark: '#36424e',
-    deep: '#071a24',
-    mid: '#18454c',
+    deep: '#06172a',
+    mid: '#173f4e',
     glow: '#2f9c84',
     glowPower: 0.8,
     ripple: 1.35,
@@ -82,8 +83,8 @@ const LOOKS: Record<WeatherMood, MoodLook> = {
     cloud: 0.24,
     cloudLight: '#ffffff',
     cloudDark: '#9fb8cc',
-    deep: '#032746',
-    mid: '#07697f',
+    deep: '#032050',
+    mid: '#066387',
     glow: '#12c9b0',
     glowPower: 0.9,
     ripple: 0.5,
@@ -150,6 +151,18 @@ vec3 skyGradient(vec3 dir) {
   return c;
 }
 
+/** What the sea sees overhead: the same gradient with the bigger clouds in it. */
+vec3 skyMirror(vec3 dir) {
+  vec3 c = skyGradient(dir);
+  float up = max(dir.y, 0.0);
+  vec2 uv = dir.xz / (up + 0.2);
+  float a = texture2D(uNoise, uv * 0.085 + vec2(0.004, 0.0016) * uClock).r;
+  float edge = mix(0.68, 0.2, uCloud);
+  float cover = smoothstep(edge, edge + 0.24, a) * smoothstep(0.03, 0.22, up);
+  vec3 cloud = mix(uCloudDark, uCloudLight, clamp(0.85 - 1.6 * (a - edge), 0.15, 0.9));
+  return mix(c, cloud, cover * 0.85);
+}
+
 vec3 applyHaze(vec3 color, vec3 toPoint) {
   float dist = length(toPoint);
   vec3 dir = toPoint / max(dist, 0.001);
@@ -185,17 +198,26 @@ void main() {
   // Two sheets of cloud on a flat ceiling, lit from the sun side.
   vec2 uv = dir.xz / (up + 0.13);
   vec2 drift = vec2(0.004, 0.0016) * uClock;
-  float a = texture2D(uNoise, uv * 0.085 + drift).r;
-  float b = texture2D(uNoise, uv * 0.23 + drift * 1.7 + 0.37).r;
-  float body = a * 0.68 + b * 0.32;
-  vec2 toSun = normalize(uSunDir.xz) * 0.028;
-  float lit = texture2D(uNoise, uv * 0.085 + drift + toSun).r * 0.68 + b * 0.32;
-  float edge = mix(0.74, 0.22, uCloud);
-  float cover = smoothstep(edge, edge + 0.3, body) * smoothstep(0.015, 0.13, up);
-  float shade = clamp((body - lit) * 3.2 + 0.5, 0.0, 1.0);
+  // High cirrus first: combed ice, far above the weather.
+  vec2 comb = vec2(uv.x * 0.052 + uv.y * 0.021, uv.y * 0.19) + drift * 0.6;
+  float ice = texture2D(uNoise, comb + texture2D(uNoise, uv * 0.03).gb * 0.12).r;
+  color = mix(color, uCloudLight, smoothstep(0.5, 0.86, ice) * 0.42 * smoothstep(0.05, 0.35, up) * (1.0 - uCloud * uCloud));
+  // Cumulus: billows folded into billows, thin and torn at the rim.
+  vec2 fold = (texture2D(uNoise, uv * 0.16 + drift).gb - 0.5) * 0.11;
+  float a = texture2D(uNoise, uv * 0.085 + drift + fold * 0.35).r;
+  float b = texture2D(uNoise, uv * 0.23 + drift * 1.7 + 0.37 + fold).r;
+  float c = texture2D(uNoise, uv * 0.71 + drift * 2.6 + 0.11 + fold * 2.0).r;
+  float body = a * 0.6 + b * 0.27 + c * 0.13;
+  vec2 toSun = normalize(uSunDir.xz) * 0.03;
+  float lit = texture2D(uNoise, uv * 0.085 + drift + toSun).r * 0.6 + texture2D(uNoise, uv * 0.23 + drift * 1.7 + 0.37 + fold + toSun * 1.6).r * 0.27 + c * 0.13;
+  float edge = mix(0.68, 0.2, uCloud);
+  float cover = smoothstep(edge, edge + mix(0.13, 0.26, uCloud), body) * smoothstep(0.012, 0.12, up);
+  float thick = smoothstep(edge + 0.04, edge + 0.3, body);
+  float shade = clamp((body - lit) * 4.2 + 0.72 - 0.5 * thick, 0.0, 1.0);
   vec3 cloud = mix(uCloudDark, uCloudLight, shade * mix(1.0, 0.72, uCloud * uCloud));
-  cloud += uSunColor * 0.4 * pow(sun, 12.0) * (1.0 - cover * 0.6) * (1.0 - 0.8 * uCloud * uCloud);
-  color = mix(color, cloud, cover * 0.92);
+  // Silver lining where the sun shines through the torn rim.
+  cloud += uSunColor * (0.42 * pow(sun, 10.0) + 0.1 * pow(sun, 2.0)) * (1.0 - thick * 0.85) * (1.0 - 0.8 * uCloud * uCloud);
+  color = mix(color, cloud, cover * 0.94);
 
   float disc = smoothstep(0.9993, 0.99975, sun) * (1.0 - cover * 0.85) * (1.0 - 0.95 * smoothstep(0.7, 0.95, uCloud));
   color += uSunColor * disc * 7.0;
@@ -228,6 +250,19 @@ function blankUniforms(noise: THREE.Texture): EnvUniforms {
     uClock: { value: 0 },
     uUnder: { value: 0 },
   };
+}
+
+/** The sky of one mood as a panorama for glossy things to reflect. The caller disposes it. */
+export function moodPanorama(mood: WeatherMood): THREE.DataTexture {
+  const look = LOOKS[mood];
+  return createSkyPanorama({
+    sun: new THREE.Vector3(...look.sun).normalize(),
+    sunColor: new THREE.Color(look.sunColor),
+    zenith: new THREE.Color(look.zenith),
+    horizon: new THREE.Color(look.horizon),
+    sea: new THREE.Color(look.deep).lerp(new THREE.Color(look.mid), 0.5),
+    cloud: look.cloud,
+  });
 }
 
 const MURK = new THREE.Color('#0d6470');

@@ -13,10 +13,8 @@ const CREAM = '#f6ecd6';
 const CHROME = '#d6dade';
 const RUBBER = '#1c1c1e';
 const TRIM = '#16181b';
-
-/** Drawn a little larger than life, so vehicles stay readable from the chase camera. */
-const CAR_SCALE = 1.3;
-const BIKE_SCALE = 1.4;
+/** Car paint: a coloured base under a mirror-smooth clear coat. */
+const LACQUER = { roughness: 0.38, metalness: 0.12, clearcoat: 1, clearcoatRoughness: 0.035 } as const;
 
 /** Where a rider's hips go, in the vehicle's own metres. */
 export const SEATS: Partial<Record<VehicleId, { at: Vec3; stance: 'scooter' | 'superbike' }>> = {
@@ -26,7 +24,7 @@ export const SEATS: Partial<Record<VehicleId, { at: Vec3; stance: 'scooter' | 's
 export const HIP_HEIGHT_M = 0.92;
 
 export interface VehicleLook {
-  /** Road slope as drawn, radians. Positive = climbing. */
+  /** Road slope, radians. Positive = climbing. */
   slope: number;
   braking: boolean;
   boosting: boolean;
@@ -49,14 +47,13 @@ interface Model {
   steering?: { batch: GeoBatch; pivot: Vec3; rake: number };
   wheel: GeoBatch;
   wheels: readonly WheelSpec[];
-  /** Headlights, for the beams. */
+  /** Headlights, for their glare after dark. */
   lamps: readonly Vec3[];
   exhausts: readonly Vec3[];
-  scale: number;
   shadow: readonly [width: number, length: number];
 }
 
-/** Shared materials, blueprints and paint: one per map. */
+/** Shared materials, blueprints and paint: one per scene. */
 export class VehicleFactory {
   private readonly blueprints = new Map<VehicleId, THREE.Group>();
   private readonly paints = new Map<string, THREE.Material>();
@@ -69,7 +66,7 @@ export class VehicleFactory {
   readonly blueOn = new THREE.MeshBasicMaterial({ color: '#3f8bff', toneMapped: false });
   readonly blueOff = new THREE.MeshStandardMaterial({ color: '#17357f', roughness: 0.3 });
   private readonly lamp = new THREE.MeshStandardMaterial({ color: '#fff6df', emissive: '#ffe2a6', emissiveIntensity: 0.4, roughness: 0.3 });
-  private readonly beam = new THREE.MeshBasicMaterial({ color: '#ffe0a0', transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, vertexColors: true });
+  private readonly glare = new THREE.SpriteMaterial({ map: halo(0.14), color: '#ffe2ae', transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending });
   private readonly shadow = new THREE.MeshBasicMaterial({ map: halo(0.55), color: '#000000', transparent: true, opacity: 0.72, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -8 });
   private readonly pool = new THREE.MeshBasicMaterial({ map: halo(0.4), color: '#ffd99a', transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -8 });
   private readonly flashes = {
@@ -77,17 +74,24 @@ export class VehicleFactory {
     blue: new THREE.SpriteMaterial({ map: halo(0.16), color: '#2f7bff', transparent: true, opacity: 0.95, depthWrite: false, blending: THREE.AdditiveBlending }),
   };
   private readonly flame = new THREE.MeshBasicMaterial({ color: '#ffb35a', transparent: true, opacity: 0.85, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false });
-  private readonly riderCloth = new THREE.MeshLambertMaterial({ vertexColors: true });
+  private readonly riderCloth = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.8 });
 
   constructor() {
+    // Headlights only dazzle whoever they point at.
+    this.glare.onBeforeCompile = (shader) => {
+      shader.vertexShader = shader.vertexShader.replace(
+        'vec2 rotatedPosition;',
+        'alignedPosition *= smoothstep(0.0, 0.5, dot(normalize(mat3(modelViewMatrix) * vec3(0.0, 0.0, 1.0)), normalize(-mvPosition.xyz)));\n\tvec2 rotatedPosition;',
+      );
+    };
     const lettering = (text: string, ink: string, ground: string, font = "800 78px 'Plus Jakarta Sans', Arial, sans-serif", border = false): THREE.Material =>
-      new THREE.MeshLambertMaterial({ map: sign(text, { ink, ground, font, border }) });
+      new THREE.MeshStandardMaterial({ map: sign(text, { ink, ground, font, border }), roughness: 0.4 });
     this.parts = {
-      paint: new THREE.MeshPhysicalMaterial({ vertexColors: true, roughness: 0.3, metalness: 0.05, clearcoat: 0.8, clearcoatRoughness: 0.16 }),
-      gloss: new THREE.MeshPhysicalMaterial({ vertexColors: true, roughness: 0.3, metalness: 0.05, clearcoat: 0.7, clearcoatRoughness: 0.2 }),
-      chrome: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.28, metalness: 0.6 }),
-      glass: new THREE.MeshPhysicalMaterial({ color: '#1b2733', roughness: 0.08, metalness: 0.1, clearcoat: 1, clearcoatRoughness: 0.05 }),
-      matte: new THREE.MeshLambertMaterial({ vertexColors: true }),
+      paint: new THREE.MeshPhysicalMaterial({ vertexColors: true, ...LACQUER }),
+      gloss: new THREE.MeshPhysicalMaterial({ vertexColors: true, roughness: 0.32, metalness: 0.05, clearcoat: 0.9, clearcoatRoughness: 0.08 }),
+      chrome: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.2, metalness: 0.9 }),
+      glass: new THREE.MeshPhysicalMaterial({ color: '#0c1217', roughness: 0.04, metalness: 0, ior: 1.9, clearcoat: 1, clearcoatRoughness: 0.02 }),
+      matte: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.72 }),
       lamp: this.lamp,
       tail: this.tailOff,
       red: this.redOff,
@@ -110,12 +114,17 @@ export class VehicleFactory {
     const group = blueprint.clone(true);
     const material = this.painted(paint);
     group.traverse((node) => {
-      if (node instanceof THREE.Mesh && node.name === 'paint') node.material = material;
+      if (!(node instanceof THREE.Mesh)) return;
+      if (node.name === 'paint') node.material = material;
+      const { transparent } = node.material as THREE.Material;
+      node.castShadow = !transparent;
+      node.receiveShadow = !transparent;
     });
     const seat = SEATS[kind];
     if (seat) {
       const rider = new THREE.Mesh(this.rider(seat.stance, riderSeed), this.riderCloth);
       rider.name = 'rider';
+      rider.castShadow = true;
       rider.position.set(seat.at[0], seat.at[1] - HIP_HEIGHT_M, seat.at[2]);
       group.getObjectByName('chassis')?.add(rider);
     }
@@ -126,15 +135,15 @@ export class VehicleFactory {
   setNight(night: number): void {
     this.lamp.emissiveIntensity = 0.45 + night * 3;
     this.tailOff.emissiveIntensity = 0.25 + night * 0.9;
-    this.beam.opacity = night * 0.2;
-    this.pool.opacity = night * 0.32;
+    this.glare.opacity = night * 0.75;
+    this.pool.opacity = night * 0.42;
   }
 
   dispose(): void {
     for (const blueprint of this.blueprints.values()) disposeTree(blueprint);
     for (const geometry of this.riders.values()) geometry.dispose();
     const { red, blue } = this.flashes;
-    for (const material of [...Object.values(this.parts), ...this.paints.values(), this.tailOn, this.tailOff, this.redOn, this.redOff, this.blueOn, this.blueOff, this.beam, this.shadow, this.pool, this.flame, this.riderCloth, red, blue]) {
+    for (const material of [...Object.values(this.parts), ...this.paints.values(), this.tailOn, this.tailOff, this.redOn, this.redOff, this.blueOn, this.blueOff, this.glare, this.shadow, this.pool, this.flame, this.riderCloth, red, blue]) {
       if ('map' in material && material.map instanceof THREE.Texture) material.map.dispose();
       material.dispose();
     }
@@ -143,7 +152,7 @@ export class VehicleFactory {
   private painted(color: string): THREE.Material {
     let material = this.paints.get(color);
     if (!material) {
-      material = new THREE.MeshPhysicalMaterial({ color, vertexColors: true, roughness: 0.3, metalness: 0.05, clearcoat: 0.8, clearcoatRoughness: 0.16 });
+      material = new THREE.MeshPhysicalMaterial({ color, vertexColors: true, ...LACQUER });
       this.paints.set(color, material);
     }
     return material;
@@ -164,7 +173,6 @@ export class VehicleFactory {
 
   private assemble(model: Model): THREE.Group {
     const group = new THREE.Group();
-    group.scale.setScalar(model.scale);
     const road = named('road');
     const chassis = named('chassis');
     group.add(road, chassis);
@@ -199,16 +207,16 @@ export class VehicleFactory {
     const contact = new THREE.Mesh(new THREE.PlaneGeometry(width, length).rotateX(-Math.PI / 2), this.shadow);
     contact.name = 'contact';
     contact.position.y = 0.05;
-    const pool = new THREE.Mesh(new THREE.PlaneGeometry(6.5, 15).rotateX(-Math.PI / 2), this.pool);
-    pool.position.set(0, 0.12, length / 2 + 6.4);
+    const pool = new THREE.Mesh(new THREE.PlaneGeometry(5, 8).rotateX(-Math.PI / 2), this.pool);
+    pool.name = 'pool';
+    pool.position.set(0, 0.16, length / 2 + 3.4);
     road.add(contact, pool);
 
-    for (const at of model.lamps) {
-      const beam = new THREE.Mesh(beamGeometry(), this.beam);
-      beam.position.set(...at);
-      beam.rotation.x = 0.1;
-      beam.renderOrder = 4;
-      chassis.add(beam);
+    for (const [x, y, z] of model.lamps) {
+      const glare = new THREE.Sprite(this.glare);
+      glare.position.set(x, y, z + 0.12);
+      glare.scale.setScalar(0.95);
+      chassis.add(glare);
     }
     const boost = named('boost');
     boost.visible = false;
@@ -237,6 +245,7 @@ export class VehicleMesh {
   private readonly chassis: THREE.Object3D;
   private readonly road: THREE.Object3D;
   private readonly contact: THREE.Object3D;
+  private readonly pool: THREE.Object3D;
   private readonly steering: THREE.Object3D;
   private readonly boost: THREE.Object3D;
   private readonly flashes: THREE.Object3D;
@@ -261,6 +270,7 @@ export class VehicleMesh {
     this.chassis = part('chassis');
     this.road = part('road');
     this.contact = part('contact');
+    this.pool = part('pool');
     this.steering = group.getObjectByName('steering') ?? new THREE.Group();
     this.boost = part('boost');
     this.flashes = part('flashes');
@@ -279,6 +289,12 @@ export class VehicleMesh {
   /** The saddle: a character added here moves with the vehicle. */
   get saddle(): THREE.Object3D {
     return this.chassis;
+  }
+
+  /** The player's own machine has real headlights, and a cockpit in place of its body when seen from inside. */
+  seenFrom(where: 'street' | 'behind' | 'inside'): void {
+    this.chassis.visible = where !== 'inside';
+    this.pool.visible = where === 'street';
   }
 
   update(state: Readonly<GeoScooterState>, dt: number, look: VehicleLook): void {
@@ -329,14 +345,13 @@ function onColumn({ pivot, rake }: { pivot: Vec3; rake: number }, [x, y, z]: Vec
   return [x, v.y, v.z];
 }
 
-function beamGeometry(): THREE.BufferGeometry {
-  const length = 7;
-  const cone = new THREE.CylinderGeometry(0.08, 1.5, length, 20, 5, true).translate(0, -length / 2, 0).rotateX(-Math.PI / 2);
-  const position = cone.getAttribute('position');
-  const fade = new Float32Array(position.count * 3);
-  for (let i = 0; i < position.count; i += 1) fade.fill((1 - position.getZ(i) / length) ** 2, i * 3, i * 3 + 3);
-  cone.setAttribute('color', new THREE.BufferAttribute(fade, 3));
-  return cone;
+/** A lit box with lettering front and back and plain sides. */
+function roofSign(): THREE.BufferGeometry {
+  const box = new THREE.BoxGeometry(0.56, 0.17, 0.16);
+  const uv = box.getAttribute('uv');
+  // Four corners a side: left, right, top and bottom come first.
+  for (let i = 0; i < 16; i += 1) uv.setXY(i, 0.02, 0.1);
+  return box;
 }
 
 // ------------------------------------------------------------------------------ wheels
@@ -350,11 +365,11 @@ function carWheel(radius: number, width: number, rim: string, hub = '#2b2e33'): 
   w.cylinder('matte', [radius * 0.68, radius * 0.68, width + 0.012], [0, 0, 0], hub, 22, turned);
   for (let i = 0; i < 5; i += 1) {
     const angle = (i / 5) * Math.PI * 2;
-    w.add('matte', new THREE.BoxGeometry(width + 0.03, radius * 0.62, radius * 0.17), [0, Math.cos(angle) * radius * 0.34, Math.sin(angle) * radius * 0.34], rim, [angle, 0, 0]);
+    w.add('chrome', new THREE.BoxGeometry(width + 0.03, radius * 0.62, radius * 0.17), [0, Math.cos(angle) * radius * 0.34, Math.sin(angle) * radius * 0.34], rim, [angle, 0, 0]);
   }
-  w.add('matte', new THREE.TorusGeometry(radius * 0.67, radius * 0.045, 6, 26).rotateY(Math.PI / 2), [width / 2 + 0.004, 0, 0], rim);
-  w.add('matte', new THREE.TorusGeometry(radius * 0.67, radius * 0.045, 6, 26).rotateY(Math.PI / 2), [-width / 2 - 0.004, 0, 0], rim);
-  w.cylinder('matte', [radius * 0.15, radius * 0.15, width + 0.04], [0, 0, 0], rim, 12, turned);
+  w.add('chrome', new THREE.TorusGeometry(radius * 0.67, radius * 0.045, 6, 26).rotateY(Math.PI / 2), [width / 2 + 0.004, 0, 0], rim);
+  w.add('chrome', new THREE.TorusGeometry(radius * 0.67, radius * 0.045, 6, 26).rotateY(Math.PI / 2), [-width / 2 - 0.004, 0, 0], rim);
+  w.cylinder('chrome', [radius * 0.15, radius * 0.15, width + 0.04], [0, 0, 0], rim, 12, turned);
   return w;
 }
 
@@ -466,7 +481,6 @@ function vespa(): Model {
     wheels: [{ at: [0, RADIUS, 0.68], steers: true }, { at: [0, RADIUS, -0.52], steers: false }],
     lamps: [[0, 1.035, 0.66]],
     exhausts: [[0.2, 0.18, -0.78]],
-    scale: BIKE_SCALE,
     shadow: [1.5, 2.9],
   };
 }
@@ -531,7 +545,6 @@ function superbike(): Model {
     wheels: [{ at: [0, RADIUS, 0.72], steers: true }, { at: [0, RADIUS, -0.7], steers: false }],
     lamps: [[0, 0.84, 0.78]],
     exhausts: [[-0.17, 0.58, -0.88]],
-    scale: BIKE_SCALE,
     shadow: [1.4, 3],
   };
 }
@@ -592,7 +605,6 @@ function supercar(): Model {
     wheels: fourWheels(0.855, 0.345, 1.36, -1.34),
     lamps: [[0.64, 0.52, 2], [-0.64, 0.52, 2]],
     exhausts: [[0.2, 0.46, -2.3], [-0.2, 0.46, -2.3]],
-    scale: CAR_SCALE,
     shadow: [2.7, 5.3],
   };
 }
@@ -637,7 +649,7 @@ function sedan(livery: 'taxi' | 'police'): Model {
 
   if (taxi) {
     b.box('matte', [0.62, 0.05, 0.2], [0, 1.49, -0.12], TRIM);
-    b.box('taxiSign', [0.56, 0.17, 0.16], [0, 1.59, -0.12]);
+    b.add('taxiSign', roofSign(), [0, 1.59, -0.12]);
     b.add('gloss', loft([[2.0, 0.881, 0.66, 0.69], [1.05, 0.906, 0.69, 0.72], [-1.2, 0.906, 0.7, 0.73], [-1.9, 0.89, 0.7, 0.73]], 9), [0, 0, 0], roof);
   } else {
     // Cobalt belt with the lettering on the doors, and the lightbar
@@ -656,7 +668,6 @@ function sedan(livery: 'taxi' | 'police'): Model {
     wheels: fourWheels(0.8, 0.335, 1.42, -1.38),
     lamps: [[0.62, 0.65, 2.24], [-0.62, 0.65, 2.24]],
     exhausts: [[-0.5, 0.26, -2.34]],
-    scale: CAR_SCALE,
     shadow: [2.6, 5.5],
   };
 }
@@ -708,7 +719,6 @@ function cashVan(): Model {
     wheels: fourWheels(0.885, 0.425, 1.86, -1.75),
     lamps: [[0.68, 0.86, 2.8], [-0.68, 0.86, 2.8]],
     exhausts: [[0.6, 0.3, -2.9]],
-    scale: CAR_SCALE,
     shadow: [3.1, 6.6],
   };
 }

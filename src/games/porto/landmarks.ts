@@ -213,9 +213,14 @@ function latitudeOn(line: readonly LngLat[], lng: number): number {
   return line[line.length - 1]![1];
 }
 
+/** Is this Gaia's side of the river? */
+export function isSouthBank([lng, lat]: LngLat): boolean {
+  return lat < latitudeOn(DOURO, lng);
+}
+
 /** The neighbourhood at a point, for the quiet corner readout. */
 export function getDistrictName(lng: number, lat: number): string {
-  if (lat < latitudeOn(DOURO, lng)) return 'Vila Nova de Gaia';
+  if (isSouthBank([lng, lat])) return 'Vila Nova de Gaia';
   if (lng < -8.6 && lat > latitudeOn(CIRCUNVALACAO, lng)) return 'Matosinhos';
   let best = 'Porto';
   let bestScore = 1;

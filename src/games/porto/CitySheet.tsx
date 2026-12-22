@@ -1,7 +1,9 @@
 import { useEffect, useId, useRef } from 'react';
 import { Bike, CarFront, CarTaxiFront, Check, Gauge, Navigation, Rocket, Siren, Truck, X, type LucideIcon } from 'lucide-react';
 import { PORTO_LANDMARK_COUNT } from '../../shared/types';
+import { StreetSearch } from './StreetSearch';
 import { PORTO_DESTINATIONS, PORTO_LANDMARKS } from './landmarks';
+import type { SearchEntry, SearchHit } from './streetSearch';
 import type { PortoLandmarkId, PortoPlace, PortoPlaceId, VehicleId } from './types';
 import { VEHICLES, type VehicleSpec } from './vehicles';
 
@@ -21,23 +23,31 @@ export const VEHICLE_ICONS: Record<VehicleId, LucideIcon> = {
   police: Siren,
 };
 
-/** Fast travel and the garage. Opens only when asked for. */
+/** Street search, fast travel and the garage. Opens only when asked for. */
 export function CitySheet({
   tab,
   discovered,
   driving,
+  touch,
+  nearby,
   onTab,
   onClose,
   onTravel,
+  onFind,
   onSummon,
 }: {
   /** The open tab, or null while the sheet is closed. */
   tab: CityTab | null;
   discovered: readonly PortoLandmarkId[];
   driving: VehicleId | null;
+  /** No keyboard springing up uninvited. */
+  touch: boolean;
+  /** Streets already loaded around the player. */
+  nearby: () => SearchEntry[];
   onTab: (tab: CityTab) => void;
   onClose: () => void;
   onTravel: (id: PortoPlaceId) => void;
+  onFind: (hit: SearchHit) => void;
   onSummon: (id: VehicleId) => void;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
@@ -64,6 +74,7 @@ export function CitySheet({
       }}
       onKeyDown={(event) => {
         event.stopPropagation();
+        if (event.target instanceof HTMLInputElement) return;
         const key = event.key.toLowerCase();
         const wanted: CityTab | null = key === 'm' ? 'places' : key === 'v' ? 'vehicles' : null;
         if (event.repeat || !wanted) return;
@@ -85,6 +96,7 @@ export function CitySheet({
               <X size={18} strokeWidth={2.2} />
             </button>
           </header>
+          {tab === 'places' && <StreetSearch autoFocus={!touch} nearby={nearby} onPick={onFind} />}
           <div className="porto-tabs" role="tablist" aria-label="City">
             {TABS.map(({ id, label }) => (
               <button key={id} type="button" role="tab" aria-selected={id === tab} className="porto-tab" onClick={() => onTab(id)}>

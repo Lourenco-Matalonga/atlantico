@@ -111,6 +111,7 @@ export class CharacterMesh {
       }
       const clothes = batch.build(materials);
       clothes.name = 'clothes';
+      for (const part of clothes.children) part.castShadow = part.receiveShadow = true;
       bone.add(clothes);
     };
     dress(this.torso, torsoClothes(outfit, top));
@@ -231,10 +232,10 @@ function blend(from: Pose, to: Pose, t: number): Pose {
 
 function clothMaterials(outfit: Outfit, top: string): Record<string, THREE.Material> {
   return {
-    cloth: new THREE.MeshLambertMaterial({ vertexColors: true }),
+    cloth: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.84 }),
     gloss: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.28, metalness: 0.15 }),
     glow: new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: false }),
-    ...(outfit.id === 'porto-kit' ? { jersey: new THREE.MeshLambertMaterial({ map: stripes(top, outfit.trim, 9) }) } : {}),
+    ...(outfit.id === 'porto-kit' ? { jersey: new THREE.MeshStandardMaterial({ map: stripes(top, outfit.trim, 9), roughness: 0.7 }) } : {}),
   };
 }
 
@@ -394,7 +395,7 @@ function headClothes(headgear: HeadgearId, top: string, outfit: Outfit): GeoBatc
 }
 
 /** Weapons point down the forearm (-y), so a raised arm aims them. */
-function buildWeapon(gear: GearId): THREE.Group {
+export function buildWeapon(gear: GearId): THREE.Group {
   const b = new GeoBatch();
   const steel = '#2a2d33';
   if (gear === 'pistol') {

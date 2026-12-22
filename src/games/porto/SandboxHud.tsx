@@ -91,9 +91,9 @@ export function Prompts({ hud, notice, keys, onEnter, onRob }: { hud: PortoHudSn
   );
 }
 
-/** Bottom left on desktop, under the bar on phones: speed, what is being driven, and where. */
+/** Bottom left on desktop, under the bar on phones: speed, what is being driven, and on which street. */
 export function Dashboard({ hud }: { hud: PortoHudSnapshot }) {
-  const { vehicle, speedKmh, district, elevationM, boosting } = hud;
+  const { vehicle, speedKmh, district, street, elevationM, boosting } = hud;
   const Icon = vehicle ? VEHICLE_ICONS[vehicle] : Footprints;
   return (
     <div className="porto-dash glass" data-boost={boosting ? '' : undefined}>
@@ -103,10 +103,11 @@ export function Dashboard({ hud }: { hud: PortoHudSnapshot }) {
       </p>
       <div className="porto-dash__place">
         <span className="porto-dash__ride">
-          <Icon size={13} strokeWidth={2.4} aria-hidden="true" /> {vehicle ? getVehicle(vehicle).short : 'On foot'}
+          <Icon size={13} strokeWidth={2.4} role="img" aria-label={vehicle ? getVehicle(vehicle).short : 'On foot'} />
+          <span className="porto-dash__street">{street ?? district}</span>
         </span>
         <span className="porto-dash__height">
-          <span className="porto-dash__district">{district}</span>
+          <span className="porto-dash__district">{street ? district : 'Porto'}</span>
           <span className="porto-num">
             <Mountain size={11} strokeWidth={2.4} aria-hidden="true" /> {elevationM} m
           </span>

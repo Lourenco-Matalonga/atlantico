@@ -38,40 +38,68 @@
   background: #39505a;
 }
 
-/* MapLibre sets position: relative on its container; this keeps it full-bleed. */
-.porto-view .porto-map {
+.porto-canvas {
   position: absolute;
   inset: 0;
+  /* The engine reads raw pointers, so the browser must not pan or zoom. */
+  touch-action: none;
+  user-select: none;
+}
+
+.porto-canvas canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+/* Morning haze off the Douro, while there is no street behind it yet. The HUD stays clear. */
+.porto-canvas::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(#a9bccb, #dfe0da 58%, #b9b3a6);
   opacity: 0;
   transition: opacity 0.9s ease;
+  pointer-events: none;
 }
 
-.porto-view[data-ready] .porto-map {
+.porto-canvas[data-veil]::after {
   opacity: 1;
-}
-
-/* The engine reads raw pointers while riding, so the browser must not pan or zoom. */
-.porto-view .maplibregl-canvas-container {
-  touch-action: none;
+  transition-duration: 0.15s;
 }
 
 /* Map credits: always readable, never in the way. */
-.porto-view .maplibregl-ctrl-bottom-right {
+.porto-credits {
+  position: absolute;
+  z-index: 23;
   right: var(--p-safe-right);
   bottom: var(--p-safe-bottom);
-}
-
-.porto-view .maplibregl-ctrl-attrib {
-  margin: 0;
-  padding: 1px 7px;
-  border-radius: 6px 0 0;
-  background: rgb(9 22 36 / 0.42);
-  color: rgb(247 244 236 / 0.72);
+  color: rgb(247 244 236 / 0.8);
   font: 500 10px/1.6 'Plus Jakarta Sans', system-ui, sans-serif;
 }
 
-.porto-view .maplibregl-ctrl-attrib a {
+.porto-credits summary {
+  display: none;
+}
+
+.porto-credits::details-content {
+  content-visibility: visible;
+}
+
+.porto-credits p {
+  margin: 0;
+  padding: 1px 7px;
+  border-radius: 6px 0 0;
+  background: rgb(9 22 36 / 0.5);
+}
+
+.porto-credits a {
   color: inherit;
+  text-decoration: none;
+}
+
+.porto-credits a:hover {
+  text-decoration: underline;
 }
 
 /* Riding, drone and intro ---------------------------------------------------- */
@@ -167,8 +195,10 @@
 
 .porto-dash__place {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 3px;
   min-width: 0;
+  max-width: 260px;
 }
 
 .porto-dash__ride,
@@ -192,6 +222,11 @@
   color: var(--p-ink-soft);
 }
 
+.porto-dash__ride svg {
+  flex: none;
+}
+
+.porto-dash__street,
 .porto-dash__district {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -529,32 +564,37 @@
   }
 
   /* Credits fold into a small "i" under the readout, clear of every control. */
-  .porto-view .maplibregl-ctrl-bottom-right {
+  .porto-credits {
     top: calc(var(--p-safe-top) + 164px);
     right: auto;
     bottom: auto;
     left: calc(var(--p-safe-left) + 12px);
-    z-index: 23;
   }
 
-  .porto-view .maplibregl-ctrl-attrib.maplibregl-compact {
-    position: relative;
-    min-width: 24px;
-    min-height: 24px;
-    padding: 0;
-    border-radius: 12px;
-    background: rgb(9 22 36 / 0.55);
+  .porto-credits summary {
+    display: grid;
+    place-items: center;
+    width: 26px;
+    height: 26px;
+    border-radius: 13px;
+    background: rgb(9 22 36 / 0.5);
+    list-style: none;
+    cursor: pointer;
   }
 
-  .porto-view .maplibregl-ctrl-attrib.maplibregl-compact-show {
+  .porto-credits summary::-webkit-details-marker {
+    display: none;
+  }
+
+  .porto-credits:not([open])::details-content {
+    content-visibility: hidden;
+  }
+
+  .porto-credits p {
     max-width: 190px;
-    padding: 3px 28px 3px 9px;
-  }
-
-  .porto-view .maplibregl-ctrl-attrib-button {
-    background-color: transparent;
-    filter: invert(1);
-    opacity: 0.8;
+    margin-top: 4px;
+    padding: 5px 9px;
+    border-radius: 8px;
   }
 }
 
@@ -633,7 +673,7 @@
     top: calc(var(--p-safe-top) + 62px);
   }
 
-  .porto-view .maplibregl-ctrl-bottom-right {
+  .porto-credits {
     top: calc(var(--p-safe-top) + 122px);
   }
 
@@ -768,6 +808,142 @@
   font-family: var(--p-font-display);
   font-size: 1.6rem;
   line-height: 1.1;
+}
+
+/* Find my street ------------------------------------------------------------------------ */
+
+.porto-search {
+  display: grid;
+  grid-template-rows: auto minmax(0, auto);
+  gap: 6px;
+  margin-bottom: 14px;
+}
+
+.porto-search__field {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 50px;
+  padding: 0 6px 0 15px;
+  border: 1px solid var(--p-line-strong);
+  border-radius: 15px;
+  background: rgb(247 244 236 / 0.08);
+  color: var(--p-ink-soft);
+  cursor: text;
+}
+
+.porto-search__field:focus-within {
+  border-color: var(--p-azure);
+  background: rgb(247 244 236 / 0.11);
+}
+
+.porto-search__field svg {
+  flex: none;
+}
+
+.porto-search__field input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  outline: 0 !important;
+  background: transparent;
+  color: var(--p-ink);
+  /* 16px keeps iOS from zooming the page in. */
+  font: 600 1rem/1 'Plus Jakarta Sans', system-ui, sans-serif;
+  text-overflow: ellipsis;
+}
+
+.porto-search__field input::placeholder {
+  color: var(--p-ink-mute);
+}
+
+.porto-search__clear {
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  border: 0;
+  border-radius: 11px;
+  background: transparent;
+  color: var(--p-ink-soft);
+  cursor: pointer;
+}
+
+.porto-search__hits {
+  display: grid;
+  margin: 0;
+  padding: 5px;
+  border: 1px solid var(--p-line);
+  border-radius: 15px;
+  background: #122b42;
+  list-style: none;
+  overflow-y: auto;
+}
+
+.porto-hit {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-height: 46px;
+  padding: 4px 11px;
+  border-radius: 11px;
+  color: var(--p-ink-soft);
+  cursor: pointer;
+}
+
+.porto-hit[aria-selected='true'] {
+  background: rgb(247 244 236 / 0.1);
+}
+
+.porto-hit svg {
+  flex: none;
+}
+
+.porto-hit svg[data-place] {
+  color: var(--p-gold);
+}
+
+.porto-hit--ask svg {
+  color: var(--p-azure);
+}
+
+.porto-hit__text {
+  display: grid;
+  min-width: 0;
+}
+
+.porto-hit__text > * {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.porto-hit__text strong {
+  color: var(--p-ink);
+  font-size: 0.9rem;
+  line-height: 1.3;
+}
+
+.porto-hit__text small {
+  font-size: 0.75rem;
+}
+
+.porto-search__none {
+  padding: 12px;
+  font-size: 0.84rem;
+  color: var(--p-ink-soft);
+}
+
+.porto-spin {
+  animation: porto-spin 0.9s linear infinite;
+}
+
+@keyframes porto-spin {
+  to {
+    rotate: 1turn;
+  }
 }
 
 .porto-sheet__scroll {

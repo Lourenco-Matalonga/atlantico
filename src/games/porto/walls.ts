@@ -1,7 +1,14 @@
 /** Building walls as obstacles: what vehicles and people slide along and what blocks the camera's view. */
-import type { Building } from './buildingTiles';
 import { METERS_PER_DEG_LAT, METERS_PER_DEG_LNG, offsetMeters } from './geoPhysics';
 import type { LngLat } from './types';
+
+/** Anything with an outline that stops a body: a house, a parked car, a river. */
+export interface Solid {
+  /** Outer ring counter-clockwise, holes clockwise: the solid is on the left of its edges. */
+  rings: readonly (readonly LngLat[])[];
+  heightM: number;
+  minHeightM: number;
+}
 
 interface Wall {
   ax: number;
@@ -11,6 +18,7 @@ interface Wall {
   dy: number;
   length: number;
   heightM: number;
+  owner: string;
 }
 
 const ORIGIN: LngLat = [-8.61, 41.15];
@@ -31,9 +39,14 @@ export interface SlideResult {
 
 export class WallMap {
   private readonly cells = new Map<string, Wall[]>();
+  /** The cells each owner has walls in. */
+  private readonly owners = new Map<string, Set<string>>();
 
-  add(buildings: readonly Building[]): void {
-    for (const { rings, heightM, minHeightM } of buildings) {
+  /** @param owner whatever brought these walls, so `remove` can take them away again */
+  add(solids: readonly Solid[], owner = ''): void {
+    const touched = this.owners.get(owner) ?? new Set<string>();
+    this.owners.set(owner, touched);
+    for (const { rings, heightM, minHeightM } of solids) {
       if (minHeightM >= HEADROOM_M) continue;
       for (const ring of rings) {
         const points = ring.map(toMeters);
@@ -42,8 +55,9 @@ export class WallMap {
           const [bx, by] = points[(i + 1) % points.length]!;
           const length = Math.hypot(bx - ax, by - ay);
           if (length < 0.05) continue;
-          const wall: Wall = { ax, ay, dx: (bx - ax) / length, dy: (by - ay) / length, length, heightM };
+          const wall: Wall = { ax, ay, dx: (bx - ax) / length, dy: (by - ay) / length, length, heightM, owner };
           forCells(ax, ay, bx, by, (key) => {
+            touched.add(key);
             const cell = this.cells.get(key);
             if (cell) cell.push(wall);
             else this.cells.set(key, [wall]);
@@ -53,8 +67,13 @@ export class WallMap {
     }
   }
 
-  clear(): void {
-    this.cells.clear();
+  remove(owner: string): void {
+    for (const key of this.owners.get(owner) ?? []) {
+      const rest = (this.cells.get(key) ?? []).filter((wall) => wall.owner !== owner);
+      if (rest.length > 0) this.cells.set(key, rest);
+      else this.cells.delete(key);
+    }
+    this.owners.delete(owner);
   }
 
   /**

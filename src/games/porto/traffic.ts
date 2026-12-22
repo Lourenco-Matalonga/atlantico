@@ -245,6 +245,8 @@ export class Traffic {
       const cornering = turn > 60 ? 4 : turn > 25 ? 7 : Infinity;
       wanted = Math.min(wanted, Math.sqrt(cornering ** 2 + 2 * 4 * Math.max(0, remaining)));
     }
+    const light = stopped || v.panicS > 0 ? null : (world.redLight?.(positionOf(v.pose), v.pose.bearingDeg) ?? null);
+    if (light !== null) wanted = Math.min(wanted, Math.sqrt(2 * 4 * Math.max(0, light - getVehicle(v.car.kind).halfLengthM)));
     if (blockedBy) wanted = Math.min(wanted, Math.max(0, (blockedBy.gapM - 2) * 1.1));
 
     let { speedMs } = v.pose;

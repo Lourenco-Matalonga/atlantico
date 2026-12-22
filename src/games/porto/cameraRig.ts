@@ -1,51 +1,49 @@
-/** Camera poses and moves as plain numbers. The engine hands the result to MapLibre. */
+/** Camera poses and moves as plain numbers. The engine turns them into a three.js camera. */
 import { bearingDelta, clamp, damp, metersBetween, travel, wrapBearing, type GeoScooterState } from './geoPhysics';
 import type { LngLat, RideCamera } from './types';
 
 const DEG = Math.PI / 180;
 
-/** Orbit around a target point: MapLibre's camera model, with metres instead of zoom levels. */
+/** An eye in orbit around a target point. */
 export interface CameraPose {
   lng: number;
   lat: number;
-  /** Height of the target, in drawn (exaggerated) metres. */
+  /** Height of the target above the sea. */
   altitudeM: number;
   /** Eye to target. */
   distanceM: number;
-  /** Degrees from straight down. */
+  /** Degrees from straight down: 90 looks level, more looks up. */
   pitch: number;
   bearing: number;
+  /** Head tilted to the right, radians. */
+  roll?: number;
 }
 
-const EARTH_CIRCUMFERENCE_M = 40_075_016.7;
-const TILE_SIZE = 512;
-
-/** Eye-to-target distance in screen pixels, which MapLibre keeps constant at every zoom. */
-function focalPixels(viewportHeight: number, fovDeg: number): number {
-  return (0.5 * viewportHeight) / Math.tan((fovDeg * DEG) / 2);
+/** Where the eye of a pose is. */
+export function eyeOf({ lng, lat, altitudeM, distanceM, pitch, bearing }: CameraPose): { at: LngLat; altitudeM: number } {
+  return { at: travel([lng, lat], bearing, -distanceM * Math.sin(pitch * DEG)), altitudeM: altitudeM + distanceM * Math.cos(pitch * DEG) };
 }
 
-export function zoomForDistance(distanceM: number, lat: number, viewportHeight: number, fovDeg: number): number {
-  const metersAtZoom0 = (EARTH_CIRCUMFERENCE_M * Math.cos(lat * DEG)) / TILE_SIZE;
-  return Math.log2((metersAtZoom0 * focalPixels(viewportHeight, fovDeg)) / distanceM);
+/** Portrait phones need a wider vertical field to see the same street, and eyes a wider one than a lens. */
+export function fovForAspect(aspect: number, firstPerson = false): number {
+  const lens = aspect >= 1.2 ? 52 : clamp(52 + (1.2 - aspect) * 22, 52, 68);
+  return firstPerson ? lens + 12 : lens;
 }
 
-export function distanceForZoom(zoom: number, lat: number, viewportHeight: number, fovDeg: number): number {
-  const metersAtZoom0 = (EARTH_CIRCUMFERENCE_M * Math.cos(lat * DEG)) / TILE_SIZE;
-  return (metersAtZoom0 * focalPixels(viewportHeight, fovDeg)) / 2 ** zoom;
-}
-
-/** Portrait phones need a wider vertical field to see the same street. */
-export function fovForAspect(aspect: number): number {
-  return aspect >= 1.2 ? 50 : clamp(50 + (1.2 - aspect) * 22, 50, 66);
+/** The part of a player that a camera has to frame. */
+export interface Subject {
+  /** Half its length: longer vehicles are seen from further back. */
+  halfLengthM: number;
+  /** The driver's eyes: metres to the left, up and ahead. */
+  eyes: readonly [left: number, up: number, ahead: number];
 }
 
 interface RideRig {
   pitch: number;
-  /** Eye distance at rest and flat out. */
+  /** Eye distance at rest and flat out, on top of half the vehicle's length. */
   near: number;
   far: number;
-  /** How far ahead of the scooter the camera looks, at rest and flat out. */
+  /** How far ahead of the player the camera looks, at rest and flat out. */
   leadNear: number;
   leadFar: number;
   /** Speed at which it is all the way out, m/s. */
@@ -54,20 +52,26 @@ interface RideRig {
   onFoot: boolean;
 }
 
-export type RigId = RideCamera | 'foot' | 'foot-wide';
+export type RigId = RideCamera | `foot-${RideCamera}`;
 
 const RIDE_RIGS: Record<RigId, RideRig> = {
-  chase: { pitch: 74, near: 20, far: 28, leadNear: 3, leadFar: 7, fullSpeedMs: 85 / 3.6, onFoot: false },
-  wide: { pitch: 62, near: 95, far: 135, leadNear: 12, leadFar: 34, fullSpeedMs: 85 / 3.6, onFoot: false },
-  foot: { pitch: 74, near: 11, far: 13.5, leadNear: 1.2, leadFar: 2, fullSpeedMs: 8, onFoot: true },
-  'foot-wide': { pitch: 60, near: 55, far: 60, leadNear: 4, leadFar: 6, fullSpeedMs: 8, onFoot: true },
+  chase: { pitch: 77, near: 5.6, far: 8.4, leadNear: 1, leadFar: 3, fullSpeedMs: 85 / 3.6, onFoot: false },
+  fpv: { pitch: 84, near: 2, far: 2, leadNear: 0, leadFar: 0, fullSpeedMs: 85 / 3.6, onFoot: false },
+  wide: { pitch: 66, near: 40, far: 62, leadNear: 6, leadFar: 20, fullSpeedMs: 85 / 3.6, onFoot: false },
+  'foot-chase': { pitch: 80, near: 4, far: 5, leadNear: 0.4, leadFar: 0.9, fullSpeedMs: 8, onFoot: true },
+  'foot-fpv': { pitch: 88, near: 2, far: 2, leadNear: 0, leadFar: 0, fullSpeedMs: 8, onFoot: true },
+  'foot-wide': { pitch: 64, near: 26, far: 30, leadNear: 2, leadFar: 4, fullSpeedMs: 8, onFoot: true },
 };
 
 /** Furthest the chase camera stretches past its normal reach in the fastest vehicles. */
 const OVERSPEED = 1.5;
-const EYE_CLEARANCE_M = 2.6;
-const CLOSEST_EYE_M = 7;
-const CLOSEST_ON_FOOT_M = 4.5;
+const EYE_CLEARANCE_M = 1.1;
+const CLOSEST_EYE_M = 3.4;
+const CLOSEST_ON_FOOT_M = 1.9;
+const TARGET_HEIGHT_M = 1.25;
+const STEEPEST_WIDE = 14;
+/** Riders keep their heads more level than their machines. */
+const HEAD_LEAN = 0.7;
 
 /** Metres of open air from one point towards another, at the given heights above the ground. */
 export type Sightline = (from: LngLat, to: LngLat, fromHeightM: number, toHeightM: number) => number;
@@ -78,7 +82,7 @@ export class RideCameraRig {
   orbitBearing = 0;
   orbitPitch = 0;
   private bearing = 0;
-  private pitch = 74;
+  private pitch = 77;
   private speed = 0;
   /** Share of the full eye distance that walls leave free. */
   private reach = 1;
@@ -98,52 +102,56 @@ export class RideCameraRig {
   }
 
   /**
-   * @param exaggeration vertical scale of the drawn terrain
-   * @param groundAt drawn terrain height, or null where it has not loaded
+   * @param groundAt terrain height, or null where it has not loaded
    * @param sightline how far the view is clear of buildings
    */
-  follow(
-    state: Readonly<GeoScooterState>,
-    camera: RigId,
-    dt: number,
-    exaggeration: number,
-    groundAt: (at: LngLat) => number | null,
-    sightline: Sightline | null = null,
-  ): CameraPose {
+  follow(state: Readonly<GeoScooterState>, camera: RigId, dt: number, subject: Subject, groundAt: (at: LngLat) => number | null, sightline: Sightline | null = null): CameraPose {
     const rig = RIDE_RIGS[camera];
     const speed = Math.abs(state.speedMs);
+    const firstPerson = camera === 'fpv' || camera === 'foot-fpv';
     this.speed = damp(this.speed, clamp(speed / rig.fullSpeedMs, 0, OVERSPEED), 1.8, dt);
-    let turnRate = camera === 'chase' ? 3.6 + speed * 0.1 : 2;
+    let turnRate = camera === 'fpv' ? 14 : camera === 'chase' ? 3.6 + speed * 0.1 : 2;
     if (rig.onFoot) {
       this.bearing = this.viewBearing;
       this.orbitBearing = 0;
       // Swing round gently behind someone walking sideways; let them run towards the camera.
-      turnRate = Math.min(speed / 3, 1) * 1.3 * Math.abs(Math.sin(bearingDelta(this.bearing, state.bearingDeg) * DEG));
+      turnRate = firstPerson ? 0 : Math.min(speed / 3, 1) * 1.3 * Math.abs(Math.sin(bearingDelta(this.bearing, state.bearingDeg) * DEG));
     } else if (speed > 1.5) {
       this.orbitBearing = damp(this.orbitBearing, 0, 1.4, dt);
       this.orbitPitch = damp(this.orbitPitch, 0, 1.4, dt);
     }
     this.bearing = wrapBearing(this.bearing + bearingDelta(this.bearing, state.bearingDeg) * (1 - Math.exp(-turnRate * dt)));
+    if (firstPerson) return this.throughEyes(state, rig, subject, dt);
 
     const bearing = wrapBearing(this.bearing + this.orbitBearing);
-    const fullDistance = rig.near + (rig.far - rig.near) * this.speed;
+    const length = camera === 'chase' ? subject.halfLengthM : 0;
+    const fullDistance = length + rig.near + (rig.far - rig.near) * this.speed;
     const lead = rig.leadNear + (rig.leadFar - rig.leadNear) * this.speed;
-    const slope = state.grade * exaggeration;
-    const altitudeM = state.elevationM * exaggeration + 1.6 + slope * lead * 0.6;
+    // Over the roof of a van rather than into its back doors.
+    const altitudeM = state.elevationM + TARGET_HEIGHT_M + Math.max(0, length - 2.4) * 1.1 + state.grade * lead * 0.6;
     const [lng, lat] = travel([state.lng, state.lat], this.bearing, lead);
 
-    let pitch = clamp(rig.pitch + (Math.atan(slope) / DEG) * 0.6 + this.orbitPitch, 35, 81);
+    let pitch = clamp(rig.pitch + (Math.atan(state.grade) / DEG) * 0.6 + this.orbitPitch, 35, 84);
+    // Between tall houses the wide view climbs until it can see down into the street.
+    if (sightline && (camera === 'wide' || camera === 'foot-wide')) {
+      const sees = (degrees: number): boolean => {
+        const eye = travel([lng, lat], bearing, -fullDistance * Math.sin(degrees * DEG));
+        const height = altitudeM - state.elevationM;
+        return sightline([state.lng, state.lat], eye, height, height + fullDistance * Math.cos(degrees * DEG)) >= metersBetween([state.lng, state.lat], eye) - 0.5;
+      };
+      while (pitch > STEEPEST_WIDE && !sees(pitch)) pitch -= 6;
+    }
     // Narrow streets: come in closer rather than look through a house.
     let free = 1;
-    if (sightline && (camera === 'chase' || camera === 'foot')) {
+    if (sightline && (camera === 'chase' || camera === 'foot-chase')) {
       const back = fullDistance * Math.sin(pitch * DEG);
-      const height = altitudeM - state.elevationM * exaggeration;
+      const height = altitudeM - state.elevationM;
       const eye = travel([lng, lat], bearing, -back);
       const clear = sightline([state.lng, state.lat], eye, height, height + fullDistance * Math.cos(pitch * DEG));
       const wanted = metersBetween([state.lng, state.lat], eye);
-      if (clear < wanted) free = clamp((back - (wanted - clear) - 0.6) / back, (rig.onFoot ? CLOSEST_ON_FOOT_M : CLOSEST_EYE_M) / fullDistance, 1);
+      if (clear < wanted) free = clamp((back - (wanted - clear) - 0.45) / back, (rig.onFoot ? CLOSEST_ON_FOOT_M : CLOSEST_EYE_M) / fullDistance, 1);
     }
-    this.reach = damp(this.reach, free, free < this.reach ? 12 : 1.6, dt);
+    this.reach = damp(this.reach, free, free < this.reach ? 14 : 1.8, dt);
     const distanceM = fullDistance * this.reach;
 
     // Never let the hill behind swallow the camera.
@@ -155,21 +163,38 @@ export class RideCameraRig {
     this.pitch = damp(this.pitch, pitch, pitch < this.pitch ? 9 : 3, dt);
     return { lng, lat, altitudeM, distanceM, pitch: this.pitch, bearing };
   }
+
+  /** From the saddle or the driver's seat: the eyes lean, climb and hop with the vehicle. */
+  private throughEyes(state: Readonly<GeoScooterState>, rig: RideRig, { eyes }: Subject, dt: number): CameraPose {
+    const [left, up, ahead] = eyes;
+    const cos = Math.cos(state.lean);
+    const sin = Math.sin(state.lean);
+    const aside = left * cos - up * sin;
+    const heading = rig.onFoot ? this.bearing : state.bearingDeg + state.slipDeg;
+    const at = travel(travel([state.lng, state.lat], heading, ahead), heading - 90, aside);
+    const level = clamp(rig.pitch + (Math.atan(state.grade) / DEG) * (rig.onFoot ? 0.3 : 0.9) + this.orbitPitch * 0.9, 30, 125);
+    this.pitch = damp(this.pitch, level, 10, dt);
+    this.reach = 1;
+    const bearing = wrapBearing(this.bearing + this.orbitBearing);
+    const [lng, lat] = travel(at, bearing, rig.near * Math.sin(this.pitch * DEG));
+    const eyeM = state.elevationM + state.hopHeight + up * cos + left * sin + ahead * state.grade;
+    return { lng, lat, altitudeM: eyeM - rig.near * Math.cos(this.pitch * DEG), distanceM: rig.near, pitch: this.pitch, bearing, roll: state.lean * HEAD_LEAN };
+  }
 }
 
 /** Opening shot: a slow orbit over the Dom Luís bridge and Ribeira, looking out to the ocean first. */
 export function introPose(elapsedSec: number): CameraPose {
   return {
-    lng: -8.6108,
-    lat: 41.1404,
-    altitudeM: 45,
-    distanceM: 760,
-    pitch: 66 + Math.sin(elapsedSec * 0.11) * 2.5,
-    bearing: wrapBearing(-62 + elapsedSec * 2.6),
+    lng: -8.6112,
+    lat: 41.1409,
+    altitudeM: 38,
+    distanceM: 430,
+    pitch: 72 + Math.sin(elapsedSec * 0.11) * 2,
+    bearing: wrapBearing(-34 + elapsedSec * 2.2),
   };
 }
 
-const FITTING_DISTANCE_M = 8.5;
+const FITTING_DISTANCE_M = 5.2;
 /** Views of the player to try, degrees from their back: face on first, then further round. */
 const FITTING_TURNS = [155, 205, 180, 130, 230, 105, 255, 80, 280, 50, 310] as const;
 
@@ -179,13 +204,12 @@ const FITTING_TURNS = [155, 205, 180, 130, 230, 105, 255, 80, 280, 50, 310] as c
  */
 export function fittingPose(
   state: Readonly<GeoScooterState>,
-  exaggeration: number,
   panel: { right: number; bottom: number },
   screen: { aspect: number; fovDeg: number },
   sightline: Sightline,
 ): CameraPose {
   const at: LngLat = [state.lng, state.lat];
-  const pitch = 76;
+  const pitch = 82;
   const back = FITTING_DISTANCE_M * Math.sin(pitch * DEG);
   const viewHeightM = 2 * FITTING_DISTANCE_M * Math.tan((screen.fovDeg * DEG) / 2);
   // Looking past the player's shoulder is what leaves the panel its room.
@@ -196,7 +220,7 @@ export function fittingPose(
     const bearing = wrapBearing(state.bearingDeg + turn);
     const eye = travel(travel(at, bearing, -back), bearing + 90, aside);
     const shoulders = [-0.35, 0.35].map((side) => travel(at, bearing + 90, side));
-    return { bearing, room: Math.min(...shoulders.map((from) => sightline(from, eye, 1, 3))) / eyeDistance };
+    return { bearing, room: Math.min(...shoulders.map((from) => sightline(from, eye, 1, 1.8))) / eyeDistance };
   });
   const best = views.reduce((a, b) => (b.room > a.room + 0.08 ? b : a));
   const zoom = clamp(best.room, 0.5, 1);
@@ -204,7 +228,7 @@ export function fittingPose(
   return {
     lng,
     lat,
-    altitudeM: state.elevationM * exaggeration + 1.3 - (panel.bottom / 2) * viewHeightM * zoom,
+    altitudeM: state.elevationM + 0.98 - (panel.bottom / 2) * viewHeightM * zoom,
     distanceM: FITTING_DISTANCE_M * zoom,
     pitch,
     bearing: best.bearing,
@@ -213,7 +237,7 @@ export function fittingPose(
 
 /** Take-off point for the drone: up and back from wherever the camera is now. */
 export function dronePose(from: CameraPose): CameraPose {
-  return { ...from, distanceM: clamp(from.distanceM * 9, 260, 900), pitch: 60 };
+  return { ...from, distanceM: clamp(from.distanceM * 24, 190, 700), pitch: 62, roll: 0 };
 }
 
 /** Smooth camera move between two poses; `hump` pulls the eye back mid-flight (1 = doubles it). */
@@ -228,6 +252,31 @@ export function blendPose(from: CameraPose, to: CameraPose, t: number, hump: num
     distanceM: Math.exp(mix(Math.log(from.distanceM), Math.log(to.distanceM))) * (1 + hump * Math.sin(Math.PI * e) ** 2),
     pitch: mix(from.pitch, to.pitch),
     bearing: wrapBearing(from.bearing + bearingDelta(from.bearing, to.bearing) * e),
+    roll: mix(from.roll ?? 0, to.roll ?? 0),
   };
 }
 
+/** Limits of the free flight. */
+const DRONE = { nearest: 25, furthest: 1600, steepest: 8, flattest: 84 } as const;
+
+/** Keep a free-flying pose sensible after the player has pulled at it. */
+export function steadyDrone(pose: CameraPose): CameraPose {
+  return { ...pose, distanceM: clamp(pose.distanceM, DRONE.nearest, DRONE.furthest), pitch: clamp(pose.pitch, DRONE.steepest, DRONE.flattest), bearing: wrapBearing(pose.bearing), roll: 0 };
+}
+
+/** Grab the ground and pull: screen pixels to metres at the target's distance. */
+export function dragDrone(pose: CameraPose, dxPx: number, dyPx: number, viewHeightPx: number, fovDeg: number): CameraPose {
+  const metresPerPixel = (2 * pose.distanceM * Math.tan((fovDeg * DEG) / 2)) / Math.max(1, viewHeightPx);
+  // Towards the horizon a pixel covers more ground.
+  const depth = 1 / Math.max(0.35, Math.cos(pose.pitch * DEG));
+  const [lng, lat] = travel(travel([pose.lng, pose.lat], pose.bearing - 90, dxPx * metresPerPixel), pose.bearing, dyPx * metresPerPixel * depth);
+  return { ...pose, lng, lat };
+}
+
+/** Moving a drone further than this means the player wants to be there. */
+const DRONE_MOVED_M = 25;
+
+/** Did the player fly somewhere, or only look around? */
+export function droneMoved(from: LngLat | null, to: LngLat): boolean {
+  return from === null || metersBetween(from, to) > DRONE_MOVED_M;
+}

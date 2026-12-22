@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
-import { ArrowUp, Camera, Crosshair, DoorOpen, KeyRound, Layers, MapPin, Moon, Plane, Shirt, Sun, Sunset, Zap } from 'lucide-react';
+import { ArrowUp, Camera, CarFront, Crosshair, DoorOpen, Info, KeyRound, MapPin, Moon, Plane, Shirt, Sun, Sunset, Zap } from 'lucide-react';
 import { soundEngine } from '../../shared/audio';
 import { GameShell, GameStage, HudPill, type ControlsHelp } from '../../shared/components/GameShell';
 import {
@@ -16,7 +16,8 @@ import { Dashboard, GEAR_ICONS, GearBar, Prompts, StatusCorner } from './Sandbox
 import { WardrobePanel } from './WardrobePanel';
 import { GEAR, getGear } from './combat';
 import { restoreDiscoveries } from './landmarks';
-import type { LightingMood, Look, MapView, PortoHudSnapshot, VehicleId } from './types';
+import { streetEntries, type SearchEntry } from './streetSearch';
+import type { LightingMood, Look, PortoHudSnapshot, RideCamera, VehicleId } from './types';
 import { restoreLook } from './wardrobe';
 import './porto.css';
 
@@ -31,10 +32,10 @@ const CONTROLS: ControlsHelp = {
     { keys: ['1', '2', '3', '4'], action: 'Pick gear (Q for the next one)' },
     { keys: ['U'], action: 'Wardrobe' },
     { keys: ['V'], action: 'Call any vehicle' },
-    { keys: ['M'], action: 'Places & fast travel' },
-    { keys: ['C'], action: 'Camera: chase, wide, drone' },
+    { keys: ['M'], action: 'Find any street, places & fast travel' },
+    { keys: ['C'], action: 'Camera: chase, first person, wide' },
     { keys: ['F'], action: 'Drone on / off (Q / E turn, scroll zooms)' },
-    { keys: ['T', 'N'], action: 'Time of day, satellite / map' },
+    { keys: ['T'], action: 'Time of day' },
     { keys: ['H', 'R'], action: 'Horn, back onto the nearest street' },
     { keys: ['Drag'], action: 'Look around' },
   ],
@@ -46,7 +47,7 @@ const CONTROLS: ControlsHelp = {
     { keys: ['Fire'], action: 'Hold to shoot; Gear switches weapon' },
     { keys: ['Rob'], action: 'Tap the golden pill beside a ring or an armored van' },
     { keys: ['Drone'], action: 'Fly: drag, pinch, tilt with two fingers, then Drop Here' },
-    { keys: ['Shirt', 'Places'], action: 'Wardrobe, fast travel and vehicles, from the top bar' },
+    { keys: ['Shirt', 'Places'], action: 'Wardrobe, street search, fast travel and vehicles, from the top bar' },
   ],
   tip: 'Shake off the police by staying 200 m ahead for ten seconds, or change outfit where they cannot see you.',
 };
@@ -57,20 +58,17 @@ const MOODS: Record<LightingMood, { label: string; next: LightingMood }> = {
   dusk: { label: 'Dusk', next: 'golden' },
 };
 
-const VIEWS: Record<MapView, { label: string; next: MapView }> = {
-  satellite: { label: 'Satellite 3D', next: 'vector' },
-  vector: { label: 'Map 3D', next: 'satellite' },
-};
+const CAMERAS: Record<RideCamera, string> = { chase: 'Chase', fpv: 'First person', wide: 'Wide' };
 
 const FIRST_FRAME: PortoHudSnapshot = {
   phase: 'intro',
   camera: 'chase',
   mood: 'golden',
-  view: 'satellite',
   status: 'loading',
   speedKmh: 0,
   elevationM: 0,
   district: 'Ribeira',
+  street: null,
   boosting: false,
   discovered: [],
   mode: 'drive',
@@ -112,12 +110,12 @@ export function PortoGame(props: GameComponentProps) {
   const [wardrobeOpen, setWardrobeOpen] = useState(false);
   const [look, setLook] = useState<Look>(() => restoreLook(progress.porto));
   const [notice, setNotice] = useState<(PortoNotice & { id: number }) | null>(null);
-  /** Bumped when the browser drops the WebGL context, to rebuild the map in place. */
+  /** Bumped when the browser drops the WebGL context, to rebuild the city in place. */
   const [generation, setGeneration] = useState(0);
   const pauses = useRef(new Set<Overlay>());
   const releaseKeysRef = useRef<() => void>(() => undefined);
 
-  // Latest props for engine callbacks without rebuilding the map.
+  // Latest props for engine callbacks without rebuilding the city.
   const latest = useRef({ progress, onUpdateProgress, look });
   useEffect(() => {
     latest.current = { progress, onUpdateProgress, look };
@@ -130,7 +128,6 @@ export function PortoGame(props: GameComponentProps) {
     const engine = new PortoEngine({
       container,
       quality,
-      touch,
       discovered: restoreDiscoveries(latest.current.progress.porto.discoveredLandmarks),
       look: latest.current.look,
       cashEur: latest.current.progress.porto.cashEur,
@@ -160,7 +157,7 @@ export function PortoGame(props: GameComponentProps) {
       engineRef.current = null;
       engine.dispose();
     };
-  }, [quality, touch, generation]);
+  }, [quality, generation]);
 
   useEffect(() => {
     soundEngine.startPortoAmbience();
@@ -239,12 +236,7 @@ export function PortoGame(props: GameComponentProps) {
     engine.setMood(MOODS[engine.exportSession().mood].next);
   }, []);
 
-  const cycleView = useCallback(() => {
-    const engine = engineRef.current;
-    if (!engine) return;
-    soundEngine.playUiTap();
-    engine.setView(VIEWS[engine.exportSession().view].next);
-  }, []);
+  const nearby = useCallback((): SearchEntry[] => streetEntries(engineRef.current?.streetNames() ?? []), []);
 
   // ---- keyboard -------------------------------------------------------------------
   useEffect(() => {
@@ -334,9 +326,6 @@ export function PortoGame(props: GameComponentProps) {
         case 'KeyM':
           if (first) showCity('places');
           break;
-        case 'KeyN':
-          if (first) cycleView();
-          break;
         case 'KeyT':
           if (first) cycleMood();
           break;
@@ -369,13 +358,13 @@ export function PortoGame(props: GameComponentProps) {
       window.removeEventListener('blur', release);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [cycleMood, cycleView, dropIn, showCity, showWardrobe]);
+  }, [cycleMood, dropIn, showCity, showWardrobe]);
 
   const found = hud.discovered.length;
   const riding = hud.phase === 'ride';
   const flying = hud.phase === 'drone';
   const moodIcon = hud.mood === 'golden' ? <Sunset size={14} /> : hud.mood === 'noon' ? <Sun size={14} /> : <Moon size={14} />;
-  const cameraLabel = flying ? 'Drone' : hud.camera === 'chase' ? 'Chase' : 'Wide';
+  const cameraLabel = flying ? 'Drone' : CAMERAS[hud.camera];
 
   const onFoot = hud.mode === 'foot';
   const GearIcon = GEAR_ICONS[hud.gear];
@@ -387,7 +376,8 @@ export function PortoGame(props: GameComponentProps) {
 
   return (
     <GameStage game="porto" className="porto">
-      <div ref={viewRef} className="porto-view" data-phase={hud.phase} data-ready={hud.status === 'ready' ? '' : undefined} />
+      <div ref={viewRef} className="porto-view" data-phase={hud.phase} />
+      <Credits />
 
       <GameShell
         game="porto"
@@ -400,9 +390,15 @@ export function PortoGame(props: GameComponentProps) {
         controls={CONTROLS}
         onHelpOpenChange={(open) => setPause('help', open)}
       >
-        <HudPill icon={<Layers size={14} />} value={VIEWS[hud.view].label} onClick={cycleView} title="Satellite or map (N)" />
         <HudPill icon={moodIcon} value={MOODS[hud.mood].label} tone="gold" onClick={cycleMood} title="Time of day (T)" />
-        <HudPill icon={<Camera size={14} />} value={cameraLabel} onClick={() => engineRef.current?.cycleCamera()} title="Camera: chase, wide, drone (C)" />
+        <HudPill icon={<Camera size={14} />} value={cameraLabel} onClick={() => engineRef.current?.cycleCamera()} title="Camera: chase, first person, wide (C)" />
+        <HudPill
+          icon={<CarFront size={14} />}
+          value={<span className="porto-pill-word">Vehicles</span>}
+          tone="terracotta"
+          onClick={() => showCity('vehicles')}
+          title="Switch vehicle / cars (V)"
+        />
         <HudPill
           icon={<Shirt size={14} />}
           value={<span className="porto-pill-word">Wardrobe</span>}
@@ -467,7 +463,7 @@ export function PortoGame(props: GameComponentProps) {
               <MapPin size={18} strokeWidth={2.4} aria-hidden="true" />
               Drop Here
             </button>
-            {!touch && <p className="porto-drone__hint">Drag to move · right-drag to tilt · scroll to zoom · WASD to fly</p>}
+            {!touch && <p className="porto-drone__hint">Drag to move · right-drag to turn and tilt · scroll to zoom · WASD to fly</p>}
           </div>
         </>
       )}
@@ -515,6 +511,8 @@ export function PortoGame(props: GameComponentProps) {
         tab={cityTab}
         discovered={hud.discovered}
         driving={hud.vehicle}
+        touch={touch}
+        nearby={nearby}
         onTab={showCity}
         onClose={() => showCity(null)}
         onTravel={(id) => {
@@ -523,10 +521,46 @@ export function PortoGame(props: GameComponentProps) {
           soundEngine.playUiTap();
           engineRef.current?.travelTo(id);
         }}
+        onFind={({ at, place }) => {
+          showCity(null);
+          soundEngine.unlock();
+          soundEngine.playUiTap();
+          if (place) engineRef.current?.travelTo(place);
+          else engineRef.current?.travelToPoint(at);
+        }}
         onSummon={summon}
       />
       <WardrobePanel open={wardrobeOpen} look={look} stars={hud.stars} onChange={wear} onClose={() => showWardrobe(false)} />
     </GameStage>
+  );
+}
+
+/** Who made the map: always readable on a desktop, one tap away on a phone. */
+function Credits() {
+  return (
+    <details className="porto-credits">
+      <summary aria-label="Map credits">
+        <Info size={13} strokeWidth={2.4} aria-hidden="true" />
+      </summary>
+      <p>
+        ©{' '}
+        <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">
+          OpenStreetMap contributors
+        </a>{' '}
+        ·{' '}
+        <a href="https://openfreemap.org" target="_blank" rel="noreferrer">
+          OpenFreeMap
+        </a>{' '}
+        ·{' '}
+        <a href="https://www.openmaptiles.org" target="_blank" rel="noreferrer">
+          OpenMapTiles
+        </a>{' '}
+        ·{' '}
+        <a href="https://registry.opendata.aws/terrain-tiles/" target="_blank" rel="noreferrer">
+          Mapzen terrain
+        </a>
+      </p>
+    </details>
   );
 }
 

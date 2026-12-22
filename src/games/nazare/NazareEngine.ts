@@ -2,8 +2,10 @@
 import * as THREE from 'three';
 import { soundEngine } from '../../shared/audio';
 import type { ResolvedQuality } from '../../shared/types';
-import { Atmosphere } from './atmosphere';
+import { Atmosphere, moodPanorama } from './atmosphere';
+import { createBarrelLipMesh } from './barrelLip';
 import { Coastline } from './coastline';
+import { disposeTree } from './meshKit';
 import { createNoiseTexture } from './noiseTexture';
 import { BoardTrail, SprayPool, type Puff } from './spray';
 import { IDLE_INPUT, SURF_STEP, createSurfState, stepSurf, summarizeRide } from './surfPhysics';
@@ -21,7 +23,7 @@ import type {
   WaveParams,
   WeatherMood,
 } from './types';
-import { OceanMesh, applyWaveParams, createBarrelLipMesh, createWaveUniforms, type WaveUniforms } from './waterShader';
+import { OceanMesh, applyWaveParams, createWaveUniforms, type WaveUniforms } from './waterShader';
 import {
   SWELL_CONFIGS,
   clamp,
@@ -110,8 +112,8 @@ function setLook(shot: Shot, ahead: number, side: number, up: number, fov: numbe
   shot.fov = fov;
 }
 
-const LEFT_KEYS = { plume: 'plumeL', impact: 'impactL', rubble: 'rubbleL' } as const;
-const RIGHT_KEYS = { plume: 'plumeR', impact: 'impactR', rubble: 'rubbleR' } as const;
+const LEFT_KEYS = { plume: 'plumeL', fringe: 'fringeL', impact: 'impactL', rubble: 'rubbleL' } as const;
+const RIGHT_KEYS = { plume: 'plumeR', fringe: 'fringeR', impact: 'impactR', rubble: 'rubbleR' } as const;
 
 function damp(current: number, target: number, rate: number, dt: number): number {
   return current + (target - current) * (1 - Math.exp(-rate * dt));
@@ -132,16 +134,20 @@ export class NazareEngine {
   private readonly scene = new THREE.Scene();
   private readonly camera = new THREE.PerspectiveCamera(64, 1, 0.2, 7000);
   private readonly noise: THREE.DataTexture;
+  /** What the board and the ski reflect; repainted when the weather turns. */
+  private panorama: THREE.DataTexture;
   private readonly atmosphere: Atmosphere;
   private readonly waveUniforms: WaveUniforms;
   private readonly ocean: OceanMesh;
-  private readonly leftLipMesh: ReturnType<typeof createBarrelLipMesh>;
-  private readonly rightLipMesh: ReturnType<typeof createBarrelLipMesh>;
+  private readonly leftLipMesh: THREE.Group;
+  private readonly rightLipMesh: THREE.Group;
   private readonly coast: Coastline;
   private readonly surfer: SurferMesh;
   private readonly ski: JetSki;
   private readonly spray: SprayPool;
   private readonly trail: BoardTrail;
+  /** The frothy road the ski leaves behind it. */
+  private readonly wake: BoardTrail;
   private readonly resizeObserver: ResizeObserver;
 
   private swell: SwellPreset;
@@ -161,6 +167,8 @@ export class NazareEngine {
   private cheer = 0;
   private towing = 1;
   private spitTimer = 0;
+  /** Seconds of the current blast of barrel spit still to come. */
+  private spitting = 0;
   private slowFrames = 0;
   private resolutionScale = 1;
   private cutCamera = true;
@@ -181,7 +189,7 @@ export class NazareEngine {
   private readonly rider = new THREE.Vector3();
   private readonly skiAt = { x: 0, z: 0, vx: 0, vz: 0, heading: 0, relX: 0, relZ: 0, aim: 1 };
   private readonly ropeEnd = new THREE.Vector3();
-  private readonly budget = { rail: 0, ski: 0, peak: 0, plumeL: 0, impactL: 0, rubbleL: 0, plumeR: 0, impactR: 0, rubbleR: 0 };
+  private readonly budget = { rail: 0, ski: 0, peak: 0, plumeL: 0, fringeL: 0, impactL: 0, rubbleL: 0, plumeR: 0, fringeR: 0, impactR: 0, rubbleR: 0, wake: 0, breath: 0, spit: 0 };
   private readonly drop: Puff = {
     x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, life: 1, size: 1, grow: 1, alpha: 1, wet: 0, gravity: 0, drag: 0,
   };
@@ -221,10 +229,14 @@ export class NazareEngine {
     this.leftLipMesh = createBarrelLipMesh(-1, quality, this.waveUniforms, env);
     this.rightLipMesh = createBarrelLipMesh(1, quality, this.waveUniforms, env);
     this.coast = new Coastline(quality, env);
-    this.surfer = new SurferMesh(RIDER_SCALE);
+    this.surfer = new SurferMesh(RIDER_SCALE, anisotropy);
     this.ski = new JetSki(RIDER_SCALE);
-    this.spray = new SprayPool(Math.round(2200 * quality.particleScale), env);
+    this.panorama = moodPanorama(this.weather);
+    this.surfer.setSky(this.panorama);
+    this.ski.setSky(this.panorama);
+    this.spray = new SprayPool(Math.round(3400 * quality.particleScale), env);
     this.trail = new BoardTrail(env);
+    this.wake = new BoardTrail(env, 2, 60);
     this.scene.add(
       this.ocean.mesh,
       this.leftLipMesh,
@@ -234,6 +246,7 @@ export class NazareEngine {
       this.ski.group,
       this.ski.rope,
       this.trail.mesh,
+      this.wake.mesh,
       this.spray.points,
     );
     this.towing = this.ride.phase === 'tow' ? 1 : 0;
@@ -265,17 +278,17 @@ export class NazareEngine {
     this.renderer.setAnimationLoop(null);
     this.resizeObserver.disconnect();
     this.ocean.dispose();
-    for (const lip of [this.leftLipMesh, this.rightLipMesh]) {
-      lip.geometry.dispose();
-      lip.material.dispose();
-    }
+    disposeTree(this.leftLipMesh);
+    disposeTree(this.rightLipMesh);
     this.coast.dispose();
     this.surfer.dispose();
     this.ski.dispose();
     this.spray.dispose();
     this.trail.dispose();
+    this.wake.dispose();
     this.atmosphere.dispose();
     this.noise.dispose();
+    this.panorama.dispose();
     this.scene.clear();
     this.renderer.dispose();
     this.renderer.forceContextLoss();
@@ -302,6 +315,8 @@ export class NazareEngine {
     this.skiAt.vz = 0;
     this.skiAt.aim = 1;
     this.trail.clear();
+    this.wake.clear();
+    this.spitting = 0;
     this.spray.clear();
     this.emitHud();
   }
@@ -331,6 +346,13 @@ export class NazareEngine {
   }
 
   setWeather(weather: WeatherMood): void {
+    if (weather !== this.weather) {
+      const old = this.panorama;
+      this.panorama = moodPanorama(weather);
+      this.surfer.setSky(this.panorama);
+      this.ski.setSky(this.panorama);
+      old.dispose();
+    }
     this.weather = weather;
     this.emitHud();
   }
@@ -373,6 +395,7 @@ export class NazareEngine {
     const drawing = ride.phase === 'drop' || ride.phase === 'riding' || ride.phase === 'tow';
     const drift = SWELL_CONFIGS[this.swell].waveSpeed;
     if (dt > 0) this.trail.update(wave, ride.x, ride.z, drawing ? 0.35 + 0.65 * ride.carveIntensity : 0, drift, dt);
+    if (dt > 0) this.wake.update(wave, this.ski.group.position.x, this.ski.group.position.z, this.ski.group.visible ? 0.9 : 0, drift, dt);
 
     this.placeCamera(elapsed);
     this.meshLead = damp(this.meshLead, ride.phase === 'tow' ? 0 : 12 * ride.direction, 2, dt);
@@ -428,7 +451,7 @@ export class NazareEngine {
           break;
         case 'barrelExit':
           soundEngine.playBarrelBonus();
-          this.barrelSpit(46);
+          this.spitting = 0.7;
           break;
         case 'snap':
           this.railBurst(38);
@@ -602,23 +625,41 @@ export class NazareEngine {
     if (this.ski.group.visible) {
       const at = this.ski.group.position;
       this.forward.set(1, 0, 0).applyQuaternion(this.ski.group.quaternion);
-      for (let n = this.quota('ski', 70, dt); n > 0; n -= 1) {
-        const jet = 3 + Math.random() * 3;
+      // The jet throws a rooster tail from under the sled...
+      for (let n = this.quota('ski', 95, dt); n > 0; n -= 1) {
+        const jet = 3 + Math.random() * 4;
         this.puff(
-          at.x - this.forward.x * 3.4 + spread(0.4), at.y + 0.2, at.z - this.forward.z * 3.4 + spread(0.5),
-          -this.forward.x * jet + spread(1), 2.5 + Math.random() * 3, 3 - this.forward.z * jet + spread(1),
-          0.5 + Math.random() * 0.5, 0.5 + Math.random() * 0.8, 2, 0.5, 0.45, 9, 0.6,
+          at.x - this.forward.x * 4.4 + spread(0.4), at.y + 0.15, at.z - this.forward.z * 4.4 + spread(0.4),
+          -this.forward.x * jet + spread(0.8), 2.2 + Math.random() * 3.6, 3 - this.forward.z * jet + spread(0.8),
+          0.35 + Math.random() * 0.4, 0.3 + Math.random() * 0.7, 1.8, 0.5, Math.random() < 0.65 ? 0.9 : 0.2, 9, 0.6,
+        );
+      }
+      // ...and the hull folds a sheet of water off either chine.
+      for (let n = this.quota('wake', 60, dt); n > 0; n -= 1) {
+        const side = Math.random() < 0.5 ? -1 : 1;
+        const along = 1.4 - Math.random() * 2.6;
+        const out = 2 + Math.random() * 2.4;
+        this.puff(
+          at.x + this.forward.x * along - this.forward.z * side * 0.85, at.y + 0.1, at.z + this.forward.z * along + this.forward.x * side * 0.85,
+          -this.forward.z * side * out, 0.8 + Math.random() * 1.4, this.forward.x * side * out + 2,
+          0.35 + Math.random() * 0.35, 0.3 + Math.random() * 0.5, 1.8, 0.42, Math.random() < 0.6 ? 0.9 : 0.2, 9.8, 0.5,
         );
       }
     }
 
+    if (this.spitting > 0) {
+      this.spitting -= dt;
+      for (let n = this.quota('spit', 420, dt); n > 0; n -= 1) this.spitDrop(1);
+    }
     // Compressed air coughs mist out of the tube.
     if (ride.inBarrel) {
       this.spitTimer -= dt;
       if (this.spitTimer <= 0) {
         this.spitTimer = 1.5 + Math.random() * 1.2;
-        this.barrelSpit(16);
+        this.spitting = 0.45;
       }
+      // Between coughs a fine mist keeps breathing past the surfer toward the light.
+      for (let n = this.quota('breath', 26 * ride.wave.barrelDepth, dt); n > 0; n -= 1) this.spitDrop(0.45);
     } else this.spitTimer = 0.8;
   }
 
@@ -633,24 +674,38 @@ export class NazareEngine {
     const keys = dir < 0 ? LEFT_KEYS : RIGHT_KEYS;
     const unbroken = wavePocket(wave, peakX(wave));
 
-    // Offshore wind tears the crest away.
-    for (let n = this.quota(keys.plume, 85 * near, dt); n > 0; n -= 1) {
-      const q = mix(-75, swell.hollow * 1.9, Math.random());
+    // Offshore wind tears the crest away and streams it back out to sea, thickest over the throwing lip.
+    const wind = this.weather === 'storm' ? 1.35 : this.weather === 'glassy' ? 0.7 : 1;
+    for (let n = this.quota(keys.plume, 130 * near * wind, dt); n > 0; n -= 1) {
+      const q = mix(-60, swell.hollow * 2.3, Math.random() ** 0.8);
       // Before the peak throws there is no line back there yet, only the middle.
       if (q < unbroken) continue;
       const x = waveLineX(wave, dir, q);
       const crest = sampleLip(wave, x, 0);
       this.puff(
         x, crest.y + Math.random(), crest.z + spread(1.5),
-        spread(2), 3 + Math.random() * 4 * big, 7 + Math.random() * 8,
-        1.2 + Math.random() * 1.3, 2.2 + Math.random() * 3 * big, 2.2, 0.3, 0.25, 3, 0.5,
+        spread(2), 3 + Math.random() * 5 * big, (9 + Math.random() * 11) * wind,
+        1.2 + Math.random() * 1.6, 1.4 + Math.random() * 3 * big, 2.8, 0.26, Math.random() < 0.3 ? 0.8 : 0.1, 3, 0.45,
       );
     }
     if (unbroken > 0) return;
 
+    // The falling edge sheds beads and rags of water all the way down.
+    for (let n = this.quota(keys.fringe, 150 * near, dt); n > 0; n -= 1) {
+      const x = waveLineX(wave, dir, mix(0.1, 1.25, Math.random()) * wave.hollow);
+      const tip = sampleLip(wave, x, 0.8 + 0.2 * Math.random());
+      this.puff(
+        x + spread(0.8), tip.y + spread(0.9), tip.z + spread(0.8),
+        spread(1.4) + dir, spread(1.6) - 1, -(1 + Math.random() * 5),
+        0.5 + Math.random() * 0.7, 0.7 + Math.random() * 1.5, 1.6, 0.5, Math.random() < 0.6 ? 0.95 : 0.2, 9.8, 0.4,
+      );
+    }
+
     // The lip detonating on the lower face.
     for (let n = this.quota(keys.impact, 170 * near, dt); n > 0; n -= 1) {
-      const x = waveLineX(wave, dir, mix(-34, 0.42 * wave.hollow, Math.sqrt(Math.random())));
+      const q = mix(-34, 0.42 * wave.hollow, Math.sqrt(Math.random()));
+      if (q < unbroken) continue;
+      const x = waveLineX(wave, dir, q);
       const tip = sampleLip(wave, x, 1);
       const burst = 0.6 + Math.random() * 0.8;
       this.puff(
@@ -662,7 +717,9 @@ export class NazareEngine {
 
     // Rolling front of the avalanche.
     for (let n = this.quota(keys.rubble, 200 * near, dt); n > 0; n -= 1) {
-      const x = waveLineX(wave, dir, -4 - Math.random() ** 1.6 * 110);
+      const q = -4 - Math.random() ** 1.6 * 110;
+      if (q < unbroken) continue;
+      const x = waveLineX(wave, dir, q);
       const z = waveCrestZ(x) - swell.faceWidth * mix(0.12, 1.35, Math.random());
       this.puff(
         x, waveHeight(wave, x, z) + 0.2, z,
@@ -698,7 +755,7 @@ export class NazareEngine {
     const outside = ride.lean > 0 ? -1 : 1;
     const vx = Math.sin(ride.heading) * ride.speed;
     const vz = -Math.cos(ride.heading) * ride.speed;
-    const back = -0.2 - Math.random() * 1.7;
+    const back = -0.9 - Math.random() * 1.5;
     this.right.set(0, 0, 1).applyQuaternion(this.surfer.group.quaternion);
     this.forward.set(1, 0, 0).applyQuaternion(this.surfer.group.quaternion);
     this.up.set(0, 1, 0).applyQuaternion(this.surfer.group.quaternion);
@@ -710,7 +767,7 @@ export class NazareEngine {
       vx * 0.42 + this.right.x * outside * fling + this.up.x * fling * 0.5 + spread(1),
       this.right.y * outside * fling * 0.5 + this.up.y * fling * 0.75 + spread(0.7),
       vz * 0.42 + this.right.z * outside * fling + this.up.z * fling * 0.4 + 3,
-      0.45 + Math.random() * 0.6, 0.3 + Math.random() * (0.5 + 1.3 * power), 1.8, 0.35 + 0.4 * power,
+      0.45 + Math.random() * 0.6, 0.22 + Math.random() * (0.4 + 1.2 * power), 1.8, 0.35 + 0.4 * power,
       Math.random() < 0.55 ? 0.95 : 0.25, 9.8, 0.7,
     );
   }
@@ -719,19 +776,24 @@ export class NazareEngine {
     for (let i = 0; i < count * this.quality.particleScale; i += 1) this.railDrop(1.15);
   }
 
-  private barrelSpit(count: number): void {
+  /** One gob of mist fired down the tube, corkscrewing the way the lip turns. */
+  private spitDrop(force: number): void {
     const { wave, ride } = this;
     const dir = ride.direction < 0 ? -1 : 1;
     const width = SWELL_CONFIGS[this.swell].faceWidth;
-    for (let i = 0; i < count * this.quality.particleScale; i += 1) {
-      const x = waveLineX(wave, dir, Math.random() * 4);
-      const z = waveCrestZ(x) - width * (0.3 + Math.random() * 0.2);
-      this.puff(
-        x, waveHeight(wave, x, z) + 1 + Math.random() * 4, z,
-        dir * ride.speed * (1.5 + Math.random()), spread(1.5), spread(1.5),
-        0.7 + Math.random() * 0.7, 1.2 + Math.random() * 1.8, 2.4, 0.24, 0.35, 1, 0.8,
-      );
-    }
+    const x = waveLineX(wave, dir, Math.random() * 7 - 1);
+    const axis = waveCrestZ(x) - width * 0.38;
+    const floor = waveHeight(wave, x, axis);
+    const bore = Math.max(sampleLip(wave, x, 0.6).y - floor, 2) * 0.5;
+    const a = Math.random() * Math.PI * 2;
+    const r = bore * (0.35 + 0.5 * Math.random());
+    const swirl = (3 + 5 * Math.random()) * force;
+    this.puff(
+      x, floor + bore + Math.sin(a) * r * 0.9, axis + Math.cos(a) * r,
+      // It has to outrun the surfer, or it would never be seen leaving the tube.
+      dir * (ride.speed + 16 + (10 + 16 * Math.random()) * force), Math.cos(a) * swirl, -Math.sin(a) * swirl,
+      0.9 + Math.random() * 0.8, 0.8 + Math.random() * 1.4, 2.6, 0.14 + 0.36 * force, Math.random() < 0.35 ? 0.9 : 0.12, 0.8, 0.55,
+    );
   }
 
   private wipeoutBurst(): void {
@@ -783,7 +845,8 @@ export class NazareEngine {
       const pan = 0.2 * ride.lean - 0.24 * (1 - narrow);
       if (heli) {
         setShot(aim, pan, 30, 0, mix(20, 30, reveal) * (swell.faceHeight / 22) ** 0.5);
-        setLook(aim, 18, 0, -6, 58);
+        // Tilted just far enough up to hold the headland and the lighthouse over the peak.
+        setLook(aim, 48, 0, 0, 60);
         return;
       }
       setShot(aim, pan, mix(12.5, 10, reveal), 0, mix(4.8, 7.4, reveal));
@@ -797,8 +860,9 @@ export class NazareEngine {
     if (heli) {
       const arc = 0.5 + 0.5 * Math.sin(this.clock * 0.16 - 0.9);
       const far = 20 + swell.faceHeight * 1.05;
-      // When the lip closes over, orbit past the shoulder and film straight into the tube.
-      const orbit = mix(mix(0.35, mix(1.75, 2.1, arc), line), 4.3, smoothstep(0.35, 0.8, barrelDepth));
+      // Swing round ahead over the open shoulder, where no lip can come between, and look back at
+      // the surfer with the whole peak behind; when the lip closes over, film straight into the tube.
+      const orbit = mix(mix(0.35, mix(-2.1, -2.45, arc), line), -1.98, smoothstep(0.35, 0.8, barrelDepth));
       setShot(aim, dir * orbit, far * mix(1, 0.62, barrelDepth), 0, swell.faceHeight * mix(mix(0.85, 0.62, arc), 0.2, barrelDepth));
       setLook(aim, swell.faceHeight * 0.55 * (1 - barrelDepth), 0, swell.faceHeight * 0.1, 52);
       return;

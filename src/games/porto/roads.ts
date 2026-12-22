@@ -45,9 +45,12 @@ export function nearestRoadSpot(
 
 // ------------------------------------------------------------------------- network
 
+export type RoadKind = 'motorway' | 'trunk' | 'primary' | 'secondary' | 'tertiary' | 'minor' | 'service';
+
 /** A street as the map knows it. One-way streets run along their path. */
 export interface Street {
   path: readonly LngLat[];
+  kind: RoadKind;
   oneway: boolean;
   bridge: boolean;
   widthM: number;
@@ -70,6 +73,7 @@ export interface RoadSegment {
   bridge: boolean;
   widthM: number;
   speedMs: number;
+  kind: RoadKind;
 }
 
 export interface SegmentSpot {
@@ -191,10 +195,10 @@ export class RoadNetwork {
     return node;
   }
 
-  private link(a: RoadNode, b: RoadNode, { oneway, bridge, widthM, speedMs }: Omit<Street, 'path'>): void {
+  private link(a: RoadNode, b: RoadNode, { oneway, bridge, widthM, speedMs, kind }: Omit<Street, 'path'>): void {
     // Neighbouring tiles both carry the streets along their shared edge.
     if (a === b || a.segments.some((s) => s.a === b || s.b === b)) return;
-    const segment: RoadSegment = { a, b, lengthM: metersBetween(a.at, b.at), bearingDeg: bearingBetween(a.at, b.at), oneway, bridge, widthM, speedMs };
+    const segment: RoadSegment = { a, b, lengthM: metersBetween(a.at, b.at), bearingDeg: bearingBetween(a.at, b.at), oneway, bridge, widthM, speedMs, kind };
     a.segments.push(segment);
     b.segments.push(segment);
     forSegmentCells(segment, (key) => {
