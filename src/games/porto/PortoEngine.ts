@@ -287,7 +287,7 @@ export class PortoEngine {
   private reportedDistance: number;
   /** Set down somewhere whose ground or streets have not arrived: everyone waits. */
   private arriving: Arriving | null = { snap: false, exact: false, leftS: ARRIVAL_S, street: null, card: null };
-  /** Where the player stands, not said yet: the opening shot is still running. */
+  /** Where the player stands, not said yet: the opening shot is still running, or there is nothing to see. */
   private card: PortoArrival | null = null;
   /** Seconds the city has been standing still for want of ground ahead. */
   private groundlessS = 0;
@@ -423,8 +423,7 @@ export class PortoEngine {
       if (moved && this.game.mayTravel()) this.setDown([lng, lat], bearing);
     }
     this.enterRide(this.phase === 'intro' ? 1.8 : 1.3, 0);
-    if (this.card) this.events.onArrive(this.card);
-    this.card = null;
+    this.sayWhere();
   }
 
   toggleDrone(): void {
@@ -713,7 +712,10 @@ export class PortoEngine {
     this.city.update(at, this.pose.distanceM < DETAIL_VISIBLE_M);
     // Said only when the map itself cannot be reached. However long this machine takes to build what arrived, that is loading.
     this.setStatus(nextMapStatus(this.status, { ready: this.city.isReady, failing: this.city.isFailing || this.dem.isFailing || (typeof navigator !== 'undefined' && navigator.onLine === false && !this.city.isReady), stalled: this.city.isStalled }));
-    if (!this.arriving && this.host.dataset.veil !== undefined && this.city.isBuilt(at, REVEAL_M)) this.veil(false);
+    if (!this.arriving && this.host.dataset.veil !== undefined && this.city.isBuilt(at, REVEAL_M)) {
+      this.veil(false);
+      this.sayWhere();
+    }
     this.streetTimer -= dt;
     if (this.streetTimer > 0) return;
     this.streetTimer = STREET_INTERVAL;
@@ -1124,6 +1126,13 @@ export class PortoEngine {
     this.host.toggleAttribute('data-veil', on);
   }
 
+  /** The name of the street goes up with the street in view, however long this machine took to build it. */
+  private sayWhere(): void {
+    if (!this.card || this.phase === 'intro' || this.host.dataset.veil !== undefined) return;
+    this.events.onArrive(this.card);
+    this.card = null;
+  }
+
   private setStatus(status: MapStatus): void {
     if (this.status === status) return;
     this.status = status;
@@ -1273,8 +1282,8 @@ export class PortoEngine {
     const [lng, lat] = positionOf(game.pose);
     const street = this.city.streetName([lng, lat], this.askedStreet);
     const card = arriving.card ?? { title: street ?? getDistrictName(lng, lat), detail: street === null ? 'Porto' : getDistrictName(lng, lat) };
-    if (this.phase === 'intro') this.card = card;
-    else this.events.onArrive(card);
+    this.card = card;
+    this.sayWhere();
     // Looked up by name: it may well be where they live.
     game.visit(arriving.street !== null && named ? { at: [lng, lat], street: named.street, detail: card.detail } : null);
   }

@@ -112,6 +112,20 @@ describe('a chase', () => {
     expect(most).toBeLessThanOrEqual(cruisersFor(3));
   });
 
+  it('ends on foot with a hand on the shoulder, not with one body inside the other', () => {
+    const world = avenue();
+    const force = police();
+    force.recruit(car(), createScooter(offsetMeters(HOME, 0, -25), 0, 50));
+    let [grabbed, closest] = [false, Infinity];
+    for (let i = 0; i < 30 / DT; i += 1) {
+      force.step(DT, quarryAt(HOME, 0, 1, { onFoot: true }), world);
+      closest = Math.min(closest, ...force.foot.officers.map(({ pose }) => metersBetween(HOME, positionOf(pose))));
+      grabbed ||= force.foot.grabs(createScooter(HOME, 0, 50));
+    }
+    expect(grabbed).toBe(true);
+    expect(closest).toBeGreaterThan(0.7);
+  });
+
   it('costs the police as much as the player when metal meets metal, and more against something heavier', () => {
     const rams = (byKg: number): number => {
       const cruiser = { stunS: 0, damage: 0, slowS: 0 };
