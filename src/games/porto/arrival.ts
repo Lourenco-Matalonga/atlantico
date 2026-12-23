@@ -74,7 +74,7 @@ function openEnd(names: readonly NamedStreet[], { at, bearingDeg, name }: NamedS
 
 /** A few steps up the street from a crossing, if there is one right here. */
 function offCorner(names: readonly NamedStreet[], roads: RoadNetwork, street: NamedSpot, facing: number): LngLat {
-  const crossing = [...roads.near(street.at, OFF_CORNER_M)].some((segment) => Math.abs(sideways(segment.bearingDeg, street.bearingDeg)) > SAME_WAY_DEG && [segment.a, segment.b].some((node) => metersBetween(node.at, street.at) < OFF_CORNER_M));
+  const crossing = [...roads.near(street.at, OFF_CORNER_M)].some((segment) => Math.abs(sideways(segment.bearingDeg, street.bearingDeg)) > SAME_WAY_DEG && roads.spotOn(segment, street.at).distanceM < OFF_CORNER_M);
   if (!crossing) return street.at;
   return namedStreetAt(names, travel(street.at, facing, OFF_CORNER_M), street.name, 6)?.at ?? street.at;
 }
