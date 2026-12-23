@@ -38,6 +38,11 @@ export interface Handling {
   wheelRadiusM: number;
   /** How close the centre gets to a wall. */
   clearanceM: number;
+  /** How far ahead of the centre, and behind it, the same holds: a car is longer than it is wide. */
+  reachM: number;
+  /** From the centre to the axles, and from the middle to the wheels on either side; 0 = in line. */
+  halfBaseM: number;
+  halfTrackM: number;
 }
 
 /** The classic 125: the baseline every other vehicle is tuned against. */
@@ -56,16 +61,26 @@ export const CLASSIC_SCOOTER: Handling = {
   driftDeg: 0,
   wheelRadiusM: 0.27,
   clearanceM: 0.7,
+  reachM: 0,
+  halfBaseM: 0.62,
+  halfTrackM: 0,
 };
 
 const GRAVITY = 9.81;
 const REVERSE_ACCEL = 3.2;
 const HANDBRAKE_DECEL = 5.5;
 const HOP_GRAVITY = 12;
-/** Elevation data has the odd spike (quay walls, viaducts); no street is steeper than this. */
-const MAX_GRADE = 0.32;
-const GRADE_BASE_M = 5;
+/** Steeper than any street, for whoever drives off one. */
+const MAX_GRADE = 0.45;
+const MAX_CAMBER = 0.3;
 const MAX_STEP = 1 / 60;
+/** Slower than this into something solid is a nudge, not a crash. */
+const CRASH_MS = 2.2;
+/** Less than this of the movement left means whatever it was stood in the way rather than alongside. */
+const CRASH_KEPT = 0.75;
+/** A bumper gives back this share of the blow, up to a walking pace or so. */
+const RECOIL = 0.2;
+const MAX_RECOIL_MS = 3.4;
 
 export interface ScooterInput {
   /** 0..1 */
@@ -91,6 +106,8 @@ export interface GeoScooterState {
   elevationM: number;
   /** Rise over run along the bearing. Positive = climbing. */
   grade: number;
+  /** Fall of the road from left to right under the wheels, radians. Positive = right side lower. */
+  camber: number;
   /** Smoothed handlebar position, -1..1. */
   steer: number;
   /** Roll into the corner, radians. Positive = leaning right. */
@@ -106,13 +123,34 @@ export interface GeoScooterState {
   wheelSpin: number;
   /** Odometer. */
   distanceM: number;
+  /** What it crashed into during the last step, if anything. */
+  impact?: Impact | null;
+}
+
+export interface Impact {
+  kind: Obstruction;
+  /** Speed straight into it. */
+  speedMs: number;
+  /** Unit, east and north, from the obstacle towards the vehicle. */
+  normal: readonly [number, number];
 }
 
 /** Ground height at a point, or null while the terrain there is still loading. */
 export type GroundSampler = (lng: number, lat: number, nearElevationM: number) => number | null;
 
+/** What a body can run into. */
+export type Obstruction = 'wall' | 'railing' | 'water' | 'tree' | 'lamp' | 'signal' | 'post' | 'pier';
+
+export interface SlideResult {
+  at: LngLat;
+  /** Share of the movement that survived, 0..1. 1 = nothing in the way. */
+  kept: number;
+  /** What was in the way, and the direction from it to the body: unit, east and north. */
+  hit?: { kind: Obstruction; normal: readonly [number, number] };
+}
+
 /** Moves a body from one point towards another, stopping or sliding along what is in the way. */
-export type Obstacles = (from: LngLat, to: LngLat, elevationM: number, clearanceM?: number) => { at: LngLat; kept: number };
+export type Obstacles = (from: LngLat, to: LngLat, elevationM: number, clearanceM?: number) => SlideResult;
 
 export function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
@@ -177,6 +215,7 @@ export function createScooter(at: LngLat, bearingDeg: number, elevationM = 0): G
     speedMs: 0,
     elevationM,
     grade: 0,
+    camber: 0,
     steer: 0,
     lean: 0,
     pitch: 0,
@@ -230,20 +269,81 @@ export interface Step {
   movedM: number;
   /** Share of the movement that walls let through, 0..1. */
   kept: number;
+  hit?: SlideResult['hit'];
   /** True where the city runs out. */
   atEdge: boolean;
 }
 
-/** One stride or wheel-turn across the map: walls slide it, the edge of the city slows it. */
-export function advance(from: LngLat, headingDeg: number, metres: number, heightM: number, obstacles: Obstacles | null, clearanceM: number): Step {
+/**
+ * One stride or wheel-turn across the map: walls slide it, the edge of the city slows it.
+ *
+ * @param body set for one longer than it is wide, which is stopped by its nose and tail as well
+ */
+export function advance(from: LngLat, headingDeg: number, metres: number, heightM: number, obstacles: Obstacles | null, clearanceM: number, body: LongBody | null = null): Step {
   const heading = headingDeg * DEG;
   const dLng = (Math.sin(heading) * metres) / METERS_PER_DEG_LNG;
   const dLat = (Math.cos(heading) * metres) / METERS_PER_DEG_LAT;
   const fx = edgeFactor(from[0], dLng, PORTO_BOUNDS.west, PORTO_BOUNDS.east, METERS_PER_DEG_LNG);
   const fy = edgeFactor(from[1], dLat, PORTO_BOUNDS.south, PORTO_BOUNDS.north, METERS_PER_DEG_LAT);
   const to = clampToPorto([from[0] + dLng * fx, from[1] + dLat * fy]);
-  const { at, kept } = obstacles && metres !== 0 ? obstacles(from, to, heightM, clearanceM) : { at: to, kept: 1 };
-  return { at, kept, movedM: metersBetween(from, at), atEdge: fx < 1 || fy < 1 };
+  const past: SlideResult = obstacles && metres !== 0 ? slideLong(from, to, heightM, obstacles, clearanceM, body) : { at: to, kept: 1 };
+  return { ...past, movedM: metersBetween(from, past.at), atEdge: fx < 1 || fy < 1 };
+}
+
+export interface LongBody {
+  /** From the centre to the bumpers, less the clearance. */
+  reachM: number;
+  /** Which way it points before and after the move: turning swings the nose into things. */
+  fromDeg: number;
+  toDeg: number;
+}
+
+/** Slide a row of three circles, centre first. Whatever stops one of them moves them all. */
+function slideLong(from: LngLat, to: LngLat, heightM: number, obstacles: Obstacles, clearanceM: number, body: LongBody | null): SlideResult {
+  let result = obstacles(from, to, heightM, clearanceM);
+  if (!body || body.reachM === 0) return result;
+  const { reachM, fromDeg, toDeg } = body;
+  // Twice, because clearing the nose may push the tail into something.
+  for (let round = 0; round < 2; round += 1) {
+    let clear = true;
+    for (const ahead of [reachM, -reachM]) {
+      const [here, goal] = [travel(from, fromDeg, ahead), travel(result.at, toDeg, ahead)];
+      const past = obstacles(here, goal, heightM, clearanceM);
+      const [east, north] = [(past.at[0] - goal[0]) * METERS_PER_DEG_LNG, (past.at[1] - goal[1]) * METERS_PER_DEG_LAT];
+      if (Math.abs(east) + Math.abs(north) < 1e-4) continue;
+      clear = false;
+      const at = offsetMeters(result.at, east, north);
+      result = past.kept < result.kept ? { ...past, at } : { ...result, at };
+    }
+    if (clear) return result;
+  }
+  // Wedged: the centre itself may never be pushed through a wall.
+  const centre = obstacles(from, result.at, heightM, clearanceM);
+  return centre.kept < 1 ? { ...result, at: from, kept: 0 } : result;
+}
+
+/**
+ * How a vehicle stands on the ground: every wheel feels for the road, the body rests on all of them,
+ * and nothing is ever below the surface. Falling behind a crest is eased; climbing is not.
+ */
+export function standOnWheels(s: Readonly<GeoScooterState>, at: LngLat, bearingDeg: number, speedMs: number, { halfBaseM, halfTrackM }: Handling, dt: number, ground: GroundSampler): Pick<GeoScooterState, 'elevationM' | 'grade' | 'camber'> {
+  const feel = (ahead: number, aside: number): number | null => {
+    const axle = travel(at, bearingDeg, ahead);
+    return ground(...(aside === 0 ? axle : travel(axle, bearingDeg + 90, aside)), s.elevationM);
+  };
+  const { elevationM, grade, camber } = s;
+  const centre = feel(0, 0);
+  const wheels = halfTrackM === 0 ? [feel(halfBaseM, 0), feel(halfBaseM, 0), feel(-halfBaseM, 0), feel(-halfBaseM, 0)] : [feel(halfBaseM, -halfTrackM), feel(halfBaseM, halfTrackM), feel(-halfBaseM, -halfTrackM), feel(-halfBaseM, halfTrackM)];
+  if (centre === null || wheels.some((height) => height === null)) return { elevationM, grade, camber };
+  const [fl, fr, rl, rr] = wheels as [number, number, number, number];
+  const rise = clamp((fl + fr - rl - rr) / (4 * halfBaseM), -MAX_GRADE, MAX_GRADE);
+  const fall = halfTrackM === 0 ? 0 : clamp((fl + rl - fr - rr) / (4 * halfTrackM), -MAX_CAMBER, MAX_CAMBER);
+  const floor = Math.max(centre, (fl + fr + rl + rr) / 4);
+  return {
+    elevationM: Math.max(floor, damp(elevationM + rise * speedMs * dt, floor, 32, dt)),
+    grade: damp(grade, rise, 32, dt),
+    camber: damp(camber, Math.atan(fall), 26, dt),
+  };
 }
 
 function substep(s: GeoScooterState, input: ScooterInput, h: Handling, dt: number, ground: GroundSampler, obstacles: Obstacles | null): GeoScooterState {
@@ -260,25 +360,24 @@ function substep(s: GeoScooterState, input: ScooterInput, h: Handling, dt: numbe
   // Ride along the mean bearing of the step, so arcs stay arcs at any frame rate.
   const heading = s.bearingDeg + bearingDelta(s.bearingDeg, bearingDeg) / 2;
   const from: LngLat = [s.lng, s.lat];
-  const step = advance(from, heading, (speed * dt) / Math.hypot(1, s.grade), s.elevationM + s.hopHeight, obstacles, h.clearanceM);
+  const step = advance(from, heading, (speed * dt) / Math.hypot(1, s.grade), s.elevationM + s.hopHeight, obstacles, h.clearanceM, { reachM: h.reachM, fromDeg: s.bearingDeg, toDeg: bearingDeg });
   const [lng, lat] = step.at;
+  let impact: Impact | null = null;
   if (step.kept < 1) {
-    // Scrape along a wall and be turned with it; hit it square on and stop.
-    speed = step.kept < 0.25 ? damp(speed, 0, 20, dt) : damp(speed, speed * step.kept, 5, dt);
+    const normal = step.hit?.normal ?? [0, 0];
+    const facing = Math.sin(heading * DEG) * normal[0] + Math.cos(heading * DEG) * normal[1];
+    const into = -facing * speed;
+    if (step.hit && step.kept < CRASH_KEPT && into > CRASH_MS) {
+      // The blow takes all the speed that went into it and gives a little back; what ran along it is kept.
+      impact = { kind: step.hit.kind, speedMs: into, normal };
+      speed += facing * (into + Math.min(MAX_RECOIL_MS, into * RECOIL));
+    } else {
+      // Scrape along a wall and be turned with it; lean on it square on and stop.
+      speed = step.kept < 0.25 ? damp(speed, 0, 20, dt) : damp(speed, speed * step.kept, 5, dt);
+    }
     if (speed > 0 && step.kept >= 0.25) bearingDeg = wrapBearing(bearingDeg + bearingDelta(bearingDeg, bearingBetween(from, step.at)) * (1 - Math.exp(-4 * dt)));
   }
   if (step.atEdge) speed = Math.sign(speed) * Math.min(Math.abs(speed), step.movedM / dt + 2);
-
-  // Road height and grade.
-  const here = ground(lng, lat, s.elevationM);
-  const ahead = ground(...travel([lng, lat], bearingDeg, GRADE_BASE_M), s.elevationM);
-  const behind = ground(...travel([lng, lat], bearingDeg, -GRADE_BASE_M), s.elevationM);
-  let { grade, elevationM } = s;
-  if (here !== null && ahead !== null && behind !== null) {
-    grade = damp(grade, clamp((ahead - behind) / (2 * GRADE_BASE_M), -MAX_GRADE, MAX_GRADE), 7, dt);
-    // Feed the slope forward, then ease out what is left: smooth, without lagging into the hill.
-    elevationM = damp(elevationM + grade * speed * dt, here, 11, dt);
-  }
 
   const { hopHeight, hopVel } = airtime(s, input.hop && !airborne ? h.hopSpeedMs : 0, dt);
   const cornering = Math.atan((Math.abs(speed) * yawRate) / GRAVITY);
@@ -289,8 +388,7 @@ function substep(s: GeoScooterState, input: ScooterInput, h: Handling, dt: numbe
     lat,
     bearingDeg,
     speedMs: speed,
-    elevationM,
-    grade,
+    ...standOnWheels(s, step.at, bearingDeg, speed, h, dt, ground),
     steer,
     lean: damp(s.lean, clamp(Math.sign(h.maxLean) * cornering, -limit, limit), 8, dt),
     pitch: damp(s.pitch, airborne ? 0.06 : clamp(accel * 0.011, -0.085, 0.06), 9, dt),
@@ -299,6 +397,8 @@ function substep(s: GeoScooterState, input: ScooterInput, h: Handling, dt: numbe
     slipDeg: damp(s.slipDeg, drift, 5, dt),
     wheelSpin: s.wheelSpin + (sliding ? 0 : (speed * dt) / h.wheelRadiusM),
     distanceM: s.distanceM + step.movedM,
+    // The hardest blow of the whole step is the one worth telling.
+    impact: (impact?.speedMs ?? 0) > (s.impact?.speedMs ?? 0) ? impact : (s.impact ?? null),
   };
 }
 
@@ -320,7 +420,7 @@ export function stepScooter(
   handling: Handling = CLASSIC_SCOOTER,
 ): GeoScooterState {
   const steps = Math.max(1, Math.ceil(dt / MAX_STEP - 1e-9));
-  let next: GeoScooterState = state;
+  let next: GeoScooterState = { ...state, impact: null };
   for (let i = 0; i < steps; i += 1) {
     next = substep(next, i === 0 ? input : { ...input, hop: false }, handling, dt / steps, ground, obstacles);
   }

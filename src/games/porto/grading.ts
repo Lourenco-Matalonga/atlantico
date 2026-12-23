@@ -1,0 +1,229 @@
+/**
+ * Streets levelled into the hillside, as road builders do it.
+ *
+ * Bare ground slopes every way at once; a street does not. It climbs along its length and is level
+ * from kerb to kerb, and where two meet they meet at one height. So every point near a street takes
+ * the height of the centre line beside it, and beyond the pavement a short embankment eases back to
+ * the natural ground. The terrain, the asphalt, the houses and the wheels all stand on the result.
+ */
+import { bilinear } from './demLoader';
+import { boundsOf, overlaps, type Ground, type LocalStreet, type Point, type Rect } from './localTile';
+
+/** From the outer edge of the pavement back to the natural slope. */
+export const SHOULDER_M = 6;
+/** Graded ground reaches this far past the chunk's edges, for the houses that straddle them. */
+const MARGIN_M = 24;
+/** Centre lines are read this often. */
+const SAMPLE_M = 2;
+
+// ------------------------------------------------------------------------------ along the street
+
+/** Heights along one street's centre line, at every bend and in between. */
+export interface Profile {
+  points: Point[];
+  levels: Float32Array;
+}
+
+const STATION_M = 6;
+/** Climbs gentler than this are left to the hill; past `STEEP` a street does everything it can to be gentler. */
+const EASY = 0.1;
+const STEEP = 0.2;
+const ROUNDS = 700;
+/** Pull back to the natural ground each round. The ratio of the two sets how far a steep stretch may spread: about 80 m. */
+const RELUCTANCE = 0.0015;
+/** Deepest cutting and highest embankment. More than this and the street would leave its own houses behind. */
+const EARTHWORK_M = 6;
+/** Streets run on into the next tile, which sees them differently; both leave them on the natural ground at the seam. */
+const SEAM_M = 24;
+
+/**
+ * Level the streets of a tile along their length.
+ *
+ * Streets that meet share their height there. Wherever a stretch is too steep the climb is spread over
+ * the streets on either side of it, cutting into the top of the slope and filling its foot; wide
+ * streets give way less than lanes do.
+ */
+export function gradeStreets(streets: readonly LocalStreet[], natural: Ground, bounds: Rect): Profile[] {
+  const nodes: { at: Point; natural: number; mass: number; loose: number }[] = [];
+  const cells = new Map<string, number[]>();
+  const nodeAt = (at: Point, mass: number): number => {
+    const [cx, cz] = [Math.floor(at[0] / 2), Math.floor(at[1] / 2)];
+    for (let x = cx - 1; x <= cx + 1; x += 1) {
+      for (let z = cz - 1; z <= cz + 1; z += 1) {
+        for (const id of cells.get(`${x}/${z}`) ?? []) {
+          const node = nodes[id]!;
+          if (Math.hypot(node.at[0] - at[0], node.at[1] - at[1]) > 1.2) continue;
+          node.mass = Math.max(node.mass, mass);
+          return id;
+        }
+      }
+    }
+    const inside = Math.min(at[0] - bounds.x0, bounds.x1 - at[0], at[1] - bounds.z0, bounds.z1 - at[1]);
+    nodes.push({ at, natural: natural.at(...at), mass, loose: Math.min(1, Math.max(0, inside / SEAM_M)) });
+    const key = `${cx}/${cz}`;
+    const cell = cells.get(key);
+    if (cell) cell.push(nodes.length - 1);
+    else cells.set(key, [nodes.length - 1]);
+    return nodes.length - 1;
+  };
+
+  const edges: { a: number; b: number; lengthM: number }[] = [];
+  const chains = streets.map(({ points, halfM }) => {
+    const chain: number[] = [];
+    points.forEach((b, i) => {
+      const a = points[i - 1] ?? b;
+      const length = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      const pieces = Math.max(1, Math.ceil(length / STATION_M));
+      for (let k = 1; k <= pieces; k += 1) {
+        const id = nodeAt([a[0] + ((b[0] - a[0]) * k) / pieces, a[1] + ((b[1] - a[1]) * k) / pieces], halfM * halfM);
+        const last = chain[chain.length - 1];
+        if (id === last) continue;
+        if (last !== undefined) edges.push({ a: last, b: id, lengthM: Math.hypot(nodes[id]!.at[0] - nodes[last]!.at[0], nodes[id]!.at[1] - nodes[last]!.at[1]) });
+        chain.push(id);
+      }
+    });
+    return chain;
+  });
+
+  const levels = Float64Array.from(nodes, (node) => node.natural);
+  const push = new Float64Array(nodes.length);
+  const share = new Float64Array(nodes.length);
+  for (const { a, b } of edges) {
+    share[a]! += 1;
+    share[b]! += 1;
+  }
+  for (let round = 0; round < ROUNDS; round += 1) {
+    push.fill(0);
+    let busy = false;
+    for (const { a, b, lengthM } of edges) {
+      const climb = levels[b]! - levels[a]!;
+      const strain = Math.min(1, (Math.abs(climb) / lengthM - EASY) / (STEEP - EASY));
+      if (strain <= 0) continue;
+      busy = true;
+      const { mass: ma } = nodes[a]!;
+      const { mass: mb } = nodes[b]!;
+      push[a]! += (climb * strain * mb) / (ma + mb) / share[a]!;
+      push[b]! -= (climb * strain * ma) / (ma + mb) / share[b]!;
+    }
+    if (!busy) break;
+    nodes.forEach((node, id) => {
+      const moved = levels[id]! + (push[id]! + (node.natural - levels[id]!) * RELUCTANCE) * node.loose - node.natural;
+      levels[id] = node.natural + Math.min(EARTHWORK_M, Math.max(-EARTHWORK_M, moved));
+    });
+  }
+  return chains.map((chain) => ({ points: chain.map((id) => nodes[id]!.at), levels: Float32Array.from(chain, (id) => levels[id]!) }));
+}
+
+/** Even samples along a profile. */
+function* stations({ points, levels }: Profile): Generator<[x: number, z: number, level: number]> {
+  let next = 0;
+  let travelled = 0;
+  for (let i = 1; i < points.length; i += 1) {
+    const [a, b] = [points[i - 1]!, points[i]!];
+    const length = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    for (; next <= travelled + length; next += SAMPLE_M) {
+      const t = (next - travelled) / length;
+      yield [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, levels[i - 1]! + (levels[i]! - levels[i - 1]!) * t];
+    }
+    travelled += length;
+  }
+}
+
+// ------------------------------------------------------------------------------ across it
+
+/** Ground heights on a fine grid over a chunk and a little beyond, natural ground past that. */
+export class GradedGround implements Ground {
+  constructor(
+    private readonly heights: Float32Array,
+    private readonly rect: Rect,
+    readonly cells: number,
+    private readonly margin: number,
+    private readonly natural: Ground,
+  ) {}
+
+  private get side(): number {
+    return this.cells + 2 * this.margin + 1;
+  }
+
+  at(x: number, z: number): number {
+    const { rect, cells, margin, side } = this;
+    const i = ((x - rect.x0) / (rect.x1 - rect.x0)) * cells + margin;
+    const j = ((z - rect.z0) / (rect.z1 - rect.z0)) * cells + margin;
+    if (i < 0 || j < 0 || i > side - 1 || j > side - 1) return this.natural.at(x, z);
+    return bilinear(this.heights, side, side, i, j);
+  }
+
+  /** At a grid point of the chunk itself. */
+  node(i: number, j: number): number {
+    return this.heights[(j + this.margin) * this.side + i + this.margin]!;
+  }
+
+  normal(x: number, z: number): readonly [number, number, number] {
+    const h = 2;
+    const nx = (this.at(x - h, z) - this.at(x + h, z)) / (2 * h);
+    const nz = (this.at(x, z - h) - this.at(x, z + h)) / (2 * h);
+    const length = Math.hypot(nx, 1, nz);
+    return [nx / length, 1 / length, nz / length];
+  }
+
+  /** The chunk's own grid, `(cells + 1)²`, to send away. */
+  sheet(): Float32Array {
+    const across = this.cells + 1;
+    const out = new Float32Array(across * across);
+    for (let j = 0; j < across; j += 1) for (let i = 0; i < across; i += 1) out[j * across + i] = this.node(i, j);
+    return out;
+  }
+}
+
+const smooth = (t: number): number => t * t * (3 - 2 * t);
+
+/** @param profiles from `gradeStreets`, one for each street */
+export function gradeGround(streets: readonly LocalStreet[], profiles: readonly Profile[], rect: Rect, cells: number, natural: Ground): GradedGround {
+  const stepX = (rect.x1 - rect.x0) / cells;
+  const stepZ = (rect.z1 - rect.z0) / cells;
+  const margin = Math.ceil(MARGIN_M / Math.min(stepX, stepZ));
+  const side = cells + 2 * margin + 1;
+  const [left, top] = [rect.x0 - margin * stepX, rect.z0 - margin * stepZ];
+  const total = new Float64Array(side * side);
+  const weight = new Float64Array(side * side);
+  /** Metres past the nearest pavement. */
+  const beyond = new Float32Array(side * side).fill(SHOULDER_M);
+
+  for (const [id, { points, halfM, sidewalkM }] of streets.entries()) {
+    const edge = halfM + sidewalkM;
+    const reach = edge + SHOULDER_M + SAMPLE_M;
+    if (!overlaps(boundsOf(points), rect, MARGIN_M + reach)) continue;
+    // Narrow enough to follow a bend, wide enough to iron out the corners; a wide street outweighs a lane.
+    const fade = -1 / (2 * Math.max(2, edge * 0.5) ** 2);
+    for (const [x, z, level] of stations(profiles[id]!)) {
+      const i0 = Math.max(0, Math.ceil((x - reach - left) / stepX));
+      const i1 = Math.min(side - 1, Math.floor((x + reach - left) / stepX));
+      const j0 = Math.max(0, Math.ceil((z - reach - top) / stepZ));
+      const j1 = Math.min(side - 1, Math.floor((z + reach - top) / stepZ));
+      if (i0 > i1 || j0 > j1) continue;
+      for (let j = j0; j <= j1; j += 1) {
+        const dz = top + j * stepZ - z;
+        for (let i = i0; i <= i1; i += 1) {
+          const dx = left + i * stepX - x;
+          const square = dx * dx + dz * dz;
+          if (square > reach * reach) continue;
+          const node = j * side + i;
+          const w = Math.exp(square * fade) * halfM;
+          total[node]! += w * level;
+          weight[node]! += w;
+          beyond[node] = Math.min(beyond[node]!, Math.max(0, Math.sqrt(square) - edge));
+        }
+      }
+    }
+  }
+
+  const heights = new Float32Array(side * side);
+  for (let j = 0; j < side; j += 1) {
+    for (let i = 0; i < side; i += 1) {
+      const node = j * side + i;
+      const ground = natural.at(left + i * stepX, top + j * stepZ);
+      heights[node] = weight[node]! > 0 ? ground + (total[node]! / weight[node]! - ground) * (1 - smooth(beyond[node]! / SHOULDER_M)) : ground;
+    }
+  }
+  return new GradedGround(heights, rect, cells, margin, natural);
+}

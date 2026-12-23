@@ -2,6 +2,7 @@
 import * as THREE from 'three';
 import { bakeRider } from './characterMesh';
 import { halo, sign } from './decals';
+import { BODY } from './gait';
 import { damp, type GeoScooterState } from './geoPhysics';
 import { GeoBatch, disposeTree, ellipsoid, loft, type Station } from './geometry';
 import type { VehicleId } from './types';
@@ -21,7 +22,7 @@ export const SEATS: Partial<Record<VehicleId, { at: Vec3; stance: 'scooter' | 's
   scooter: { at: [0, 0.86, -0.2], stance: 'scooter' },
   superbike: { at: [0, 0.86, -0.34], stance: 'superbike' },
 };
-export const HIP_HEIGHT_M = 0.92;
+export const HIP_HEIGHT_M = BODY.hipM;
 
 export interface VehicleLook {
   /** Road slope, radians. Positive = climbing. */
@@ -50,6 +51,7 @@ interface Model {
   /** Headlights, for their glare after dark. */
   lamps: readonly Vec3[];
   exhausts: readonly Vec3[];
+  /** The dark underneath. It shows past the sills, or a car in the shade of a house would seem to hover. */
   shadow: readonly [width: number, length: number];
 }
 
@@ -67,7 +69,7 @@ export class VehicleFactory {
   readonly blueOff = new THREE.MeshStandardMaterial({ color: '#17357f', roughness: 0.3 });
   private readonly lamp = new THREE.MeshStandardMaterial({ color: '#fff6df', emissive: '#ffe2a6', emissiveIntensity: 0.4, roughness: 0.3 });
   private readonly glare = new THREE.SpriteMaterial({ map: halo(0.14), color: '#ffe2ae', transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending });
-  private readonly shadow = new THREE.MeshBasicMaterial({ map: halo(0.55), color: '#000000', transparent: true, opacity: 0.72, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -8 });
+  private readonly shadow = new THREE.MeshBasicMaterial({ map: halo(0.8), color: '#000000', transparent: true, opacity: 0.88, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -8 });
   private readonly pool = new THREE.MeshBasicMaterial({ map: halo(0.4), color: '#ffd99a', transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -8 });
   private readonly flashes = {
     red: new THREE.SpriteMaterial({ map: halo(0.16), color: '#ff2436', transparent: true, opacity: 0.85, depthWrite: false, blending: THREE.AdditiveBlending }),
@@ -175,7 +177,9 @@ export class VehicleFactory {
     const group = new THREE.Group();
     const road = named('road');
     const chassis = named('chassis');
-    group.add(road, chassis);
+    // A car's body sways on its springs; its wheels stay on the road.
+    const axles = named('axles');
+    group.add(road, axles, chassis);
     chassis.add(model.body.build(this.parts));
 
     const wheelGeometry = model.wheel.build(this.parts);
@@ -199,7 +203,7 @@ export class VehicleFactory {
         front.add(hub);
       } else {
         hub.position.set(...at);
-        chassis.add(hub);
+        (model.steering ? chassis : axles).add(hub);
       }
     }
 
@@ -243,6 +247,7 @@ export class VehicleFactory {
 /** One vehicle in the scene. Bearings are compass degrees, so heading `b` is `rotation.y = PI - b`. */
 export class VehicleMesh {
   private readonly chassis: THREE.Object3D;
+  private readonly axles: THREE.Object3D;
   private readonly road: THREE.Object3D;
   private readonly contact: THREE.Object3D;
   private readonly pool: THREE.Object3D;
@@ -268,6 +273,7 @@ export class VehicleMesh {
       return found;
     };
     this.chassis = part('chassis');
+    this.axles = part('axles');
     this.road = part('road');
     this.contact = part('contact');
     this.pool = part('pool');
@@ -293,7 +299,7 @@ export class VehicleMesh {
 
   /** The player's own machine has real headlights, and a cockpit in place of its body when seen from inside. */
   seenFrom(where: 'street' | 'behind' | 'inside'): void {
-    this.chassis.visible = where !== 'inside';
+    this.chassis.visible = this.axles.visible = where !== 'inside';
     this.pool.visible = where === 'street';
   }
 
@@ -302,9 +308,11 @@ export class VehicleMesh {
     this.time += dt;
     const speed = Math.abs(state.speedMs);
     this.group.rotation.y = Math.PI - ((state.bearingDeg + state.slipDeg) * Math.PI) / 180;
-    this.road.rotation.x = -look.slope;
+    this.road.rotation.set(-look.slope, 0, state.camber, 'YXZ');
     this.contact.scale.setScalar(1 / (1 + state.hopHeight * 0.6));
-    this.chassis.rotation.set(-(look.slope + state.pitch), 0, state.lean, 'YXZ');
+    this.axles.rotation.copy(this.road.rotation);
+    this.axles.position.y = state.hopHeight;
+    this.chassis.rotation.set(-(look.slope + state.pitch), 0, state.lean + state.camber, 'YXZ');
     this.chassis.position.y = state.hopHeight + Math.sin(state.distanceM * 7.3) * Math.min(speed / 17, 1) * 0.005;
     const lock = -state.steer * (0.5 / (1 + speed * 0.08));
     this.steering.rotation.y = lock;
@@ -481,7 +489,7 @@ function vespa(): Model {
     wheels: [{ at: [0, RADIUS, 0.68], steers: true }, { at: [0, RADIUS, -0.52], steers: false }],
     lamps: [[0, 1.035, 0.66]],
     exhausts: [[0.2, 0.18, -0.78]],
-    shadow: [1.5, 2.9],
+    shadow: [1.1, 2.4],
   };
 }
 
@@ -545,7 +553,7 @@ function superbike(): Model {
     wheels: [{ at: [0, RADIUS, 0.72], steers: true }, { at: [0, RADIUS, -0.7], steers: false }],
     lamps: [[0, 0.84, 0.78]],
     exhausts: [[-0.17, 0.58, -0.88]],
-    shadow: [1.4, 3],
+    shadow: [1.05, 2.6],
   };
 }
 
@@ -605,7 +613,7 @@ function supercar(): Model {
     wheels: fourWheels(0.855, 0.345, 1.36, -1.34),
     lamps: [[0.64, 0.52, 2], [-0.64, 0.52, 2]],
     exhausts: [[0.2, 0.46, -2.3], [-0.2, 0.46, -2.3]],
-    shadow: [2.7, 5.3],
+    shadow: [2.8, 5.4],
   };
 }
 
@@ -668,7 +676,7 @@ function sedan(livery: 'taxi' | 'police'): Model {
     wheels: fourWheels(0.8, 0.335, 1.42, -1.38),
     lamps: [[0.62, 0.65, 2.24], [-0.62, 0.65, 2.24]],
     exhausts: [[-0.5, 0.26, -2.34]],
-    shadow: [2.6, 5.5],
+    shadow: [2.95, 5.4],
   };
 }
 
@@ -719,6 +727,6 @@ function cashVan(): Model {
     wheels: fourWheels(0.885, 0.425, 1.86, -1.75),
     lamps: [[0.68, 0.86, 2.8], [-0.68, 0.86, 2.8]],
     exhausts: [[0.6, 0.3, -2.9]],
-    shadow: [3.1, 6.6],
+    shadow: [3.3, 6.7],
   };
 }

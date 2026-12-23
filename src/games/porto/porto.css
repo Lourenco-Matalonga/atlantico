@@ -644,7 +644,7 @@
 }
 
 @media (max-width: 420px), (min-width: 621px) and (max-width: 860px) {
-  .porto .hud-pill:not([data-tone='azure'], [data-tone='seafoam']) .hud-pill__icon {
+  .porto .hud-pill:not([data-tone='azure'], :has(.porto-pill-word)) .hud-pill__icon {
     display: none;
   }
 }

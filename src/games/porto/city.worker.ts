@@ -1,14 +1,23 @@
 /** The city's workshop: downloads, decodes and builds away from the main thread. */
 import { blockBuffers, buildBlock, buildChunk, chunkBuffers, describeSignal, prepareTile, type PreparedTile } from './chunkBuilder';
-import { BLOCK_PATCH, CHUNK_PATCH, type CityJobs, type JobName, type Request } from './cityProtocol';
-import { BLOCKS, CHUNKS, HeightPatch, PATCH_MARGIN, toLocalTile } from './localTile';
+import { BLOCK_PATCH, CHUNK_PATCH, TILE_PATCH, type CityJobs, type JobName, type Request } from './cityProtocol';
+import { gradeStreets, type Profile } from './grading';
+import { BLOCKS, CHUNKS, HeightPatch, PATCH_MARGIN, localStreets, tileFrame, toLocalTile } from './localTile';
 import { DEM_TILE_PX } from './demLoader';
+import { METERS_PER_DEG_LAT, METERS_PER_DEG_LNG } from './geoPhysics';
 import { buffersOf } from './meshSink';
-import { decodeTile, type TileId } from './osmTiles';
+import { decodeTile, type CityTile, type TileId } from './osmTiles';
 import { paintCity, textureBuffers } from './pbrTextures';
+import type { Street } from './roads';
 import { paintSigns } from './signPainter';
+import { findJunctions } from './streetSurface';
+
+/** A footpath this wide is a street without cars, where people stroll. */
+const PROMENADE_M = 5;
 
 const tiles = new Map<string, PreparedTile>();
+const rawStreets = new Map<string, CityTile['streets']>();
+const profiles = new Map<string, Profile[]>();
 const keyOf = ({ x, y }: TileId): string => `${x}/${y}`;
 
 function tileFor(id: TileId): PreparedTile {
@@ -27,12 +36,33 @@ const handlers: Handlers = {
     const city = decodeTile(response.ok ? await response.arrayBuffer() : new ArrayBuffer(0), id);
     const tile = prepareTile(toLocalTile(id, city));
     tiles.set(keyOf(id), tile);
-    return [{ streets: city.streets, names: city.names, water: city.water.filter(({ open }) => open).map(({ rings }) => rings), signals: tile.signalled.map((junction) => describeSignal(tile, junction)) }, []];
+    rawStreets.set(keyOf(id), city.streets);
+    const walks: Street[] = city.paths.filter(({ widthM }) => widthM >= PROMENADE_M).map(({ path, widthM }) => ({ path, widthM, kind: 'minor', oneway: false, bridge: false, speedMs: 1.3 }));
+    return [{ streets: city.streets, walks, names: city.names, water: city.water.filter(({ open }) => open).map(({ rings }) => rings), signals: tile.signalled.map((junction) => describeSignal(tile, junction)) }, []];
+  },
+  grade({ id, heights }) {
+    const tile = tileFor(id);
+    const natural = HeightPatch.forTile(tile, heights, TILE_PATCH, -PATCH_MARGIN, -PATCH_MARGIN);
+    const raw = rawStreets.get(keyOf(id));
+    if (raw) {
+      const { origin } = tileFrame(id);
+      const groundAt = (lng: number, lat: number): number => natural.at((lng - origin[0]) * METERS_PER_DEG_LNG, (origin[1] - lat) * METERS_PER_DEG_LAT);
+      const streets = localStreets(id, raw, groundAt);
+      const updated: PreparedTile = { ...tile, streets, junctions: findJunctions(streets) };
+      tiles.set(keyOf(id), updated);
+      rawStreets.delete(keyOf(id));
+      profiles.set(keyOf(id), gradeStreets(updated.streets, natural, { x0: 0, z0: 0, x1: updated.widthM, z1: updated.depthM }));
+      return [null, []];
+    }
+    profiles.set(keyOf(id), gradeStreets(tile.streets, natural, { x0: 0, z0: 0, x1: tile.widthM, z1: tile.depthM }));
+    return [null, []];
   },
   chunk({ id, cx, cz, heights, options }) {
     const tile = tileFor(id);
+    const graded = profiles.get(keyOf(id));
+    if (!graded) throw new Error(`Tile ${keyOf(id)} has not been graded`);
     const side = DEM_TILE_PX / CHUNKS;
-    const chunk = buildChunk(tile, cx, cz, HeightPatch.forTile(tile, heights, CHUNK_PATCH, cx * side - PATCH_MARGIN, cz * side - PATCH_MARGIN), options);
+    const chunk = buildChunk(tile, cx, cz, HeightPatch.forTile(tile, heights, CHUNK_PATCH, cx * side - PATCH_MARGIN, cz * side - PATCH_MARGIN), graded, options);
     const sheet = paintSigns(chunk.signs);
     return [{ ...chunk, signs: [], sheet }, [...chunkBuffers(chunk), ...(sheet ? [sheet.image, ...buffersOf(sheet.mesh)] : [])]];
   },
@@ -44,6 +74,7 @@ const handlers: Handlers = {
   },
   drop({ id }) {
     tiles.delete(keyOf(id));
+    profiles.delete(keyOf(id));
     return [null, []];
   },
   textures({ facades, ground }) {

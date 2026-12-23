@@ -398,6 +398,36 @@ export class SoundEngine {
     });
   }
 
+  /** Something that does not give: a trunk, a lamp post, a house, a person, the river. */
+  playThud(strength: number, kind: 'wood' | 'post' | 'stone' | 'body' | 'water'): void {
+    this.oneShot((ctx, out) => {
+      const t0 = ctx.currentTime + 0.003;
+      const level = 0.16 + 0.34 * clamp01(strength);
+      if (kind === 'water') {
+        this.noiseBurst({ brown: false, at: t0, attack: 0.012, decay: 0.55, gain: level * 0.7, filterType: 'bandpass', q: 0.6, freq: 1500, freqTo: 420, dest: out });
+        return;
+      }
+      const from = { wood: 128, post: 176, stone: 104, body: 92 }[kind];
+      this.tone({ type: 'sine', freq: from, glideTo: from * 0.36, glideTime: 0.12, at: t0, attack: 0.001, decay: 0.24, gain: level * (kind === 'body' ? 0.8 : 1.3), dest: out });
+      this.noiseBurst({ brown: true, at: t0, attack: 0.001, decay: kind === 'body' ? 0.09 : 0.2, gain: level * 1.5, filterType: 'lowpass', freq: kind === 'body' ? 480 : 1100, freqTo: 130, dest: out });
+      if (kind === 'wood') {
+        // The trunk cracks, then the crown shakes itself.
+        this.noiseBurst({ brown: false, at: t0, attack: 0.001, decay: 0.05, gain: level * 0.5, filterType: 'bandpass', q: 1.4, freq: 900, dest: out });
+        this.noiseBurst({ brown: false, at: t0 + 0.07, attack: 0.09, decay: 0.75, gain: level * 0.16, filterType: 'highpass', freq: 3600, dest: out });
+      } else if (kind === 'post') {
+        for (const freq of [421, 688, 1130, 1764]) this.tone({ type: 'triangle', freq: freq * (0.96 + Math.random() * 0.08), at: t0, attack: 0.001, decay: 0.55, gain: level * 0.13, dest: out });
+      }
+    });
+  }
+
+  /** Metal dragged along metal, a tenth of a second of it. */
+  playScrape(): void {
+    this.oneShot((ctx, out) => {
+      const t0 = ctx.currentTime + 0.002;
+      this.noiseBurst({ brown: false, at: t0, attack: 0.012, decay: 0.12, gain: 0.07, filterType: 'bandpass', q: 3.2, freq: 1900 + Math.random() * 1500, dest: out });
+    });
+  }
+
   /** Someone else leaning on the horn. `closeness` 0..1. */
   playCarHorn(closeness: number): void {
     this.oneShot((ctx, out) => {

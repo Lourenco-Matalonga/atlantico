@@ -1,6 +1,6 @@
 /** The Douro bridges in iron, granite and concrete, built from the same decks the physics rides on. */
 import * as THREE from 'three';
-import { BRIDGES, type Bridge, type BridgeDeck } from './bridges';
+import { BRIDGES, PIERS, TOWER_FOOT, deckLamps, pierSpots, type Bridge, type BridgeDeck } from './bridges';
 import { METERS_PER_DEG_LAT, METERS_PER_DEG_LNG, bearingBetween, metersBetween } from './geoPhysics';
 import { GeoBatch } from './geometry';
 import type { CityMaterials } from './pbrMaterials';
@@ -18,7 +18,6 @@ const PALETTE = {
 const FOOTING_M = -4;
 const KERB_M = 0.14;
 const PANEL_M = 2;
-const LAMP_EVERY_M = 27;
 
 export interface PlacedBridge {
   /** Local axes: +z runs from the north abutment to the south one, y = 0 is sea level. */
@@ -160,10 +159,11 @@ function buildRoadway(deck: BridgeDeck, local: Local, style: Bridge['style'], ma
 
   const model = style === 'iron' ? 0 : 1;
   const head = LAMP_HEADS[model]!;
-  const lamps = Math.floor(length / LAMP_EVERY_M);
+  const spots = deckLamps(deck);
+  const lamps = spots.length;
   const stand = (i: number): number => {
-    const side = i % 2 === 0 ? 1 : -1;
-    dummy.position.set(...shift(mix(a, b, (i + 0.5) / lamps), side * (width / 2 - 0.42), KERB_M));
+    const { t, side, asideM } = spots[i]!;
+    dummy.position.set(...shift(mix(a, b, t), side * asideM, KERB_M));
     dummy.rotation.set(0, side > 0 ? -Math.PI / 2 : Math.PI / 2, 0);
     return side;
   };
@@ -249,10 +249,10 @@ function addSupports(batch: GeoBatch, bridge: Bridge, local: Local, colors: { ma
   const deck = bridge.decks[0]!;
   const a = local(deck.from, deck.fromM);
   const b = local(deck.to, deck.toM);
-  const length = metersBetween(deck.from, deck.to);
   const iron = bridge.style === 'iron';
   const metal = iron ? 'iron' : 'concrete';
-  const ribX = deck.widthM * (iron ? 0.42 : 0.3);
+  const { asideShare, sizeM } = PIERS[bridge.style];
+  const ribX = deck.widthM * asideShare;
   const under = iron ? 1.6 : 2.6;
   const { arch } = bridge;
 
@@ -270,11 +270,9 @@ function addSupports(batch: GeoBatch, bridge: Bridge, local: Local, colors: { ma
     }
   };
 
-  const spacing = bridge.pierSpacingM / length;
-  for (let t = spacing; t < 1 - spacing * 0.5; t += spacing) {
-    if (arch && t > arch.start - spacing * 0.3 && t < arch.end + spacing * 0.3) {
-      if (!iron) column(t, archY(t, arch.springM, mix(a, b, 0.5)[1] - under - 1.5), 1.3);
-    } else column(t, FOOTING_M, iron ? 1.1 : 2.4);
+  for (const { t, onArch } of pierSpots(bridge)) {
+    if (!onArch) column(t, FOOTING_M, sizeM);
+    else if (arch && !iron) column(t, archY(t, arch.springM, mix(a, b, 0.5)[1] - under - 1.5), 1.3);
   }
   if (!arch) return;
 
@@ -318,7 +316,7 @@ function addSupports(batch: GeoBatch, bridge: Bridge, local: Local, colors: { ma
       for (const dz of [-3.2, 3.2]) {
         batch.beam(metal, [p[0] + side * ribX * 1.5, FOOTING_M, p[2] + dz * 1.5], [p[0] + side * ribX, crown, p[2] + dz], 1, colors.main);
       }
-      batch.box('stone', [5, 14, 13], [p[0] + side * (ribX * 1.5 + 1.5), 2, p[2]], '#b3a893');
+      batch.box('stone', [TOWER_FOOT.halfWidthM * 2, 14, TOWER_FOOT.halfLengthM * 2], [p[0] + side * (ribX * TOWER_FOOT.spread + TOWER_FOOT.outM), 2, p[2]], '#b3a893');
       for (let k = 0; k < 6; k += 1) {
         const y0 = FOOTING_M + 12 + ((height - 12) * k) / 6;
         const y1 = FOOTING_M + 12 + ((height - 12) * (k + 1)) / 6;

@@ -22,7 +22,7 @@ export const PORTO_LANDMARKS: readonly PortoPlace<PortoLandmarkId>[] = [
     at: [-8.6095, 41.14],
     spawn: [-8.60964, 41.14058],
     spawnBearing: 166.6,
-    elevationM: 62,
+    elevationM: 67.4,
   },
   {
     id: 'se-porto',

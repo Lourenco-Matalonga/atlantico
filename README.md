@@ -15,7 +15,7 @@ An open-world sandbox in the **whole real city of Porto**, from the Foz lighthou
 - **Six kinds of Porto façade:** azulejo and plaster houses with balconies and clay roofs, Aliados granite, modern Boavista, whitewashed Gaia lodges. Windows are recessed, reflect the sky, and have rooms behind them that light up at dusk
 - **Find my street** (`M`): type any street in Porto, Gaia or Matosinhos and drop straight onto it. Names match instantly from a prepared index of about 9,000 streets; press `Enter` for an exact address from OpenStreetMap
 - **Four Douro bridges** modelled on their real abutments and deck heights, including both decks of the **Ponte Dom Luís I**, over a river nobody can drive on
-- **On foot or in 6 vehicles** (`E`): Vespa, supercar, classic taxi, superbike, armored cash van and PSP cruiser, each with its own handling, weight and sound, on real hills and between walls you slide along. Steal them from live traffic that follows the real streets, or call one with `V`
+- **On foot or in 6 vehicles** (`E`): Vespa, supercar, classic taxi, superbike, armored cash van and PSP cruiser, each with its own handling, weight and sound, on real hills and streets graded level from kerb to kerb. Walls, trees, lamp posts and other cars are solid. Steal them from live traffic that follows the real streets, or call one with `V`
 - **Wardrobe** (`U`): 6 outfits, any top colour and 5 kinds of headgear, worn live on foot and in the saddle. Out of sight of the police, a new outfit sheds stars
 - **Heists** (`G`): 5 golden rings across the city, plus the armored vans. Cash is saved between visits
 - **Gear** (`1`–`4`, fire with `X` or a click): hands, 9 mm, SMG, and an EMP that stops a cruiser for 6 seconds

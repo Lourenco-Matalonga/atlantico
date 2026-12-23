@@ -1,6 +1,6 @@
 /** Live traffic: vehicles that follow Porto's real streets around the player, queue, corner, honk and get out of the way. */
 import { STALL_DAMAGE, STALL_SECONDS } from './combat';
-import { bearingBetween, bearingDelta, clamp, createScooter, damp, metersBetween, offsetMeters, travel, wrapBearing, type GeoScooterState } from './geoPhysics';
+import { bearingBetween, bearingDelta, clamp, createScooter, damp, metersBetween, offsetMeters, standOnWheels, travel, wrapBearing, type GeoScooterState } from './geoPhysics';
 import { stepOnFoot } from './onFoot';
 import { along, type RoadNode, type RoadSegment } from './roads';
 import type { LngLat, VehicleId } from './types';
@@ -221,7 +221,7 @@ export class Traffic {
 
     if (isKnocked(v.knock)) {
       const before = positionOf(v.pose);
-      const slid = applyKnock(v.pose, v.knock, dt, world.obstacles, handling.clearanceM);
+      const slid = applyKnock(v.pose, v.knock, dt, world, handling.clearanceM);
       v.pose = slid.pose;
       v.knock = slid.knock;
       const [east, north] = metresTo(before, positionOf(v.pose));
@@ -230,8 +230,7 @@ export class Traffic {
 
     const { lane } = v;
     if (!lane) {
-      const here = world.ground(v.pose.lng, v.pose.lat, v.pose.elevationM);
-      if (here !== null) v.pose = { ...v.pose, elevationM: damp(v.pose.elevationM, here, 11, dt) };
+      v.pose = { ...v.pose, ...standOnWheels(v.pose, positionOf(v.pose), v.pose.bearingDeg, 0, handling, dt, world.ground) };
       return false;
     }
 
@@ -247,6 +246,8 @@ export class Traffic {
     }
     const light = stopped || v.panicS > 0 ? null : (world.redLight?.(positionOf(v.pose), v.pose.bearingDeg) ?? null);
     if (light !== null) wanted = Math.min(wanted, Math.sqrt(2 * 4 * Math.max(0, light - getVehicle(v.car.kind).halfLengthM)));
+    const walker = stopped || v.panicS > 0 ? null : (world.walkerAhead?.(positionOf(v.pose), v.pose.bearingDeg, 7 + v.pose.speedMs * 1.6) ?? null);
+    if (walker !== null) wanted = Math.min(wanted, Math.sqrt(2 * 4 * Math.max(0, walker - getVehicle(v.car.kind).halfLengthM - 1.2)));
     if (blockedBy) wanted = Math.min(wanted, Math.max(0, (blockedBy.gapM - 2) * 1.1));
 
     let { speedMs } = v.pose;
@@ -293,18 +294,13 @@ export class Traffic {
     v.strayed = [damp(v.strayed[0], 0, 0.9, dt), damp(v.strayed[1], 0, 0.9, dt)];
     const [lng, lat] = offsetMeters(travel(rail, bearingDeg + 90, v.offsetM), v.strayed[0], v.strayed[1]);
 
-    const near = v.pose.elevationM;
-    const here = world.ground(lng, lat, near);
-    const ahead = world.ground(...travel([lng, lat], bearingDeg, 4), near);
-    const grade = here !== null && ahead !== null ? damp(v.pose.grade, clamp((ahead - here) / 4, -0.32, 0.32), 6, dt) : v.pose.grade;
     v.pose = {
       ...v.pose,
       lng,
       lat,
       bearingDeg,
       speedMs,
-      grade,
-      elevationM: here === null ? near : damp(near + grade * speedMs * dt, here, 10, dt),
+      ...standOnWheels(v.pose, [lng, lat], bearingDeg, speedMs, handling, dt, world.ground),
       steer: damp(v.pose.steer, clamp(bearingDelta(bearingDeg, heading) / 25, -1, 1), 8, dt),
       lean: open ? damp(v.pose.lean, clamp(Math.atan((speedMs * yawRate) / 9.81), -0.5, 0.5), 6, dt) : 0,
       wheelSpin: v.pose.wheelSpin + (speedMs * dt) / handling.wheelRadiusM,

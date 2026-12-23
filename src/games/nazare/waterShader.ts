@@ -2,6 +2,7 @@
 import * as THREE from 'three';
 import { ENV_GLSL, type EnvUniforms } from './atmosphere';
 import type { ResolvedQuality } from '../../shared/types';
+import { SAFE_GLSL } from './safeGlsl';
 import type { WaveParams } from './types';
 import { WAVE_GLSL, WAVE_UNIFORM_GLSL } from './waveGlsl';
 
@@ -12,6 +13,11 @@ export interface WaveUniforms {
   uBreakRight: THREE.IUniform<number>;
   uBreakLeft: THREE.IUniform<number>;
   uHollow: THREE.IUniform<number>;
+  uSlab: THREE.IUniform<number>;
+  uBowl: THREE.IUniform<number>;
+  uBowlAt: THREE.IUniform<number>;
+  uBowlSpan: THREE.IUniform<number>;
+  uWind: THREE.IUniform<number>;
   uChannelRight: THREE.IUniform<number>;
   uChannelLeft: THREE.IUniform<number>;
   uFlow: THREE.IUniform<number>;
@@ -27,6 +33,11 @@ export function createWaveUniforms(): WaveUniforms {
     uBreakRight: zero(),
     uBreakLeft: zero(),
     uHollow: { value: 24 },
+    uSlab: zero(),
+    uBowl: zero(),
+    uBowlAt: { value: 300 },
+    uBowlSpan: { value: 60 },
+    uWind: { value: 1 },
     uChannelRight: { value: 600 },
     uChannelLeft: { value: -600 },
     uFlow: zero(),
@@ -42,6 +53,11 @@ export function applyWaveParams(uniforms: WaveUniforms, p: WaveParams): void {
   uniforms.uBreakRight.value = p.breakRightX;
   uniforms.uBreakLeft.value = p.breakLeftX;
   uniforms.uHollow.value = p.hollow;
+  uniforms.uSlab.value = p.slab;
+  uniforms.uBowl.value = p.bowl;
+  uniforms.uBowlAt.value = p.bowlAt;
+  uniforms.uBowlSpan.value = p.bowlSpan;
+  uniforms.uWind.value = p.wind;
   uniforms.uChannelRight.value = p.channelRightX;
   uniforms.uChannelLeft.value = p.channelLeftX;
   uniforms.uFlow.value = p.flow;
@@ -64,11 +80,12 @@ float glint(vec3 n, vec3 v, float sharp) {
   vec3 halfVec = v + uSunDir;
   float hLen = length(halfVec);
   vec3 h = hLen > 0.001 ? halfVec / hLen : vec3(0.0, 1.0, 0.0);
-  return pow(max(dot(n, h), 0.0), sharp);
+  return safePow(max(dot(n, h), 0.0), sharp);
 }
 `;
 
 const OCEAN_VERTEX = /* glsl */ `
+${SAFE_GLSL}
 ${WAVE_UNIFORM_GLSL}
 uniform vec2 uCenter;
 varying vec3 vWorld;
@@ -82,7 +99,7 @@ void main() {
   float e = 0.3;
   float hx = waveHeight(x + e, z) - y;
   float hz = waveHeight(x, z + e) - y;
-  vNormalW = normalize(vec3(-hx, e, -hz));
+  vNormalW = safeUnit(vec3(-hx, e, -hz));
   vWorld = vec3(x, y, z);
   gl_Position = projectionMatrix * viewMatrix * vec4(vWorld, 1.0);
 }
@@ -101,7 +118,7 @@ void main() {
   vec3 toPoint = vWorld - cameraPosition;
   float dist = max(length(toPoint), 0.001);
   vec3 v = -toPoint / dist;
-  vec3 ng = normalize(vNormalW);
+  vec3 ng = safeUnit(vNormalW);
 
   // Coordinates that ride with the water, not with the wave.
   vec2 g = vec2(vWorld.x, vWorld.z - uFlow);
@@ -112,7 +129,8 @@ void main() {
   float width = waveWidth(q);
   float u = d / width;
   float channel = waveChannel(vWorld.x);
-  float size = waveSwellSize(q) * channel;
+  float size = waveSwellSize(q) * channel * (1.0 + 0.06 * waveBowl(vWorld.x));
+  float hollow = waveHollow(vWorld.x);
   float h01 = clamp((vWorld.y + 0.04 * uAmp) / max(uAmp * 1.02, 0.001), 0.0, 1.0);
   float steep = clamp(1.0 - ng.y, 0.0, 1.0);
   float onFace = smoothstep(-0.05, 0.12, u) * (1.0 - smoothstep(0.8, 1.25, u));
@@ -140,23 +158,29 @@ void main() {
   float ribAt = g.y * 1.05 + (s1.r - 0.5) * 16.0 + (s2.r - 0.5) * 5.0;
   float ribFade = onFace * smoothstep(0.08, 0.35, steep) * (1.0 - smoothstep(30.0, 230.0, dist)) * (0.35 + 0.65 * uRipple);
   bump.y += (cos(ribAt) * 0.6 + cos(ribAt * 2.3 + s1.r * 9.0) * 0.4) * 0.23 * ribFade * smoothstep(0.2, 0.75, s2.a + s1.r * 0.6);
-  vec3 tz = normalize(vec3(0.0, -ng.z, ng.y));
-  vec3 n = normalize(ng + vec3(1.0, 0.0, 0.0) * bump.x + tz * bump.y);
+  vec3 tz = safeUnit(vec3(0.0, -ng.z, ng.y));
+  vec3 n = safeUnit(ng + vec3(1.0, 0.0, 0.0) * bump.x + tz * bump.y);
   // Never let a ripple face away from the eye: it would sparkle black.
-  n = normalize(n + v * max(0.0, 0.06 - dot(n, v)));
+  n = safeUnit(n + v * max(0.0, 0.06 - dot(n, v)));
 
   // ---- the body of water
   float facing = clamp(dot(n, v), 0.0, 1.0);
-  float fresnel = 0.02 + 0.98 * pow(1.0 - facing, 5.0);
+  float fresnel = 0.02 + 0.98 * grazing(n, v, 5.0);
   // A wind-roughened sea never becomes a mirror, however low you look across it.
   fresnel = min(fresnel, 0.52) * mix(1.0, 0.58, onFace * smoothstep(0.1, 0.5, steep));
   vec3 r = reflect(-v, n);
   r.y = abs(r.y) + 0.15 + 0.08 * uRipple;
-  vec3 sky = skyMirror(normalize(r)) * 0.9;
+  vec3 sky = skyMirror(safeUnit(r)) * 0.9;
   // What a ruffled sea mirrors is mostly the high sky, not the glow on the horizon.
   sky = mix(sky, uZenith * 1.05, 0.42);
   // Light that has bounced off the sea comes back a little greener than the sky that sent it.
   sky *= vec3(0.74, 0.94, 0.98);
+  // Under the lip there is no sky, only light that has already come through the water overhead.
+  float hit = lipThrow(vWorld.x);
+  float ceiling = lipLanding() * hit;
+  float roofed = smoothstep(0.3, 0.85, hit) * smoothstep(0.0, 0.1, u) * (1.0 - smoothstep(ceiling - 0.14, ceiling + 0.03, u)) * smoothstep(-16.0, -4.0, q);
+  float deepIn = 1.0 - smoothstep(-6.0, 0.75 * hollow, q);
+  sky = mix(sky, (uGlow * uGlowPower * 0.5 + uMid * 0.7) * mix(1.0, 0.55, deepIn), roofed * 0.85);
 
   // Cobalt in the flats, indigo where the trough drops away over the canyon.
   float front = smoothstep(-7.0, 3.0, d);
@@ -170,7 +194,7 @@ void main() {
   // Sun coming through the thin upper wall.
   float fvLen = length(v.xz);
   vec2 flatView = fvLen > 0.001 ? -v.xz / fvLen : vec2(0.0, 1.0);
-  float through = max(dot(flatView, normalize(uSunDir.xz)), 0.0);
+  float through = max(dot(flatView, safeUnit(uSunDir.xz)), 0.0);
   float thin = smoothstep(0.36, 1.0, h01);
   float lens = thin * smoothstep(0.08, 0.42, steep) * step(-2.0, d) * smoothstep(0.35, 0.8, size);
   // Each ripple is a little lens: the light in the wall is broken up, never a smooth gradient.
@@ -181,7 +205,7 @@ void main() {
   glow += (uGlow * 0.5 + uSunColor * vec3(0.05, 0.075, 0.02)) * smoothstep(0.84, 1.0, h01) * lens * through;
   glow += uGlow * 0.1 * onFace * h01 * (0.4 + facing);
 
-  vec3 color = body * (0.55 + 0.5 * max(dot(n, uSunDir), 0.0)) + glow * (1.0 - 0.6 * fresnel);
+  vec3 color = body * (0.55 + 0.5 * max(dot(n, uSunDir), 0.0) * (1.0 - 0.8 * roofed)) + glow * (1.0 - 0.6 * fresnel) * mix(1.0, 0.8, roofed);
   color = mix(color, sky, fresnel);
 
   float open = 1.0 - 0.85 * uCloud * uCloud;
@@ -189,7 +213,7 @@ void main() {
   // Glitter: stray facets of the chop catch the sun for an instant.
   float facet = texture2D(uNoise, skew * 0.71 + vec2(0.05, -0.04) * uTime).r * (0.3 + 0.7 * s3.r) * (0.45 + 1.1 * texture2D(uNoise, skew * 0.021).r);
   sparkle += smoothstep(0.36, 0.6, facet) * glint(n, v, 26.0) * 0.8 / (1.0 + dist * dist * 0.0012);
-  color += uSunColor * sparkle * open;
+  color += uSunColor * sparkle * open * (1.0 - 0.85 * roofed);
 
   // ---- foam
   float cover = waveFoam(vWorld.x, vWorld.z);
@@ -224,20 +248,20 @@ void main() {
   float veins = smoothstep(0.55, 0.95, vein + 0.3 * (streak - 0.5)) * onFace * smoothstep(0.12, 0.45, steep) * smoothstep(0.35, 0.75, size)
     * (0.12 + 0.5 * exp(-max(q, 0.0) / 38.0)) * (0.4 + 0.6 * h01);
   // Where the lip comes down the trough is beaten white and stays aerated all round it.
-  float hit = lipThrow(vWorld.x);
-  float landing = bell((d - lipOut(vWorld.x, 1.0)) / (0.2 * width)) * smoothstep(0.72, 1.0, hit) * (1.0 - smoothstep(0.1 * uHollow, 0.6 * uHollow, q));
+  float landing = bell((d - lipOut(vWorld.x, 1.0)) / (0.2 * width)) * smoothstep(0.72, 1.0, hit) * (1.0 - smoothstep(0.1 * hollow, 0.6 * hollow, q));
   solid = max(solid, smoothstep(0.75 - 0.72 * landing, 1.1 - 0.6 * landing, web * 0.7 + churn * 0.5) * smoothstep(0.02, 0.3, landing));
   float combing = smoothstep(0.52, 0.78, combed) * dregs * (0.35 + 0.65 * smoothstep(0.3, 0.75, web));
   float foam = clamp(max(solid, max(marbled * min(thinFoam * 1.5, 1.0), max(combing, veins))), 0.0, 1.0);
 
   if (foam > 0.003) {
     vec2 rough = (texture2D(uNoise, g * 0.09).gb - 0.5) * 1.5 + (s3.gb - 0.5) * 1.1 * fine;
-    vec3 fn = normalize(ng + vec3(rough.x, 0.0, 0.0) + tz * rough.y);
-    vec2 toLight = normalize(uSunDir.xz) * 0.013;
+    vec3 fn = safeUnit(ng + vec3(rough.x, 0.0, 0.0) + tz * rough.y);
+    vec2 toLight = safeUnit(uSunDir.xz) * 0.013;
     float relief = (texture2D(uNoise, g * 0.052).a - texture2D(uNoise, g * 0.052 + toLight).a) * 0.55 + (texture2D(uNoise, g * 0.041 + vec2(0.05, 0.03) * uTime).r - texture2D(uNoise, g * 0.041 + vec2(0.05, 0.03) * uTime + toLight).r) * 1.3;
     vec3 white = foamLight(fn, 0.42 + 0.3 * web + 0.25 * churn + relief);
     // Thin foam still lets the green through.
     white = mix(white * 0.82 + uGlow * 0.08, white, solid);
+    white = mix(white, white * vec3(0.5, 0.74, 0.7) + uGlow * 0.06, roofed * mix(0.6, 1.0, deepIn));
     color = mix(color, white, foam);
   }
 

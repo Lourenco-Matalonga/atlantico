@@ -1,6 +1,7 @@
 /** Light, haze and sky for the three moods. Every shader shares these uniforms by reference. */
 import * as THREE from 'three';
 import { createSkyPanorama } from './gear';
+import { SAFE_GLSL } from './safeGlsl';
 import type { WeatherMood } from './types';
 
 interface MoodLook {
@@ -119,6 +120,7 @@ export interface EnvUniforms {
 
 /** Sky gradient, haze and underwater murk, shared by water, lip, spray and dome. */
 export const ENV_GLSL = /* glsl */ `
+${SAFE_GLSL}
 uniform sampler2D uNoise;
 uniform vec3 uSunDir;
 uniform vec3 uSunColor;
@@ -141,13 +143,13 @@ uniform float uUnder;
 vec3 skyGradient(vec3 dir) {
   float up = max(dir.y, 0.0);
   float sun = max(dot(dir, uSunDir), 0.0);
-  float rise = pow(up, 0.52);
+  float rise = safePow(up, 0.52);
   vec3 c = mix(uHorizon, uZenith, rise);
   // Between a warm horizon and a blue zenith a clear sky passes through pale green, not mauve.
   c += vec3(-0.1, 0.15, 0.02) * rise * (1.0 - rise) * (1.0 - uCloud * uCloud);
   c = mix(uHaze, c, smoothstep(0.0, 0.16, up));
   float clear = 1.0 - 0.75 * uCloud * uCloud;
-  c += uSunColor * (0.16 * pow(sun, 5.0) + 0.3 * pow(sun, 40.0)) * clear;
+  c += uSunColor * (0.16 * safePow(sun, 5.0) + 0.3 * safePow(sun, 40.0)) * clear;
   return c;
 }
 
@@ -172,7 +174,13 @@ vec3 applyHaze(vec3 color, vec3 toPoint) {
   vec3 horiz = flatLen > 0.001 ? flatDir / flatLen : vec3(0.0, 0.0, 1.0);
   vec3 hazeColor = skyGradient(horiz);
   color = mix(color, hazeColor, 1.0 - exp(-k * k * 1.6 - k * 0.12));
-  vec3 murk = mix(vec3(0.0, 0.16, 0.2), uGlow * 0.55, 0.45 + 0.4 * dir.y);
+  if (uUnder < 0.001) return color;
+  // Below the surface: bottle green overhead, falling away to the dark of the canyon.
+  vec3 murk = mix(vec3(0.0, 0.075, 0.115), uGlow * 0.6, smoothstep(-0.75, 0.75, dir.y));
+  // Daylight finds its way down through broken water in slow shafts, all leaning out from overhead.
+  float turn = (abs(dir.x) + abs(dir.z) > 0.0001 ? atan(dir.z, dir.x) : 0.0) * 0.31831;
+  float shaft = textureLod(uNoise, vec2(turn, 0.1 * dir.y + 0.021 * uClock), 2.0).r * textureLod(uNoise, vec2(2.0 * turn + 0.4, 0.3 - 0.034 * uClock), 2.0).r;
+  murk += uGlow * 0.4 * smoothstep(0.14, 0.46, shaft) * smoothstep(-0.5, 0.5, dir.y) * (1.0 - smoothstep(0.8, 1.0, abs(dir.y)));
   return mix(color, murk, uUnder * (1.0 - exp(-dist * 0.13)));
 }
 `;
@@ -190,7 +198,7 @@ const SKY_FRAGMENT = /* glsl */ `
 ${ENV_GLSL}
 varying vec3 vDir;
 void main() {
-  vec3 dir = normalize(vDir);
+  vec3 dir = safeUnit(vDir);
   vec3 color = skyGradient(dir);
   float sun = max(dot(dir, uSunDir), 0.0);
   float up = max(dir.y, 0.0);
@@ -208,7 +216,7 @@ void main() {
   float b = texture2D(uNoise, uv * 0.23 + drift * 1.7 + 0.37 + fold).r;
   float c = texture2D(uNoise, uv * 0.71 + drift * 2.6 + 0.11 + fold * 2.0).r;
   float body = a * 0.6 + b * 0.27 + c * 0.13;
-  vec2 toSun = normalize(uSunDir.xz) * 0.03;
+  vec2 toSun = safeUnit(uSunDir.xz) * 0.03;
   float lit = texture2D(uNoise, uv * 0.085 + drift + toSun).r * 0.6 + texture2D(uNoise, uv * 0.23 + drift * 1.7 + 0.37 + fold + toSun * 1.6).r * 0.27 + c * 0.13;
   float edge = mix(0.68, 0.2, uCloud);
   float cover = smoothstep(edge, edge + mix(0.13, 0.26, uCloud), body) * smoothstep(0.012, 0.12, up);
@@ -216,7 +224,7 @@ void main() {
   float shade = clamp((body - lit) * 4.2 + 0.72 - 0.5 * thick, 0.0, 1.0);
   vec3 cloud = mix(uCloudDark, uCloudLight, shade * mix(1.0, 0.72, uCloud * uCloud));
   // Silver lining where the sun shines through the torn rim.
-  cloud += uSunColor * (0.42 * pow(sun, 10.0) + 0.1 * pow(sun, 2.0)) * (1.0 - thick * 0.85) * (1.0 - 0.8 * uCloud * uCloud);
+  cloud += uSunColor * (0.42 * safePow(sun, 10.0) + 0.1 * safePow(sun, 2.0)) * (1.0 - thick * 0.85) * (1.0 - 0.8 * uCloud * uCloud);
   color = mix(color, cloud, cover * 0.94);
 
   float disc = smoothstep(0.9993, 0.99975, sun) * (1.0 - cover * 0.85) * (1.0 - 0.95 * smoothstep(0.7, 0.95, uCloud));

@@ -4,12 +4,14 @@ import { droneMoved } from '../games/porto/cameraRig';
 import { CharacterMesh } from '../games/porto/characterMesh';
 import { GEAR, fireShot, getGear, nextGear } from '../games/porto/combat';
 import { createScooter, metersBetween, offsetMeters, travel } from '../games/porto/geoPhysics';
+import { BODY, FALL, STANDING, stepLength, strideOver, tumblePose, walkPose } from '../games/porto/gait';
 import { HEISTS, HEIST_COOLDOWN_S, HEIST_SECONDS, HeistDesk, VAN_PAYOUT_EUR, VAN_STARS, getHeist } from '../games/porto/heists';
 import { BUST_FINE_EUR, BUST_SECONDS, ESCAPE_SECONDS, MAX_STARS, PoliceForce, Wanted, cruisersFor, hitCruiser } from '../games/porto/police';
-import { Pedestrians } from '../games/porto/pedestrians';
+import { KERB_M, Pedestrians } from '../games/porto/pedestrians';
 import { RoadNetwork } from '../games/porto/roads';
 import { Sandbox, type SandboxEvent, type SandboxInput } from '../games/porto/sandbox';
 import { aspectFor, type SignalJunction } from '../games/porto/signals';
+import type { Crossing } from '../games/porto/streetFurniture';
 import type { LngLat, VehicleId } from '../games/porto/types';
 import { clearOfVehicle, findContact, getVehicle, reachableVehicle, stepOut, type Vehicle } from '../games/porto/vehicles';
 import { DEFAULT_LOOK, OUTFITS, disguiseRelief, wearOutfit } from '../games/porto/wardrobe';
@@ -177,6 +179,44 @@ describe('traffic', () => {
       return metersBetween(from, positionOf(parked.pose));
     };
     expect(push('armored')).toBeGreaterThan(push('scooter') * 2);
+  });
+
+  it.each(['scooter', 'supercar', 'armored'] as const)('never lets a %s through another car, however fast', (kind) => {
+    const world = gridCity();
+    const game = newGame();
+    game.summon(kind);
+    const { boostSpeedMs } = getVehicle(kind).handling;
+    for (const turn of [0, 90, 200]) {
+      game.traffic.reset();
+      game.pose = { ...createScooter(HOME, 0, 50), speedMs: boostSpeedMs };
+      const parked = game.traffic.park(newCar('taxi'), createScooter(travel(HOME, 0, 16), turn, 50));
+      let deepest = 0;
+      let slowest = Infinity;
+      const events: SandboxEvent[] = [];
+      for (let i = 0; i < 90; i += 1) {
+        events.push(...play(game, world, DT, { throttle: 1, boost: true }));
+        deepest = Math.max(deepest, findContact(kind, game.pose, 'taxi', parked.pose)?.overlapM ?? 0);
+        slowest = Math.min(slowest, game.pose.speedMs);
+      }
+      expect(types(events)).toContain('impact');
+      expect(deepest).toBeLessThan(0.05);
+      expect(slowest).toBeLessThan(boostSpeedMs * (kind === 'armored' ? 0.85 : 0.6));
+      expect(metersBetween(positionOf(parked.pose), travel(HOME, 0, 16))).toBeGreaterThan(0.5);
+    }
+  });
+
+  it('loses speed to a car it runs into, and hears about it', () => {
+    const world = gridCity();
+    const game = newGame();
+    game.summon('supercar');
+    game.pose = { ...game.pose, speedMs: 25 };
+    game.traffic.merge(newCar('taxi'), createScooter(travel(HOME, 0, 14), 0, 50), world);
+    game.traffic.vehicles[0]!.occupied = true;
+    const events = play(game, world, 0.8);
+    expect(events).toContainEqual(expect.objectContaining({ type: 'impact', with: 'vehicle' }));
+    expect(types(events)).toContain('honk');
+    expect(game.pose.speedMs).toBeLessThan(18);
+    expect(game.traffic.vehicles[0]!.pose.elevationM).toBeGreaterThanOrEqual(50);
   });
 });
 
@@ -495,45 +535,250 @@ describe('traffic lights', () => {
 });
 
 describe('people on the pavements', () => {
-  const crowdAround = (seconds: number) => {
-    const world = gridCity();
-    const crowd = new Pedestrians(20);
-    const focus = createScooter(HOME, 0, 50);
-    const step = (n: number): void => {
-      for (let i = 0; i < n / DT; i += 1) crowd.step(DT, { world, focus, driving: true, viewBearing: 0 });
+  const ROAD_M = 4;
+  const crowdAround = (seconds: number, { size = 20, crossings = false } = {}) => {
+    const world: World = gridCity();
+    if (crossings) {
+      // A zebra over every street, 12 m short of the junction.
+      const zebras: Crossing[] = [];
+      for (let e = -120; e <= 120; e += 60) for (let n = -120; n <= 120; n += 60) zebras.push({ at: offsetMeters(HOME, e, n + 12), streetDeg: 0, halfM: ROAD_M }, { at: offsetMeters(HOME, e + 12, n), streetDeg: 90, halfM: ROAD_M });
+      world.crossing = (at, withinM) => zebras.reduce<Crossing | null>((best, zebra) => (metersBetween(zebra.at, at) < (best ? metersBetween(best.at, at) : withinM) ? zebra : best), null);
+    }
+    const crowd = new Pedestrians(size);
+    let focus = createScooter(HOME, 0, 50);
+    const step = (n: number, look?: () => void, more: { car?: VehicleId; vehicles?: (typeof focus)[] } = {}): void => {
+      for (let i = 0; i < Math.round(n / DT); i += 1) {
+        crowd.step(DT, { world, focus, driving: true, viewBearing: 0, ...more });
+        look?.();
+      }
     };
+    /** Metres from somebody to the nearest kerb. Negative = in the road. */
+    const clear = (at: LngLat): number => world.roads.kerb(at, 30)?.clearM ?? 30;
     step(seconds);
-    return { crowd, world, step };
+    return { crowd, world, step, clear, drive: (pose: typeof focus) => (focus = pose) };
   };
 
-  it('fill the streets and keep to the pavement', () => {
-    const { crowd, world } = crowdAround(12);
+  it('fill the streets and keep to the pavement for a whole minute, corners and all', () => {
+    const { crowd, step, clear } = crowdAround(2);
     expect(crowd.walkers).toHaveLength(20);
-    const onRoad = crowd.walkers.filter(({ at }) => world.roads.nearest(at, 20)!.distanceM < 3.6);
-    // Someone is always crossing at a corner.
-    expect(onRoad.length).toBeLessThan(5);
+    const corners = new Map(crowd.walkers.map(({ id, segment }) => [id, new Set([segment])]));
+    let nearest = Infinity;
+    step(60, () => {
+      for (const { id, at, segment } of crowd.walkers) {
+        nearest = Math.min(nearest, clear(at));
+        corners.get(id)?.add(segment);
+      }
+    });
+    expect(nearest).toBeGreaterThanOrEqual(KERB_M - 1e-3);
+    expect(KERB_M).toBeGreaterThanOrEqual(0.4);
+    // They did not just stand there: most of them turned a corner or two.
+    expect([...corners.values()].filter((streets) => streets.size > 1).length).toBeGreaterThan(10);
+    for (const { speedMs } of crowd.walkers) expect(speedMs).toBeLessThan(2.2);
   });
 
-  it('run from gunfire and calm down again', () => {
-    const { crowd, step } = crowdAround(4);
+  it('run from gunfire along the pavement, not into the road, and calm down again', () => {
+    const { crowd, step, clear } = crowdAround(4);
     const away = (): number => crowd.walkers.filter(({ fearS }) => fearS > 0).length;
-    const [walker] = crowd.walkers;
-    const from = metersBetween(walker!.at, HOME);
+    const before = new Map(crowd.walkers.map(({ id, at }) => [id, metersBetween(at, HOME)]));
     crowd.scatter(HOME, 500);
     expect(away()).toBe(crowd.walkers.length);
-    step(2);
-    expect(walker!.speedMs).toBeGreaterThan(3);
-    expect(metersBetween(walker!.at, HOME)).toBeGreaterThan(from + 3);
+    let nearest = Infinity;
+    step(2, () => (nearest = Math.min(nearest, ...crowd.walkers.map(({ at }) => clear(at)))));
+    expect(nearest).toBeGreaterThanOrEqual(KERB_M - 1e-3);
+    const gained = crowd.walkers.flatMap(({ id, at }) => (before.has(id) ? [metersBetween(at, HOME) - before.get(id)!] : [])).sort((a, b) => a - b);
+    expect(gained[Math.floor(gained.length / 2)]).toBeGreaterThan(3);
+    expect(crowd.walkers.filter(({ speedMs }) => speedMs > 3).length).toBeGreaterThan(crowd.walkers.length * 0.7);
     step(9);
     expect(away()).toBe(0);
   });
 
   it('step back from a horn, but only close by', () => {
-    const { crowd } = crowdAround(4);
+    const { crowd, step, clear } = crowdAround(4);
     const [walker] = crowd.walkers;
     crowd.honk(travel(walker!.at, 0, 300));
     expect(walker!.dodgeS).toBe(0);
     crowd.honk(travel(walker!.at, 0, 5));
     expect(walker!.dodgeS).toBeGreaterThan(1);
+    step(1.5, () => expect(clear(walker!.at)).toBeGreaterThanOrEqual(KERB_M - 1e-3));
+  });
+
+  it('leave each other room', () => {
+    const { crowd, step } = crowdAround(3, { size: 40 });
+    let [close, seen] = [0, 0];
+    step(20, () => {
+      crowd.walkers.forEach((a, i) => {
+        for (const b of crowd.walkers.slice(i + 1)) {
+          seen += 1;
+          if (metersBetween(a.at, b.at) < 0.4) close += 1;
+        }
+      });
+    });
+    // Shoulders may brush for an instant on a corner; nobody walks through anybody.
+    expect(close / seen).toBeLessThan(0.0005);
+  });
+
+  it('cross the road at zebras only', () => {
+    const { crowd, world, step, clear } = crowdAround(2, { crossings: true, size: 40 });
+    const over = new Set<number>();
+    step(60, () => {
+      for (const { id, at, traverse } of crowd.walkers) {
+        if (clear(at) >= KERB_M - 1e-3) continue;
+        over.add(id);
+        expect(traverse?.over).toBe(true);
+        // On the stripes, not beside them.
+        const zebra = world.crossing!(at, 9)!;
+        const [sin, cos] = [Math.sin((zebra.streetDeg * Math.PI) / 180), Math.cos((zebra.streetDeg * Math.PI) / 180)];
+        const [east, north] = [(at[0] - zebra.at[0]) * 83_800, (at[1] - zebra.at[1]) * 111_132];
+        expect(Math.abs(east * sin + north * cos)).toBeLessThan(2);
+      }
+    });
+    expect(over.size).toBeGreaterThan(5);
+  });
+
+  it('wait at the kerb while a car is coming, and go once it has passed', () => {
+    const { crowd, step, clear } = crowdAround(1, { crossings: true, size: 40 });
+    const waiting = () => crowd.walkers.find(({ at, traverse }) => traverse && !traverse.over && metersBetween(at, traverse.near) < 0.5);
+    for (let s = 0; s < 60 && !waiting(); s += DT) step(DT);
+    const walker = waiting()!;
+    const { crossing } = walker.traverse!;
+    const coming = { ...createScooter(travel(crossing.at, crossing.streetDeg + 180, 12), crossing.streetDeg, 50), speedMs: 9 };
+    // The car keeps coming from 12 m away for three seconds: nobody steps out in front of it.
+    step(3, () => expect(clear(walker.at)).toBeGreaterThanOrEqual(KERB_M - 1e-3), { vehicles: [coming] });
+    expect(walker.traverse?.over).toBe(false);
+    step(1.5);
+    expect(walker.traverse?.over).toBe(true);
+    expect(clear(walker.at)).toBeLessThan(KERB_M);
+  });
+
+  it('are found by drivers only while they are in the road', () => {
+    const { crowd } = crowdAround(1);
+    const [walker] = crowd.walkers;
+    const from = travel(walker!.at, 180, 8);
+    expect(crowd.ahead(from, 0, 14)).toBeNull();
+    crowd.strike('taxi', { ...createScooter(walker!.at, 0, 50), speedMs: 8 });
+    expect(crowd.ahead(from, 0, 14)).toBeCloseTo(8, 1);
+  });
+
+  it('are rolled aside by the car that knocked them over, never driven through', () => {
+    for (const [speed, brake] of [[6, 1], [14, 1], [14, 0], [30, 0]] as [number, number][]) {
+      const { crowd, step, drive } = crowdAround(1);
+      const [walker] = crowd.walkers;
+      let car = { ...createScooter(travel(walker!.at, 180, 2.4), 0, 50), speedMs: speed };
+      const { halfWidthM, halfLengthM } = getVehicle('supercar');
+      drive(car);
+      expect(crowd.strike('supercar', car)).toHaveLength(1);
+      let inside = 0;
+      step(FALL.lieS, () => {
+        const speedMs = Math.max(0, car.speedMs - brake * 11 * DT);
+        const [lng, lat] = travel(positionOf(car), 0, speedMs * DT);
+        car = { ...car, lng, lat, speedMs };
+        drive(car);
+        const [aside, ahead] = [(walker!.at[0] - lng) * 83_800, (walker!.at[1] - lat) * 111_132];
+        if (Math.abs(aside) < halfWidthM - 0.25 && Math.abs(ahead) < halfLengthM - 0.25) inside += 1;
+      }, { car: 'supercar' });
+      expect(inside * DT).toBeLessThan(0.05);
+    }
+  });
+
+  it('go down when a car hits them, lie there, and get up again on the pavement', () => {
+    const { crowd, world, step, clear } = crowdAround(1);
+    const [walker] = crowd.walkers;
+    const game = newGame({ at: travel(walker!.at, 180, 12) });
+    game.summon('taxi');
+    game.pose = { ...game.pose, speedMs: 12 };
+    world.strike = (kind, pose) => crowd.strike(kind, pose);
+    const at = walker!.at;
+    const events = play(game, world, 1.1, { throttle: 0.4 });
+    expect(types(events).filter((type) => type === 'struck')).toHaveLength(1);
+    expect(game.wanted.stars).toBe(1);
+    expect(walker!.fall).not.toBeNull();
+    step(1);
+    expect(metersBetween(walker!.at, at)).toBeGreaterThan(2);
+    expect(tumblePose(walker!.fall!.ageS).tipped).toBe(1);
+    step(FALL.upS);
+    expect(walker!.fall).toBeNull();
+    step(6);
+    expect(clear(walker!.at)).toBeGreaterThanOrEqual(KERB_M - 1e-3);
+    expect(walker!.speedMs).toBeGreaterThan(0.5);
+  });
+});
+
+describe('the way people walk', () => {
+  /** Hip, knee and ankle of one leg, ahead of the body and above the ground. */
+  const leg = (cycle: number, speed: number, side: 0 | 1) => {
+    const { rise, thighs, shins, feet } = walkPose(cycle, speed);
+    const [thigh, shin] = [thighs[side], shins[side]];
+    const hip = BODY.hipM + rise;
+    const knee = [-Math.sin(thigh) * BODY.thighM, hip - Math.cos(thigh) * BODY.thighM] as const;
+    const ankle = [knee[0] - Math.sin(thigh + shin) * BODY.shinM, knee[1] - Math.cos(thigh + shin) * BODY.shinM] as const;
+    return { shin, ankle, pitch: thigh + shin + feet[side] };
+  };
+
+  it.each([0.9, 1.3, 1.5])('plants each foot where it lands at %f m/s, without skating', (speed) => {
+    const strides = 200;
+    const cycleM = 2 * stepLength(speed);
+    let worst = 0;
+    let planted = 0;
+    let anchor: number | null = null;
+    for (let i = 0; i <= strides; i += 1) {
+      const cycle = i / strides;
+      const { ankle, pitch } = leg(cycle, speed, 0);
+      // Flat on the ground: from after the heel strike until the heel comes up.
+      if (Math.abs(pitch) > 0.02 || ankle[1] > BODY.ankleM + 0.01) {
+        anchor = null;
+        continue;
+      }
+      planted += 1;
+      const onStreet = ankle[0] + cycle * cycleM;
+      anchor ??= onStreet;
+      worst = Math.max(worst, Math.abs(onStreet - anchor));
+    }
+    expect(planted).toBeGreaterThan(strides * 0.2);
+    expect(worst).toBeLessThan(0.02);
+  });
+
+  it('takes 0.72 m steps at an ordinary pace, whatever the frame rate', () => {
+    expect(stepLength(1.3)).toBeCloseTo(0.72, 6);
+    expect(strideOver(1.44, 1.3)).toBeCloseTo(1, 6);
+    expect(strideOver(0.72, 1.3) * 2).toBeCloseTo(strideOver(1.44, 1.3), 9);
+  });
+
+  it.each([0.6, 1.3, 1.9, 4.6, 6])('bends knees backwards and elbows forwards at %f m/s, arm against leg', (speed) => {
+    for (let c = 0; c < 1; c += 0.02) {
+      const pose = walkPose(c, speed);
+      for (const shin of pose.shins) expect(shin).toBeGreaterThan(0);
+      for (const forearm of pose.forearms) expect(forearm).toBeLessThan(0);
+      expect(pose.arms[0] + pose.arms[1]).toBeCloseTo(0.08, 1);
+    }
+    // Left heel lands: left leg forward, left arm back.
+    const strike = walkPose(0, speed);
+    expect(strike.thighs[0]).toBeLessThan(strike.thighs[1]);
+    expect(strike.arms[0]).toBeGreaterThan(strike.arms[1]);
+  });
+
+  it('never puts a foot through the ground, and bounces a few centimetres', () => {
+    let [low, high] = [Infinity, -Infinity];
+    for (let c = 0; c < 1; c += 0.01) {
+      for (const side of [0, 1] as const) expect(leg(c, 1.3, side).ankle[1]).toBeGreaterThan(BODY.ankleM - 0.03);
+      const { rise } = walkPose(c, 1.3);
+      [low, high] = [Math.min(low, rise), Math.max(high, rise)];
+    }
+    expect(high - low).toBeCloseTo(0.035, 2);
+  });
+
+  it('stands still when it stands still', () => {
+    expect(walkPose(0.37, 0)).toBe(STANDING);
+  });
+
+  it('falls flat, lies, kneels and stands without a jump in between', () => {
+    expect(tumblePose(0)).toMatchObject({ tipped: 0, hipM: BODY.hipM });
+    expect(tumblePose(2)).toMatchObject({ tipped: 1 });
+    expect(tumblePose(FALL.upS)).toMatchObject({ tipped: 0, hipM: BODY.hipM });
+    for (let t = 0; t < FALL.upS; t += DT) {
+      const [a, b] = [tumblePose(t), tumblePose(t + DT)];
+      expect(Math.abs(a.hipM - b.hipM)).toBeLessThan(0.08);
+      expect(Math.abs(a.tipped - b.tipped)).toBeLessThan(0.08);
+      a.joints.thighs.forEach((thigh, i) => expect(Math.abs(thigh - b.joints.thighs[i]!)).toBeLessThan(0.2));
+    }
   });
 });

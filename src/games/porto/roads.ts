@@ -85,6 +85,8 @@ export interface SegmentSpot {
 }
 
 const CELL_M = 64;
+/** No carriageway is wider. */
+const WIDEST_M = 16;
 /** Vertices this close are the same junction; tiles store them on slightly different grids. */
 const MERGE_M = 1.2;
 /** A street ending this close to another one joins it. */
@@ -123,6 +125,21 @@ export class RoadNetwork {
       if (segment.a === skip || segment.b === skip) continue;
       const spot = project(at, segment);
       if (spot.distanceM <= (best?.distanceM ?? maxM)) best = spot;
+    }
+    return best;
+  }
+
+  /**
+   * The carriageway whose kerb is nearest, when that is within `withinM`: `clearM` is the distance to it,
+   * negative out in the road. Bridges do not count, being somewhere else in height.
+   */
+  kerb(at: LngLat, withinM: number): (SegmentSpot & { clearM: number }) | null {
+    let best: (SegmentSpot & { clearM: number }) | null = null;
+    for (const segment of this.within(at, withinM + WIDEST_M / 2)) {
+      if (segment.bridge) continue;
+      const spot = project(at, segment);
+      const clearM = spot.distanceM - segment.widthM / 2;
+      if (clearM < (best?.clearM ?? withinM)) best = { ...spot, clearM };
     }
     return best;
   }

@@ -73,6 +73,9 @@ const STEEPEST_WIDE = 14;
 /** Riders keep their heads more level than their machines. */
 const HEAD_LEAN = 0.7;
 
+/** How a blow shakes the camera: how far, how fast it swings and how soon it is over. */
+const JOLT = { eyeM: 0.34, degrees: 1.9, rate: 34, fade: 6.5 } as const;
+
 /** Metres of open air from one point towards another, at the given heights above the ground. */
 export type Sightline = (from: LngLat, to: LngLat, fromHeightM: number, toHeightM: number) => number;
 
@@ -86,6 +89,9 @@ export class RideCameraRig {
   private speed = 0;
   /** Share of the full eye distance that walls leave free. */
   private reach = 1;
+  /** What is left of the last blow, 0..1, and how long ago it landed. */
+  private shock = 0;
+  private shockS = 0;
 
   /** Compass bearing the player looks along. */
   get viewBearing(): number {
@@ -97,8 +103,25 @@ export class RideCameraRig {
     this.pitch = RIDE_RIGS[camera].pitch;
     this.speed = 0;
     this.reach = 1;
+    this.shock = 0;
     this.orbitBearing = 0;
     this.orbitPitch = 0;
+  }
+
+  /** Something hit the player, or the other way round. @param strength 0..1 */
+  jolt(strength: number): void {
+    if (strength < this.shock) return;
+    this.shock = clamp(strength, 0, 1);
+    this.shockS = 0;
+  }
+
+  private shaken(pose: CameraPose, dt: number): CameraPose {
+    if (this.shock < 0.01) return pose;
+    this.shockS += dt;
+    this.shock *= Math.exp(-JOLT.fade * dt);
+    const swing = (rate: number, phase: number): number => Math.sin(this.shockS * JOLT.rate * rate + phase) * this.shock;
+    const [lng, lat] = travel([pose.lng, pose.lat], pose.bearing + 90, swing(1, 0.6) * JOLT.eyeM * 0.6);
+    return { ...pose, lng, lat, altitudeM: pose.altitudeM + swing(1.27, 1.4) * JOLT.eyeM, bearing: wrapBearing(pose.bearing + swing(0.9, 2.2) * JOLT.degrees), roll: (pose.roll ?? 0) + swing(0.8, 0) * JOLT.degrees * DEG };
   }
 
   /**
@@ -106,6 +129,10 @@ export class RideCameraRig {
    * @param sightline how far the view is clear of buildings
    */
   follow(state: Readonly<GeoScooterState>, camera: RigId, dt: number, subject: Subject, groundAt: (at: LngLat) => number | null, sightline: Sightline | null = null): CameraPose {
+    return this.shaken(this.steady(state, camera, dt, subject, groundAt, sightline), dt);
+  }
+
+  private steady(state: Readonly<GeoScooterState>, camera: RigId, dt: number, subject: Subject, groundAt: (at: LngLat) => number | null, sightline: Sightline | null): CameraPose {
     const rig = RIDE_RIGS[camera];
     const speed = Math.abs(state.speedMs);
     const firstPerson = camera === 'fpv' || camera === 'foot-fpv';
@@ -167,8 +194,9 @@ export class RideCameraRig {
   /** From the saddle or the driver's seat: the eyes lean, climb and hop with the vehicle. */
   private throughEyes(state: Readonly<GeoScooterState>, rig: RideRig, { eyes }: Subject, dt: number): CameraPose {
     const [left, up, ahead] = eyes;
-    const cos = Math.cos(state.lean);
-    const sin = Math.sin(state.lean);
+    const roll = state.lean + state.camber;
+    const cos = Math.cos(roll);
+    const sin = Math.sin(roll);
     const aside = left * cos - up * sin;
     const heading = rig.onFoot ? this.bearing : state.bearingDeg + state.slipDeg;
     const at = travel(travel([state.lng, state.lat], heading, ahead), heading - 90, aside);
@@ -178,7 +206,7 @@ export class RideCameraRig {
     const bearing = wrapBearing(this.bearing + this.orbitBearing);
     const [lng, lat] = travel(at, bearing, rig.near * Math.sin(this.pitch * DEG));
     const eyeM = state.elevationM + state.hopHeight + up * cos + left * sin + ahead * state.grade;
-    return { lng, lat, altitudeM: eyeM - rig.near * Math.cos(this.pitch * DEG), distanceM: rig.near, pitch: this.pitch, bearing, roll: state.lean * HEAD_LEAN };
+    return { lng, lat, altitudeM: eyeM - rig.near * Math.cos(this.pitch * DEG), distanceM: rig.near, pitch: this.pitch, bearing, roll: roll * HEAD_LEAN };
   }
 }
 

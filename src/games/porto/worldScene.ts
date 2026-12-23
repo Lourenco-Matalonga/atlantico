@@ -10,7 +10,7 @@ import { buildBridges, type PlacedBridge } from './bridgeMesh';
 import { eyeOf, type CameraPose } from './cameraRig';
 import { CharacterMesh, easeAngle, type CharacterMotion } from './characterMesh';
 import { Cockpit } from './cockpit';
-import { CrowdMesh } from './crowdMesh';
+import { CrowdMesh, contactShadow } from './crowdMesh';
 import { WATER_LEVEL_M } from './demLoader';
 import { Effects, HeistBeacons } from './effects';
 import { METERS_PER_DEG_LAT, METERS_PER_DEG_LNG, clamp, kmh, travel, type GeoScooterState } from './geoPhysics';
@@ -75,6 +75,8 @@ export class WorldScene implements CitySink {
   private readonly vehicles = new Map<number, VehicleMesh>();
   private readonly fleers = new Map<number, CharacterMesh>();
   private player: CharacterMesh | null = null;
+  /** Under the player's own feet; everyone else on foot gets a copy. */
+  private readonly footing = contactShadow();
   private readonly headlight = new THREE.SpotLight('#ffe2b4', 0, 60, 0.55, 0.85, 1);
   private night = 0;
   private heading = 0;
@@ -126,6 +128,7 @@ export class WorldScene implements CitySink {
     this.kit.setNight(light.night);
     this.factory.setNight(light.night);
     this.night = light.night;
+    this.effects.daylight = 1 - light.night * 0.78;
   }
 
   resize(width: number, height: number, pixelRatio: number): void {
@@ -282,6 +285,8 @@ export class WorldScene implements CitySink {
     };
 
     const { group } = player;
+    if (this.footing.parent !== group) group.add(this.footing);
+    this.footing.visible = !seat && pose.hopHeight < 0.02;
     if (seat && ridden) {
       if (group.parent !== ridden.saddle) ridden.saddle.add(group);
       group.visible = !action.firstPerson;
@@ -315,6 +320,9 @@ export class WorldScene implements CitySink {
       if (!mesh) {
         mesh = new CharacterMesh(wearOutfit(OUTFITS[id % OUTFITS.length]!.id));
         this.fleers.set(id, mesh);
+        const footing = this.footing.clone();
+        footing.visible = true;
+        mesh.group.add(footing);
         this.scene.add(mesh.group);
       }
       this.place([pose.lng, pose.lat], pose.elevationM, mesh.group.position);
@@ -355,11 +363,11 @@ export class WorldScene implements CitySink {
     camera.updateMatrixWorld();
 
     if (rider) {
-      const { grade, pitch, bearingDeg, slipDeg, lean, lng, lat, elevationM, hopHeight } = rider.pose;
+      const { grade, camber, pitch, bearingDeg, slipDeg, lean, lng, lat, elevationM, hopHeight } = rider.pose;
       const { group } = this.cockpit;
       this.place([lng, lat], elevationM + hopHeight, group.position);
       // On foot the hands follow the eyes; at the wheel they stay with the vehicle.
-      if (rider.driving) group.rotation.set(-(Math.atan(grade) + pitch), Math.PI - (bearingDeg + slipDeg) * DEG, lean, 'YXZ');
+      if (rider.driving) group.rotation.set(-(Math.atan(grade) + pitch), Math.PI - (bearingDeg + slipDeg) * DEG, lean + camber, 'YXZ');
       else group.rotation.set(0, Math.PI - bearing, 0, 'YXZ');
     }
     this.place(this.effects.anchor, 0, this.effects.group.position);

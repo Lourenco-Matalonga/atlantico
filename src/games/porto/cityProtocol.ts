@@ -10,6 +10,8 @@ import type { LngLat } from './types';
 export interface CityJobs {
   /** Fetch and decode a tile. The worker keeps it for the chunks to come. */
   tile: { ask: { id: TileId; url: string }; answer: TileSummary };
+  /** Level a tile's streets on its bare ground, before the first of its chunks. */
+  grade: { ask: { id: TileId; heights: Float32Array }; answer: null };
   chunk: { ask: { id: TileId; cx: number; cz: number; heights: Float32Array; options: ChunkOptions }; answer: ChunkData & { sheet: SignSheet | null } };
   block: { ask: { id: TileId; bx: number; bz: number; heights: Float32Array; coverSize: number }; answer: BlockData };
   drop: { ask: { id: TileId }; answer: null };
@@ -21,6 +23,8 @@ export type JobName = keyof CityJobs;
 /** What the game itself needs to know about a tile. */
 export interface TileSummary {
   streets: Street[];
+  /** Streets given over to people on foot. */
+  walks: Street[];
   names: NamedStreet[];
   /** Rivers and the sea. */
   water: LngLat[][][];
@@ -30,6 +34,7 @@ export interface TileSummary {
 export type Request = { [K in JobName]: { seq: number; job: K; ask: CityJobs[K]['ask'] } }[JobName];
 export type Reply = { seq: number; answer: unknown } | { seq: number; error: string };
 
-/** Lattice squares along the side of a chunk's and a block's height patch, margins included. */
-export const CHUNK_PATCH = 40;
-export const BLOCK_PATCH = 136;
+/** Lattice squares along the side of a chunk's, a block's and a tile's height patch, margins included. */
+export const CHUNK_PATCH = 44;
+export const BLOCK_PATCH = 140;
+export const TILE_PATCH = 268;

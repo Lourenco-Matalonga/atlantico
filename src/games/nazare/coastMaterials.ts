@@ -2,6 +2,7 @@
 import * as THREE from 'three';
 import { ENV_GLSL, type EnvUniforms } from './atmosphere';
 import type { SurfaceMaps } from './coastTextures';
+import { SAFE_GLSL } from './safeGlsl';
 
 /** Lines spliced into three's standard shader; empty hooks are left alone. */
 interface Splice {
@@ -67,7 +68,7 @@ roughnessFactor = mix(roughnessFactor, 0.3, coastWet);`,
       .replace(
         '#include <normal_fragment_maps>',
         `#include <normal_fragment_maps>
-normal = normalize(mix(normal, nonPerturbedNormal, coastSoft));`,
+normal = safeUnit(mix(normal, nonPerturbedNormal, coastSoft));`,
       )
       .replace(
         '#include <opaque_fragment>',
@@ -107,7 +108,7 @@ const ROCK_COLOR = /* glsl */ `
   rock *= 1.0 - 0.38 * smoothstep(0.52, 0.74, curtain);
 
   // Plants hold on wherever it is flat enough, and own the plateau.
-  float flat_ = normalize(vUpright).y;
+  float flat_ = safeUnit(vUpright).y;
   float bushy = texture2D(uNoise, ground * 0.031).r;
   float fine = texture2D(uNoise, ground * 0.19).r;
   float room = smoothstep(0.42, 0.72, flat_ + 0.5 * (bushy - 0.5)) * smoothstep(0.1, 0.5, vShade.y);
@@ -245,7 +246,7 @@ void main() {
   a *= 1.0 - smoothstep(0.8, 1.0, vEdge.x);
   // Heaped water: the relief of the foam catches the low sun.
   vec2 slope = (mid.gb - 0.5) * 1.5 + (tiny.gb - 0.5) * 1.1;
-  vec3 n = normalize(vec3(slope.x, 1.0, slope.y));
+  vec3 n = safeUnit(vec3(slope.x, 1.0, slope.y));
   float sun = clamp(dot(n, uSunDir) * 0.8 + 0.25, 0.0, 1.0);
   vec3 sunTint = mix(vec3(dot(uSunColor, vec3(0.3, 0.55, 0.15))), uSunColor, 0.5);
   vec3 color = mix(uZenith, uHorizon, 0.5) * 0.46 + 0.17 + sunTint * 0.3 * sun;
@@ -323,6 +324,7 @@ export function createMistMaterial(env: EnvUniforms): THREE.ShaderMaterial {
 
 /** A quad per beam that always turns its flat side to the lens. `position` = along 0..1, across -1..1. */
 const BEAM_VERTEX = /* glsl */ `
+${SAFE_GLSL}
 uniform float uLength;
 varying vec2 vBeam;
 varying vec3 vWorld;
@@ -330,7 +332,7 @@ varying float vAim;
 void main() {
   vBeam = position.xy;
   vec3 from = (modelMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
-  vec3 axis = normalize((modelMatrix * vec4(position.z, 0.0, 0.0, 0.0)).xyz);
+  vec3 axis = safeUnit((modelMatrix * vec4(position.z, 0.0, 0.0, 0.0)).xyz);
   vec3 p = from + axis * position.x * uLength;
   vec3 side = cross(axis, cameraPosition - p);
   float sideLen = length(side);
@@ -353,7 +355,7 @@ void main() {
   float along = (1.0 - vBeam.x) * (1.0 - vBeam.x) / (1.0 + vBeam.x * 5.0);
   float drift = texture2D(uNoise, vWorld.xy * 0.006 + uClock * 0.01).r;
   // Forward scattering: brightest when it swings toward the lens.
-  float swing = 0.45 + 0.75 * pow(clamp(vAim * 0.5 + 0.5, 0.0, 1.0), 3.0);
+  float swing = 0.45 + 0.75 * safePow(clamp(vAim * 0.5 + 0.5, 0.0, 1.0), 3.0);
   float a = max(across, 0.0) * along * swing * (0.55 + 0.7 * drift) * smoothstep(0.0, 0.012, vBeam.x) * uStrength;
   gl_FragColor = vec4(1.0, 0.86, 0.6, a);
   #include <tonemapping_fragment>
@@ -371,6 +373,7 @@ export function createBeamMaterial(env: EnvUniforms, length: number): THREE.Shad
 
 /** Bloom round the lantern; flares for an instant as a beam sweeps past the lens. */
 const GLARE_VERTEX = /* glsl */ `
+${SAFE_GLSL}
 uniform float uSweep;
 varying vec2 vUv;
 varying float vFlash;
@@ -381,20 +384,21 @@ void main() {
   float len = max(length(eye.xz), 0.001);
   // The headland is mirrored in x, and so is the way its light turns.
   float facing = abs(dot(eye.xz / len, vec2(-cos(uSweep), -sin(uSweep))));
-  vFlash = pow(facing, 60.0);
+  vFlash = safePow(facing, 60.0);
   center.xy += position.xy * (9.0 + 26.0 * vFlash);
   center.z += 6.0;
   gl_Position = projectionMatrix * center;
 }
 `;
 const GLARE_FRAGMENT = /* glsl */ `
+${SAFE_GLSL}
 uniform float uStrength;
 varying vec2 vUv;
 varying float vFlash;
 void main() {
   float r = length(vUv);
-  float halo = pow(max(1.0 - r, 0.0), 3.0);
-  float core = pow(max(1.0 - r * 3.2, 0.0), 2.0);
+  float halo = safePow(max(1.0 - r, 0.0), 3.0);
+  float core = safePow(max(1.0 - r * 3.2, 0.0), 2.0);
   float a = (halo * (0.5 + 0.7 * vFlash) + core * (0.5 + vFlash)) * (0.35 + uStrength);
   if (a < 0.003) discard;
   gl_FragColor = vec4(1.0, 0.8, 0.5, a);

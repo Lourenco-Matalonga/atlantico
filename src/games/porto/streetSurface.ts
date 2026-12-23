@@ -5,13 +5,12 @@
  * cut along the zero lines. However streets meet, the junction comes out as one sheet of asphalt
  * with rounded kerbs: no overlapping ribbons, no pavement running across the road.
  */
-import { HeightPatch, boundsOf, inRect, overlaps, type LocalStreet, type LocalTile, type Point, type Rect } from './localTile';
+import type { GradedGround } from './grading';
+import { boundsOf, inRect, overlaps, type Ground, type LocalStreet, type LocalTile, type Point, type Rect } from './localTile';
 import { MeshSink } from './meshSink';
+import { PATH_LIFT_M, ROAD_LIFT_M, SIDEWALK_LIFT_M, type SurfaceGrid } from './surfaceMap';
 
-/** Heights above the terrain. */
-export const ROAD_LIFT_M = 0.05;
-const PATH_LIFT_M = 0.08;
-export const SIDEWALK_LIFT_M = 0.19;
+/** Above the asphalt. */
 const PAINT_LIFT_M = 0.014;
 const FAR = 99;
 /** How far from a wall its shadowed corner reaches. */
@@ -230,9 +229,14 @@ export class StreetField {
     return node < 0 ? outside : field[node]!;
   }
 
-  sameStreet(nodes: readonly number[]): boolean {
-    const first = this.owner[nodes[0]!];
-    return nodes.every((node) => this.owner[node] === first);
+  ownerOf(node: number): number {
+    return this.owner[node]!;
+  }
+
+  /** What the wheels need to know: this grid with the heights it is laid on. */
+  underfoot(ground: GradedGround): SurfaceGrid {
+    const centimetres = (field: Float32Array): Int16Array => Int16Array.from(field, (metres) => Math.round(metres * 100));
+    return { cells: this.cells, ground: ground.sheet(), road: centimetres(this.road), walk: centimetres(this.walk), path: centimetres(this.path) };
   }
 }
 
@@ -244,6 +248,77 @@ export function fieldFor(tile: LocalTile, rect: Rect, cells: number): StreetFiel
   for (const { points, halfM, old } of tile.paths) if (overlaps(boundsOf(points), rect, 6)) field.addPath(points, halfM, old);
   for (const { rings, source } of tile.houses) if (source.minHeightM < 2.4 && overlaps(boundsOf(rings[0]!), rect, CORNER_M)) field.addWalls(rings);
   return field;
+}
+
+// ------------------------------------------------------------------------------ quilt
+
+/** What to do with a square of grid cells: leave it out, draw it as one piece, or look at its quarters. */
+export type Patchwork = 'skip' | 'whole' | 'split';
+
+/**
+ * A grid drawn with as few faces as its shape allows: big squares where it is plain, single cells
+ * where it is not. Every piece follows its neighbours' corners along its edges, so nothing opens
+ * between a big one and a small one.
+ *
+ * @param block largest piece, in cells; a power of two that divides `cells`
+ */
+export function quilt(cells: number, block: number, judge: (i: number, j: number, size: number) => Patchwork): { pieces: [i: number, j: number, size: number][]; outline(i: number, j: number, size: number): [i: number, j: number][] } {
+  const side = cells + 1;
+  const pieces: [number, number, number][] = [];
+  const corners = new Uint8Array(side * side);
+  const visit = (i: number, j: number, size: number): void => {
+    const verdict = judge(i, j, size);
+    if (verdict === 'skip') return;
+    if (verdict === 'split' && size > 1) {
+      const half = size / 2;
+      for (const [a, b] of [[0, 0], [half, 0], [0, half], [half, half]] as const) visit(i + a, j + b, half);
+      return;
+    }
+    pieces.push([i, j, size]);
+    for (const [a, b] of [[0, 0], [size, 0], [0, size], [size, size]] as const) corners[(j + b) * side + i + a] = 1;
+  };
+  for (let j = 0; j < cells; j += block) for (let i = 0; i < cells; i += block) visit(i, j, block);
+  // The chunk next door cuts its own pieces; along the seam every point is a corner for both.
+  for (let k = 0; k <= cells; k += 1) for (const node of [k, cells * side + k, k * side, k * side + cells]) corners[node] = 1;
+
+  return {
+    pieces,
+    /** Counter-clockwise from above, where z points down the page. */
+    outline(i, j, size) {
+      const out: [number, number][] = [];
+      const step = (a: number, b: number, k: number): void => {
+        if (k === 0 || corners[b * side + a]) out.push([a, b]);
+      };
+      for (let k = 0; k < size; k += 1) step(i, j + k, k);
+      for (let k = 0; k < size; k += 1) step(i + k, j + size, k);
+      for (let k = 0; k < size; k += 1) step(i + size, j + size - k, k);
+      for (let k = 0; k < size; k += 1) step(i + size - k, j, k);
+      return out;
+    },
+  };
+}
+
+/** Does one flat piece lie within `toleranceM` of the ground everywhere under it? */
+function isFlat(ground: GradedGround, i: number, j: number, size: number, toleranceM: number): boolean {
+  const [a, b, c, d] = [ground.node(i, j), ground.node(i + size, j), ground.node(i, j + size), ground.node(i + size, j + size)];
+  for (let y = 0; y <= size; y += 1) {
+    for (let x = 0; x <= size; x += 1) {
+      const [u, v] = [x / size, y / size];
+      if (Math.abs((a * (1 - u) + b * u) * (1 - v) + (c * (1 - u) + d * u) * v - ground.node(i + x, j + y)) > toleranceM) return false;
+    }
+  }
+  return true;
+}
+
+/** Fill an outline from its middle, or straight across when there is nothing on its edges. */
+function fill<T>(outline: readonly T[], middle: () => number, vertex: (corner: T) => number, sink: MeshSink): void {
+  const ring = outline.map(vertex);
+  if (ring.length === 4) {
+    sink.quad(ring[0]!, ring[1]!, ring[2]!, ring[3]!);
+    return;
+  }
+  const hub = middle();
+  ring.forEach((a, k) => sink.triangle(hub, a, ring[(k + 1) % ring.length]!));
 }
 
 // ------------------------------------------------------------------------------ surface
@@ -278,10 +353,16 @@ function cut(polygon: readonly Corner[], column: number, sign: 1 | -1): Corner[]
   return out.length >= 3 ? out : [];
 }
 
-/** Largest square of grid cells drawn as one. */
-const BLOCK = 8;
+/** Largest square of asphalt drawn as one, and of open ground. */
+const ROAD_BLOCK = 8;
+const LAND_BLOCK = 16;
+/** How far a flat piece may stray from the graded ground: less than a tyre would show. */
+const ROAD_FLAT_M = 0.012;
+const LAND_FLAT_M = 0.04;
+/** The ground runs this far in under the pavement, and stops. Asphalt never lies on top of earth, so earth can never come through it. */
+const TUCK_M = 0.25;
 
-export function buildSurface(field: StreetField, height: HeightPatch): MeshSink {
+export function buildSurface(field: StreetField, ground: GradedGround): MeshSink {
   const sink = new MeshSink({ surface: { size: 4, kind: 'float' } });
   const { cells, rect, stepX, stepZ } = field;
   const side = cells + 1;
@@ -290,13 +371,14 @@ export function buildSurface(field: StreetField, height: HeightPatch): MeshSink 
     const node = j * side + i;
     return [rect.x0 + i * stepX, rect.z0 + j * stepZ, field.road[node]!, field.walk[node]!, field.path[node]!, field.lateral[node]!, field.cobbled[node]!, field.wall[node]!];
   };
+  const vertex = (c: Corner, kind: number, lift: number): number => {
+    const [nx, ny, nz] = ground.normal(c[X]!, c[Z]!);
+    const a = kind === SURFACE.path ? -c[PATH]! : c[ROAD]!;
+    return sink.vertex(c[X]!, ground.at(c[X]!, c[Z]!) + lift, c[Z]!, nx, ny, nz, a, kind === SURFACE.road ? c[LATERAL]! : c[WALL]!, c[COBBLE]!, kind);
+  };
   const emit = (polygon: readonly Corner[], kind: number, lift: number): void => {
     if (polygon.length < 3) return;
-    const base = polygon.map((c) => {
-      const [nx, ny, nz] = height.normal(c[X]!, c[Z]!);
-      const a = kind === SURFACE.path ? -c[PATH]! : c[ROAD]!;
-      return sink.vertex(c[X]!, height.at(c[X]!, c[Z]!) + lift, c[Z]!, nx, ny, nz, a, kind === SURFACE.road ? c[LATERAL]! : c[WALL]!, c[COBBLE]!, kind);
-    });
+    const base = polygon.map((c) => vertex(c, kind, lift));
     for (let k = 2; k < base.length; k += 1) sink.triangle(base[0]!, base[k - 1]!, base[k]!);
   };
   /** Vertical faces where a polygon ends on a zero line. */
@@ -311,14 +393,31 @@ export function buildSurface(field: StreetField, height: HeightPatch): MeshSink 
       if (length < 1e-4) continue;
       // The polygon is on the left of its edges, so the face looks right.
       const [nx, nz] = [-dz / length, dx / length];
-      const at = (c: Corner, lift: number, v: number): number => sink.vertex(c[X]!, height.at(c[X]!, c[Z]!) + lift, c[Z]!, nx, 0.15, nz, v, c[WALL]!, c[COBBLE]!, SURFACE.kerb);
+      const at = (c: Corner, lift: number, v: number): number => sink.vertex(c[X]!, ground.at(c[X]!, c[Z]!) + lift, c[Z]!, nx, 0.15, nz, v, c[WALL]!, c[COBBLE]!, SURFACE.kerb);
       sink.quad(at(a, bottom, 0), at(b, bottom, 0), at(b, top, 1), at(a, top, 1));
     }
   };
 
-  const cell = (i: number, j: number, size: number): void => {
-    // Counter-clockwise from above, where z points down the page.
-    const quad = [corner(i, j), corner(i, j + size), corner(i + size, j + size), corner(i + size, j)];
+  const { pieces, outline } = quilt(cells, ROAD_BLOCK, (i, j, size) => {
+    let near = false;
+    let asphalt = true;
+    const owner = field.ownerOf(j * side + i);
+    for (let b = 0; b <= size; b += 1) {
+      for (let a = 0; a <= size; a += 1) {
+        const node = (j + b) * side + i + a;
+        if (field.road[node]! < 1 || field.walk[node]! < 1 || field.path[node]! < 1) near = true;
+        if (field.road[node]! > -0.05 || field.ownerOf(node) !== owner) asphalt = false;
+      }
+    }
+    if (!near) return 'skip';
+    return asphalt && isFlat(ground, i, j, size, ROAD_FLAT_M) ? 'whole' : 'split';
+  });
+  for (const [i, j, size] of pieces) {
+    if (size > 1) {
+      fill(outline(i, j, size), () => vertex(corner(i + size / 2, j + size / 2), SURFACE.road, ROAD_LIFT_M), ([a, b]) => vertex(corner(a, b), SURFACE.road, ROAD_LIFT_M), sink);
+      continue;
+    }
+    const quad = [corner(i, j), corner(i, j + 1), corner(i + 1, j + 1), corner(i + 1, j)];
     if (quad.some((c) => c[ROAD]! < 0)) emit(cut(quad, ROAD, 1), SURFACE.road, ROAD_LIFT_M);
     if (quad.some((c) => c[WALK]! < 0) && quad.some((c) => c[ROAD]! > 0)) {
       const walk = cut(cut(quad, ROAD, -1), WALK, 1);
@@ -327,37 +426,60 @@ export function buildSurface(field: StreetField, height: HeightPatch): MeshSink 
       step(walk, WALK, SIDEWALK_LIFT_M, -0.25);
     }
     if (quad.some((c) => c[PATH]! < 0) && quad.some((c) => c[WALK]! > 0)) emit(cut(cut(quad, PATH, 1), WALK, -1), SURFACE.path, PATH_LIFT_M);
-  };
+  }
+  return sink;
+}
 
-  /** One quad where nothing changes, else four smaller squares. */
-  const block = (i: number, j: number, size: number): void => {
-    let near = false;
-    let plain = true;
-    const nodes: number[] = [];
+/** Open ground on the same grid as the streets, cut away beneath them. */
+export function buildTerrain(field: StreetField, ground: GradedGround): MeshSink {
+  const sink = new MeshSink({ uv: { size: 2, kind: 'float' } });
+  const { cells, rect, stepX, stepZ } = field;
+  const side = cells + 1;
+  const vertex = (x: number, z: number): number => sink.vertex(x, ground.at(x, z), z, ...ground.normal(x, z), (x - rect.x0) / (rect.x1 - rect.x0), (z - rect.z0) / (rect.z1 - rect.z0));
+  const shared = new Map<number, number>();
+  const node = (i: number, j: number): number => {
+    const key = j * side + i;
+    let known = shared.get(key);
+    if (known === undefined) shared.set(key, (known = vertex(rect.x0 + i * stepX, rect.z0 + j * stepZ)));
+    return known;
+  };
+  const past = (i: number, j: number): number => field.walk[j * side + i]! + TUCK_M;
+
+  const { pieces, outline } = quilt(cells, LAND_BLOCK, (i, j, size) => {
+    let covered = true;
+    let open = true;
     for (let b = 0; b <= size; b += 1) {
       for (let a = 0; a <= size; a += 1) {
-        const node = (j + b) * side + i + a;
-        nodes.push(node);
-        if (field.road[node]! < 1 || field.walk[node]! < 1 || field.path[node]! < 1) near = true;
-        if (field.road[node]! > -0.05) plain = false;
+        if (past(i + a, j + b) < 0) open = false;
+        else covered = false;
       }
     }
-    if (!near) return;
-    if (size === 1 || (plain && field.sameStreet(nodes))) {
-      cell(i, j, size);
-      return;
+    if (covered) return 'skip';
+    return open && isFlat(ground, i, j, size, LAND_FLAT_M) ? 'whole' : 'split';
+  });
+  for (const [i, j, size] of pieces) {
+    const corners = outline(i, j, size);
+    if (corners.every(([a, b]) => past(a, b) >= 0)) {
+      fill(corners, () => node(i + size / 2, j + size / 2), ([a, b]) => node(a, b), sink);
+      continue;
     }
-    const half = size / 2;
-    for (const [a, b] of [[0, 0], [half, 0], [0, half], [half, half]] as const) block(i + a, j + b, half);
-  };
-  for (let j = 0; j < cells; j += BLOCK) for (let i = 0; i < cells; i += BLOCK) block(i, j, BLOCK);
+    const kept = cut(corners.map(([a, b]) => [rect.x0 + a * stepX, rect.z0 + b * stepZ, past(a, b)]), 2, -1).map((c) => vertex(c[0]!, c[1]!));
+    for (let k = 2; k < kept.length; k += 1) sink.triangle(kept[0]!, kept[k - 1]!, kept[k]!);
+  }
   return sink;
 }
 
 // ------------------------------------------------------------------------------ paint
 
+/** A zebra crossing: its middle, the direction of the street it crosses, and how far either way the kerbs are. */
+export interface Zebra {
+  at: Point;
+  direction: Point;
+  halfM: number;
+}
+
 /** Centre lines, lane lines, stop lines and zebra crossings. */
-export function buildPaint(tile: LocalTile, junctions: readonly Junction[], rect: Rect, height: HeightPatch): MeshSink {
+export function buildPaint(tile: LocalTile, junctions: readonly Junction[], rect: Rect, height: Ground): { paint: MeshSink; zebras: Zebra[] } {
   const sink = new MeshSink();
   /** A strip centred on `at`, `length` along the direction and `width` across. */
   const strip = (at: Point, [dx, dz]: Point, length: number, width: number): void => {
@@ -396,7 +518,7 @@ export function buildPaint(tile: LocalTile, junctions: readonly Junction[], rect
   }
 
   /** Middles and half widths of the crossings so far: where streets meet at a sharp angle, one zebra serves both. */
-  const zebras: { at: Point; halfM: number }[] = [];
+  const zebras: Zebra[] = [];
   for (const junction of junctions) {
     if (!inRect({ x0: rect.x0 - 60, z0: rect.z0 - 60, x1: rect.x1 + 60, z1: rect.z1 + 60 }, junction.at) || !junction.arms.some(({ street }) => rankOf(street) >= 2)) continue;
     for (const arm of junction.arms) {
@@ -406,7 +528,7 @@ export function buildPaint(tile: LocalTile, junctions: readonly Junction[], rect
       if (!crossing || !alongArm(arm, junction.radiusM + 9) || junctions.some((other) => other !== junction && Math.hypot(other.at[0] - crossing.at[0], other.at[1] - crossing.at[1]) < other.radiusM + 3)) continue;
       const { at, direction } = crossing;
       if (zebras.some((other) => Math.hypot(other.at[0] - at[0], other.at[1] - at[1]) < (other.halfM + street.halfM) * 0.85)) continue;
-      zebras.push({ at, halfM: street.halfM });
+      zebras.push({ at, direction, halfM: street.halfM });
       const across: Point = [-direction[1], direction[0]];
       const stripes = Math.floor((street.halfM * 2 - 0.5) / 1);
       for (let k = 0; k < stripes; k += 1) {
@@ -422,5 +544,5 @@ export function buildPaint(tile: LocalTile, junctions: readonly Junction[], rect
       strip([stop.at[0] - stop.direction[1] * offset, stop.at[1] + stop.direction[0] * offset], [-stop.direction[1], stop.direction[0]], width, 0.35);
     }
   }
-  return sink;
+  return { paint: sink, zebras: zebras.filter(({ at }) => inRect(rect, at)) };
 }

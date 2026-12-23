@@ -3,11 +3,15 @@ import { describe, expect, it } from 'vitest';
 import { lipSection } from '../games/nazare/barrelLip';
 import { footGeometry, handGeometry, headGeometry } from '../games/nazare/figure';
 import { buildFort, buildFresnel, buildLighthouse, buildTown } from '../games/nazare/fortress';
+import { Atmosphere } from '../games/nazare/atmosphere';
 import { createRandom } from '../games/nazare/noiseTexture';
+import { SAFE_GLSL } from '../games/nazare/safeGlsl';
+import { RailFan, SprayPool, thrown, type RailThrow } from '../games/nazare/spray';
 import { bend } from '../games/nazare/surferMesh';
 import { buildMist, buildRockwork, buildShore } from '../games/nazare/terrain';
 import { boardFittings, boardShell, deckY, skiGeometry } from '../games/nazare/watercraft';
-import { SHORE_Z } from '../games/nazare/waterShader';
+import { SHORE_Z, createWaveUniforms } from '../games/nazare/waterShader';
+import { SWELL_CONFIGS, waveHeight, waveParams } from '../games/nazare/waveMath';
 
 /** Every number is finite, every index is in range and every normal is a unit vector. */
 function expectSound(geometry: THREE.BufferGeometry, name: string): void {
@@ -98,6 +102,52 @@ describe('nazaré meshes', () => {
   });
 });
 
+describe('nazaré spray', () => {
+  const env = new Atmosphere(new THREE.Scene(), new THREE.Texture(), 'golden', 0).uniforms;
+  const wave = waveParams(20, SWELL_CONFIGS.nazare22, 3);
+  const x = 400;
+  const z = -60;
+  const from: RailThrow = { x, y: waveHeight(wave, x, z), z, vx: 6, vy: 9, vz: 3, power: 1 };
+
+  it('throws a rooster tail that climbs off the rail, arcs over and comes back down', () => {
+    const height = (t: number): number => thrown(0, 9, 1, t, 9.8);
+    expect(height(0)).toBe(0);
+    expect(height(0.6)).toBeGreaterThan(2);
+    expect(height(1.9)).toBeLessThan(height(0.6));
+
+    const fan = new RailFan(env);
+    for (let i = 0; i < 40; i += 1) fan.update(wave, { ...from, x: from.x + i * 0.3 }, 1 / 60);
+    const { geometry } = fan.mesh;
+    expect(geometry.drawRange.count).toBeGreaterThan(500);
+    const position = Array.from(geometry.getAttribute('position').array);
+    expect(position.every(Number.isFinite)).toBe(true);
+    // Well over the surfer's head by the far end.
+    const tops = position.filter((_, i) => i % 3 === 1);
+    expect(Math.max(...tops) - from.y).toBeGreaterThan(2);
+    // Every slice starts on the rail at full strength and the oldest has already faded.
+    const strength = (row: number): number => geometry.getAttribute('fan').getZ(row * 9 + 8);
+    expect(strength(2)).toBeGreaterThan(strength(28));
+  });
+
+  it('dies away once the rail comes out, and leaves nothing behind', () => {
+    const fan = new RailFan(env);
+    for (let i = 0; i < 20; i += 1) fan.update(wave, from, 1 / 60);
+    for (let i = 0; i < 120; i += 1) fan.update(wave, { ...from, power: 0 }, 1 / 60);
+    expect(fan.mesh.geometry.drawRange.count).toBe(0);
+  });
+
+  it('recycles its oldest drops and clears to nothing', () => {
+    const pool = new SprayPool(8, createWaveUniforms(), env);
+    const drop = { ...from, life: 1, size: 0.3, grow: 1, alpha: 1, wet: 1, gravity: 9.8, drag: 0.5 };
+    for (let i = 0; i < 20; i += 1) pool.emit(drop);
+    pool.update(0.1);
+    const size = pool.mesh.geometry.getAttribute('size');
+    expect(Array.from(size.array).filter((s) => s > 0)).toHaveLength(8);
+    pool.update(1);
+    expect(Array.from(size.array).every((s) => s === 0)).toBe(true);
+  });
+});
+
 describe('nazaré shaders', () => {
   const sources = import.meta.glob<string>('../games/nazare/*.ts', { query: '?raw', import: 'default', eager: true });
 
@@ -112,5 +162,41 @@ describe('nazaré shaders', () => {
     }
     expect(seen).toBeGreaterThan(50);
     expect(reversed).toEqual([]);
+  });
+
+  it('never takes a raw pow() or normalize(), which are NaN at zero', () => {
+    const raw: string[] = [];
+    for (const [file, source] of Object.entries(sources)) {
+      // The guards themselves, the wave twin (its base is clamped and run against the CPU), and plain TypeScript.
+      if (/safeGlsl|waveGlsl|noiseTexture/.test(file)) continue;
+      for (const [call] of source.matchAll(/(?<![.\w])(?:pow|normalize|inversesqrt)\(.*/g)) raw.push(`${file}: ${call}`);
+      for (const [call] of source.matchAll(/(?<![.\w?]\s*)atan\([^,\n]+,[^)\n]+\)/g)) {
+        if (!source.includes(`? ${call}`)) raw.push(`${file}: unguarded ${call}`);
+      }
+    }
+    expect(raw).toEqual([]);
+  });
+
+  it('hands every program the guards it calls', () => {
+    const missing: string[] = [];
+    let programs = 0;
+    for (const [file, source] of Object.entries(sources)) {
+      for (const [, name, body] of source.matchAll(/const (\w+) = \/\* glsl \*\/ `([^`]*void main[^`]*)`/g)) {
+        programs += 1;
+        if (/\b(?:safePow|safeUnit|grazing)\(/.test(body!) && !/\$\{(?:SAFE|ENV)_GLSL\}/.test(body!)) missing.push(`${file}: ${name!}`);
+      }
+    }
+    expect(programs).toBeGreaterThan(12);
+    expect(missing).toEqual([]);
+  });
+
+  it('has guards that hold at the worst inputs a GPU can feed them', () => {
+    const body = /float safePow\(float base, float e\) \{ return (.*?); \}/.exec(SAFE_GLSL)?.[1];
+    expect(body).toBeDefined();
+    const safePow = new Function('base', 'e', 'pow', 'max', `return ${body!};`) as (b: number, e: number, p: typeof Math.pow, m: typeof Math.max) => number;
+    for (const base of [-1, -1e-7, 0, 1e-9, 0.5, 1]) {
+      for (const e of [0.52, 1.25, 4, 60]) expect(Number.isFinite(safePow(base, e, Math.pow, Math.max))).toBe(true);
+    }
+    expect(safePow(0.5, 2, Math.pow, Math.max)).toBeCloseTo(0.25);
   });
 });

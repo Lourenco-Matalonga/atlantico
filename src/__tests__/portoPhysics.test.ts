@@ -2,8 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { BRIDGES, deckHeight, deckOver, keepOnDeck, rideSurface } from '../games/porto/bridges';
 import { RideCameraRig, blendPose, dragDrone, eyeOf, type CameraPose, type Subject } from '../games/porto/cameraRig';
 import { belowDeck } from '../games/porto/houses';
-import { HeightPatch, type LocalHouse } from '../games/porto/localTile';
-import { DEM_TILE_PX, DemLoader, LAND_FLOOR_M, bilinear, decodeTerrarium, lngLatToDemPixel } from '../games/porto/demLoader';
+import { HeightPatch, type Ground, type LocalHouse, type LocalStreet, type Point } from '../games/porto/localTile';
+import { BARE_EARTH_MARGIN, DEM_TILE_PX, DemLoader, LAND_FLOOR_M, bareEarth, bilinear, decodeTerrarium, lngLatToDemPixel } from '../games/porto/demLoader';
+import { SHOULDER_M, gradeGround, gradeStreets } from '../games/porto/grading';
 import {
   PORTO_BOUNDS,
   bearingBetween,
@@ -31,8 +32,10 @@ import {
   restoreDiscoveries,
 } from '../games/porto/landmarks';
 import { ARMED_SPRINT_SPEED_MS, SPRINT_SPEED_MS, WALK_SPEED_MS, stepOnFoot, type WalkInput } from '../games/porto/onFoot';
-import { makeBuilding, readTileTemplate, signedArea, tileAt } from '../games/porto/osmTiles';
+import { grounded, makeBuilding, readTileTemplate, signedArea, tileAt } from '../games/porto/osmTiles';
 import { nearestRoadSpot } from '../games/porto/roads';
+import { LAMP_POST_M, NAME_POST_M, TRUNK_M, polesOf } from '../games/porto/streetFurniture';
+import { PATH_LIFT_M, ROAD_LIFT_M, SIDEWALK_LIFT_M, SurfaceMap, liftAt } from '../games/porto/surfaceMap';
 import type { LngLat, PortoLandmarkId, VehicleId } from '../games/porto/types';
 import { VEHICLES, getVehicle } from '../games/porto/vehicles';
 import { WallMap } from '../games/porto/walls';
@@ -242,6 +245,13 @@ describe('buildings in the way', () => {
     expect(kept(wallsOf(box(12)), 0)).toBeLessThan(1);
     expect(kept(wallsOf(box(12)), 50)).toBe(1);
     expect(kept(wallsOf(box(12, 4)), 0)).toBe(1);
+  });
+
+  it('brings a tower whose stem the map left out down to its podium, and leaves passages open', () => {
+    const [podium, tower, arcade] = [box(15), box(41, 25), box(12, 4)];
+    expect(grounded([podium, tower]).map(({ minHeightM }) => minHeightM)).toEqual([0, 15]);
+    expect(grounded([tower])[0]!.minHeightM).toBe(0);
+    expect(grounded([podium, arcade])[1]).toBe(arcade);
   });
 
   it('measures how far the camera can see', () => {
@@ -565,7 +575,42 @@ describe('terrain', () => {
   it('never dips below the quays, however noisy the sea floor is', () => {
     const dem = new DemLoader(() => new Promise(() => undefined));
     dem.insert(tx, ty, filled((i, j) => ((i + j) % 2 === 0 ? -14 : 2)));
-    for (let k = 10; k < 240; k += 23) expect(dem.sampleElevation(...at(tx * DEM_TILE_PX + k, ty * DEM_TILE_PX + k))).toBe(LAND_FLOOR_M);
+    for (let k = 10; k < 240; k += 23) expect(dem.sampleElevation(...at(tx * DEM_TILE_PX + k, ty * DEM_TILE_PX + k))).toBeCloseTo(LAND_FLOOR_M, 5);
+  });
+
+  it('slices off 20 m rooftops and keeps the valley they stand in', () => {
+    const size = 48;
+    const side = size + 2 * BARE_EARTH_MARGIN;
+    /** A valley 60 m deep across the square, with sides as steep as Porto's: 8 %. */
+    const valley = (x: number, y: number): number => 40 + Math.abs(x - side / 2) * 0.575 + y * 0.1;
+    const smoothest = bareEarth(Float32Array.from({ length: side * side }, (_, k) => valley((k % side) + 0.5, Math.floor(k / side) + 0.5)), size);
+    // City blocks 45 m across with 15 m streets between them, and a lone 20 m spike in every other street.
+    const roof = (x: number, y: number): boolean => (x % 8 < 6 && y % 8 < 6) || (x % 16 === 7 && y % 16 === 7);
+    const raw = Float32Array.from({ length: side * side }, (_, k) => valley((k % side) + 0.5, Math.floor(k / side) + 0.5) + (roof(k % side, Math.floor(k / side)) ? 20 : 0));
+    const earth = bareEarth(raw, size);
+    let [off, roughest] = [0, 0];
+    const at = (i: number, j: number): number => earth[j * (size + 1) + i]!;
+    for (let j = 0; j <= size; j += 1) {
+      for (let i = 0; i <= size; i += 1) {
+        off = Math.max(off, Math.abs(at(i, j) - smoothest[j * (size + 1) + i]!));
+        if (i > 0) roughest = Math.max(roughest, Math.abs(at(i, j) - at(i - 1, j)) / 7.19);
+      }
+    }
+    // Of 20 m of roofs less than half a metre is left, and no slope is steeper than the valley's own.
+    expect(off).toBeLessThan(0.5);
+    expect(roughest).toBeLessThan(0.085);
+    // The valley itself: still there, and still as deep. Only its sharp bottom is rounded.
+    const [bottom, rim] = [at(size / 2, size / 2), at(size, size / 2)];
+    expect(rim - bottom).toBeGreaterThan(size / 2 * 0.575 * 0.6);
+    expect(at(size, 4) - at(size - 8, 4)).toBeCloseTo(8 * 0.575, 0);
+  });
+
+  it('runs on across the seams between tiles', () => {
+    const dem = new DemLoader(() => new Promise(() => undefined));
+    const hill = (i: number, j: number): number => 60 + 25 * Math.sin(i / 60) * Math.cos(j / 75);
+    for (const dx of [-1, 0, 1]) for (const dy of [-1, 0, 1]) dem.insert(tx + dx, ty + dy, filled((i, j) => hill(i + dx * DEM_TILE_PX, j + dy * DEM_TILE_PX) + ((i + j) % 9 === 0 ? 14 : 0)));
+    const height = (i: number, j: number): number => dem.sampleElevation(...at(tx * DEM_TILE_PX + i, ty * DEM_TILE_PX + j))!;
+    for (const j of [20, 128, 236]) expect(Math.abs(height(-0.01, j) - height(0.01, j))).toBeLessThan(0.02);
   });
 
   it('answers null in flight, asks for each tile once, and then knows', async () => {
@@ -703,5 +748,182 @@ describe('find my street', () => {
     expect([west, south]).toEqual([PORTO_BOUNDS.west, PORTO_BOUNDS.south]);
     expect([east, north]).toEqual([PORTO_BOUNDS.east, PORTO_BOUNDS.north]);
     await expect(searchAddresses('x', signal, reply('', 503))).rejects.toThrow('503');
+  });
+});
+
+describe('streets on a hillside', () => {
+  /** Falls 18 % to the east and 9 % to the south, with roof-sized bumps left in it. */
+  const hillside: Ground = { at: (x, z) => 90 - x * 0.18 - z * 0.09 + Math.sin(x / 9) * 0.8 + Math.cos(z / 11) * 0.8, normal: () => [0, 1, 0] };
+  const street = (points: Point[], halfM = 4): LocalStreet => ({ points, kind: 'minor', halfM, sidewalkM: 2.4, oneway: false, cobbled: false });
+  const rect = { x0: 0, z0: 0, x1: 200, z1: 200 };
+  const graded = (streets: LocalStreet[]) => {
+    const profiles = gradeStreets(streets, hillside, { x0: -500, z0: -500, x1: 700, z1: 700 });
+    return { profiles, ground: gradeGround(streets, profiles, rect, 160, hillside) };
+  };
+
+  it('are level from wall to wall, though the hill is not', () => {
+    const { ground } = graded([street([[100, -40], [100, 240]])]);
+    for (let z = 10; z < 190; z += 7) {
+      const across = [-6.2, -4, -2, 0, 2, 4, 6.2].map((x) => ground.at(100 + x, z));
+      expect(Math.max(...across) - Math.min(...across)).toBeLessThan(0.06);
+      // The same strip of bare hill drops by more than two metres.
+      expect(hillside.at(93.8, z) - hillside.at(106.2, z)).toBeGreaterThan(1.4);
+    }
+  });
+
+  it('climb evenly, without the bumps', () => {
+    const { ground } = graded([street([[-40, 100], [240, 100]])]);
+    const slopes = Array.from({ length: 34 }, (_, i) => (ground.at(16 + i * 5, 100) - ground.at(11 + i * 5, 100)) / 5);
+    expect(Math.max(...slopes.map(Math.abs))).toBeLessThan(0.22);
+    expect(Math.max(...slopes.slice(1).map((slope, i) => Math.abs(slope - slopes[i]!)))).toBeLessThan(0.05);
+  });
+
+  it('meet at one height', () => {
+    const { profiles, ground } = graded([street([[-40, 100], [100, 100], [240, 100]]), street([[100, -40], [100, 100], [100, 240]], 3)]);
+    const [along, down] = profiles.map(({ points, levels }) => levels[points.findIndex(([x, z]) => x === 100 && z === 100)]!);
+    expect(along).toBe(down);
+    // The four corners of the junction lie flatter than the hill they were cut from, for all that both streets climb.
+    const spread = (surface: Ground): number => {
+      const corners = [[96, 96], [104, 96], [96, 104], [104, 104]].map(([x, z]) => surface.at(x!, z!));
+      return Math.max(...corners) - Math.min(...corners);
+    };
+    expect(spread(ground)).toBeLessThan(spread(hillside) * 0.6);
+  });
+
+  it('give way to the open hill within the shoulder', () => {
+    const { ground } = graded([street([[100, -40], [100, 240]])]);
+    const edge = 100 + 4 + 2.4 + SHOULDER_M;
+    expect(ground.at(edge + 2.5, 100)).toBeCloseTo(hillside.at(edge + 2.5, 100), 1);
+  });
+
+  it('carry kerbs and pavements that wheels and feet can read', () => {
+    expect(liftAt(-2, -4, 9)).toBe(ROAD_LIFT_M);
+    expect(liftAt(1, -1.4, 9)).toBeCloseTo(SIDEWALK_LIFT_M, 6);
+    expect(liftAt(8, 5, -0.5)).toBe(PATH_LIFT_M);
+    expect(liftAt(8, 5, 5)).toBe(0);
+    // One field for both: a road 4 m either side of the middle of a 40 m square, pavement for 2 m past it.
+    const cells = 40;
+    const field = (value: (x: number) => number): Int16Array => Int16Array.from({ length: (cells + 1) ** 2 }, (_, k) => value(Math.abs((k % (cells + 1)) - 20)) * 100);
+    const map = new SurfaceMap();
+    map.set('a', HOME, { x0: 0, z0: 0, x1: 40, z1: 40 }, { cells, ground: new Float32Array((cells + 1) ** 2).fill(30), road: field((x) => x - 4), walk: field((x) => x - 6), path: field(() => 50) });
+    const height = (x: number): number | null => map.at(...offsetMeters(HOME, x, -20));
+    expect(height(20)).toBeCloseTo(30 + ROAD_LIFT_M, 4);
+    expect(height(25)).toBeCloseTo(30 + SIDEWALK_LIFT_M, 4);
+    expect(height(35)).toBeCloseTo(30, 4);
+    expect(height(60)).toBeNull();
+  });
+});
+
+describe('wheels on the ground', () => {
+  /** 12 % downhill to the north with crests, dips and a camber: worse than any street in Porto. */
+  const rough: GroundSampler = (lng, lat) => {
+    const north = (lat - HOME[1]) * 111_132;
+    const east = (lng - HOME[0]) * 83_800;
+    return 200 - north * 0.12 + Math.sin(north / 14) * 0.9 + east * 0.06;
+  };
+  const wheelsOf = (id: VehicleId, state: GeoScooterState): number[] => {
+    const { halfBaseM, halfTrackM } = getVehicle(id).handling;
+    return [1, -1].flatMap((f) =>
+      [1, -1].map((w) => {
+        const spot = travel(travel(position(state), state.bearingDeg, f * halfBaseM), state.bearingDeg + 90, w * halfTrackM);
+        return state.elevationM + f * halfBaseM * state.grade - w * halfTrackM * Math.tan(state.camber) - rough(...spot, 0)!;
+      }),
+    );
+  };
+
+  it.each(['supercar', 'superbike', 'armored', 'scooter'] as const)('hold a %s up at 170 km/h, uphill and down', (id) => {
+    const { handling } = getVehicle(id);
+    for (const bearing of [0, 180, 35]) {
+      let state = createScooter(HOME, bearing, rough(...HOME, 0)!);
+      let [below, gap] = [0, 0];
+      state = { ...state, speedMs: 170 / 3.6 };
+      for (let i = 0; i < 5 * 60; i += 1) {
+        state = { ...stepScooter(state, { ...IDLE, throttle: 1, boost: true }, 1 / 60, rough, null, handling), speedMs: 170 / 3.6 };
+        below = Math.min(below, state.elevationM - rough(...position(state), 0)!);
+        // A moment to find its feet, then every wheel within a tyre's give of the asphalt.
+        if (i > 20) gap = Math.max(gap, ...wheelsOf(id, state).map(Math.abs));
+      }
+      expect(below).toBeGreaterThanOrEqual(-1e-9);
+      expect(gap).toBeLessThan(0.14);
+    }
+  });
+
+  it('pitch and roll the body with the street', () => {
+    const across: GroundSampler = (lng) => 50 - (lng - HOME[0]) * 83_800 * 0.1;
+    const { handling } = getVehicle('taxi');
+    let level = createScooter(HOME, 0, 50);
+    for (let i = 0; i < 60; i += 1) level = stepScooter(level, IDLE, 1 / 60, across, null, handling);
+    expect(level.camber).toBeCloseTo(Math.atan(0.1), 2);
+    expect(level.grade).toBeCloseTo(0, 3);
+  });
+
+  it('stay above a surface that rises overnight', () => {
+    const state = stepScooter(createScooter(HOME, 0, 40), IDLE, 1 / 60, FLAT);
+    expect(state.elevationM).toBeGreaterThanOrEqual(50);
+  });
+});
+
+describe('trees and posts', () => {
+  const row = (...values: number[]): Float32Array => Float32Array.from(values);
+  /** One of each, 40 m north of HOME and well apart. Chunks count metres east and south. */
+  const poles = polesOf({ trees: row(0, 0, -40, 7, 1, 0), lamps: row(60, 0, -40, 0, 0), signals: row(120, 0, -40, 0, 0, 0, 0), posts: row(180, 0, -40, 0) }, HOME);
+  const walls = new WallMap();
+  walls.addPoles(poles, 'chunk');
+  const solid: Obstacles = (from, to, _height, clearanceM) => walls.slide(from, to, 0, clearanceM);
+
+  it('are as stout as they look', () => {
+    expect(poles.map(({ kind, radiusM }) => [kind, radiusM])).toEqual([['tree', TRUNK_M], ['lamp', LAMP_POST_M], ['signal', LAMP_POST_M], ['post', NAME_POST_M]]);
+    expect([TRUNK_M, LAMP_POST_M, NAME_POST_M]).toEqual([0.48, 0.24, 0.16]);
+  });
+
+  it.each(VEHICLES.map(({ id }) => id))('stop a %s dead at full speed', (id) => {
+    const { handling } = getVehicle(id);
+    for (const { at, kind, radiusM } of poles) {
+      let state = { ...createScooter(travel(at, 180, 34), 0, 50), speedMs: handling.boostSpeedMs };
+      let closest = Infinity;
+      const crashes: GeoScooterState['impact'][] = [];
+      for (let i = 0; i < 240; i += 1) {
+        state = stepScooter(state, { ...IDLE, throttle: 1, boost: true }, 1 / 60, FLAT, solid, handling);
+        // Bumper to bark: the nose is as solid as the middle.
+        for (const ahead of [handling.reachM, 0, -handling.reachM]) closest = Math.min(closest, metersBetween(travel(position(state), state.bearingDeg, ahead), at));
+        if (state.impact) crashes.push(state.impact);
+      }
+      expect(closest).toBeGreaterThan(radiusM + handling.clearanceM - 0.02);
+      expect(crashes[0]).toMatchObject({ kind });
+      expect(crashes[0]!.speedMs).toBeGreaterThan(handling.topSpeedMs * 0.8);
+      // Thrown back the way it came.
+      expect(crashes[0]!.normal[1]).toBeCloseTo(-1, 1);
+    }
+  });
+
+  it('stop a car even in one enormous step', () => {
+    const [tree] = poles;
+    const { at, kept, hit } = walls.slide(HOME, travel(HOME, 0, 80), 0, 0.9);
+    expect(metersBetween(HOME, at)).toBeLessThan(40 - TRUNK_M - 0.89);
+    expect(kept).toBeLessThan(0.75);
+    expect(hit!.kind).toBe(tree!.kind);
+  });
+
+  it('turn a glancing blow aside and let it run on', () => {
+    const { handling } = getVehicle('taxi');
+    let state = { ...createScooter(offsetMeters(HOME, 1.25, 20), 0, 50), speedMs: 14 };
+    for (let i = 0; i < 150; i += 1) state = stepScooter(state, { ...IDLE, throttle: 1 }, 1 / 60, FLAT, solid, handling);
+    const north = (state.lat - HOME[1]) * 111_132;
+    const east = (state.lng - HOME[0]) * 83_800;
+    expect(north).toBeGreaterThan(44);
+    expect(east).toBeGreaterThan(TRUNK_M + handling.clearanceM - 0.02);
+    expect(state.speedMs).toBeGreaterThan(4);
+  });
+
+  it('stop people as well, but not whoever flies over them', () => {
+    expect(walls.slide(HOME, travel(HOME, 0, 80), 0, 0.32).kept).toBeLessThan(1);
+    expect(walls.slide(HOME, travel(HOME, 0, 80), 12, 0.32).kept).toBe(1);
+  });
+
+  it('go when their chunk goes', () => {
+    const map = new WallMap();
+    map.addPoles(poles, 'chunk');
+    map.remove('chunk');
+    expect(map.slide(HOME, travel(HOME, 0, 80), 0, 0.9).kept).toBe(1);
   });
 });

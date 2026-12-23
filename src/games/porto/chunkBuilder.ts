@@ -2,12 +2,14 @@
 import { WATER_LEVEL_M } from './demLoader';
 import { CoverageMap } from './coverage';
 import { bearingBetween } from './geoPhysics';
+import { gradeGround, type Profile } from './grading';
 import { belongsTo, belowDeck, buildHouse, houseSinks, triangulate, type HouseContext, type SignSpec } from './houses';
-import { BLOCKS, CHUNKS, boundsOf, inRect, nearestOnLine, overlaps, type HeightPatch, type LocalTile, type Point, type Rect } from './localTile';
+import { BLOCKS, CHUNKS, boundsOf, inRect, nearestOnLine, overlaps, type Ground, type LocalTile, type Point, type Rect } from './localTile';
 import { MeshSink, buffersOf, rgb, type MeshData } from './meshSink';
 import { seedAt } from './osmTiles';
 import type { SignalJunction } from './signals';
-import { SIDEWALK_LIFT_M, StreetField, alongArm, buildPaint, buildSurface, fieldFor, findJunctions, rankOf, walkLine, type Arm, type Junction } from './streetSurface';
+import { StreetField, alongArm, buildPaint, buildSurface, buildTerrain, fieldFor, findJunctions, rankOf, walkLine, type Arm, type Junction } from './streetSurface';
+import { SIDEWALK_LIFT_M, gridBuffers, type SurfaceGrid } from './surfaceMap';
 import type { Solid } from './walls';
 
 /** Layers of the ground cover map. */
@@ -41,7 +43,11 @@ export interface ChunkData {
   signs: SignSpec[];
   /** Name-plate posts: x, y, z, yaw */
   posts: Float32Array;
+  /** Zebra crossings: x, z, direction of the street (x, z), half its width */
+  zebras: Float32Array;
   solids: Solid[];
+  /** The ground underfoot, for wheels and shoes. */
+  underfoot: SurfaceGrid;
 }
 
 export interface BlockData {
@@ -58,9 +64,8 @@ export interface PreparedTile extends LocalTile {
 }
 
 export interface ChunkOptions {
-  /** Street grid cells along the chunk's side; a multiple of 8. */
+  /** Street grid cells along the chunk's side; a multiple of 16. */
   cells: number;
-  terrainCells: number;
   coverSize: number;
 }
 
@@ -86,9 +91,14 @@ export function chunkRect({ widthM, depthM }: Pick<LocalTile, 'widthM' | 'depthM
   return { x0: (cx * widthM) / across, z0: (cz * depthM) / across, x1: ((cx + 1) * widthM) / across, z1: ((cz + 1) * depthM) / across };
 }
 
-export function buildChunk(tile: PreparedTile, cx: number, cz: number, height: HeightPatch, options: ChunkOptions): ChunkData {
+/**
+ * @param natural the bare ground, before any street was built on it
+ * @param profiles the tile's streets, levelled by `gradeStreets`
+ */
+export function buildChunk(tile: PreparedTile, cx: number, cz: number, natural: Ground, profiles: readonly Profile[], options: ChunkOptions): ChunkData {
   const rect = chunkRect(tile, cx, cz);
   const field = fieldFor(tile, rect, options.cells);
+  const height = gradeGround(tile.streets, profiles, rect, options.cells, natural);
   const cover = coverFor(tile, rect, options.coverSize, false);
 
   const sinks = houseSinks();
@@ -98,12 +108,13 @@ export function buildChunk(tile: PreparedTile, cx: number, cz: number, height: H
   buildShore(tile, rect, height, cover, sinks.trim);
 
   const furniture = furnish(tile, rect, field, height, cover, sinks.signs);
+  const { paint, zebras } = buildPaint(tile, tile.junctions, rect, height);
   return {
-    terrain: buildTerrain(rect, height, options.terrainCells, field).build(),
+    terrain: buildTerrain(field, height).build(),
     cover: cover.data,
     coverSize: options.coverSize,
     surface: buildSurface(field, height).build(),
-    paint: buildPaint(tile, tile.junctions, rect, height).build(),
+    paint: paint.build(),
     walls: sinks.walls.build(),
     roofs: sinks.roofs.build(),
     trim: sinks.trim.build(),
@@ -111,13 +122,15 @@ export function buildChunk(tile: PreparedTile, cx: number, cz: number, height: H
     balconies: new Float32Array(sinks.balconies),
     ...furniture,
     signs: sinks.signs,
+    zebras: new Float32Array(zebras.flatMap(({ at, direction, halfM }) => [...at, ...direction, halfM])),
+    underfoot: field.underfoot(height),
     solids: houses.map(({ source: { rings, heightM, minHeightM } }) => ({ rings, heightM, minHeightM })),
   };
 }
 
 export function chunkBuffers(chunk: ChunkData): ArrayBuffer[] {
-  const { terrain, surface, paint, walls, roofs, trim, ponds, cover, balconies, trees, lamps, signals, posts } = chunk;
-  return [...[terrain, surface, paint, walls, roofs, trim, ponds].flatMap(buffersOf), ...[cover, balconies, trees, lamps, signals, posts].map((a) => a.buffer as ArrayBuffer)];
+  const { terrain, surface, paint, walls, roofs, trim, ponds, cover, balconies, trees, lamps, signals, posts, zebras, underfoot } = chunk;
+  return [...[terrain, surface, paint, walls, roofs, trim, ponds].flatMap(buffersOf), ...[cover, balconies, trees, lamps, signals, posts, zebras].map((a) => a.buffer as ArrayBuffer), ...gridBuffers(underfoot)];
 }
 
 /** Houses this small vanish into their neighbours on the skyline. */
@@ -126,7 +139,7 @@ const BLOCK_CHUNKS = CHUNKS / BLOCKS;
 const BLOCK_TERRAIN = 8;
 
 /** A quarter of a tile as seen from a distance: simple houses on coarse ground with the streets painted on. */
-export function buildBlock(tile: PreparedTile, bx: number, bz: number, height: HeightPatch, coverSize: number): BlockData {
+export function buildBlock(tile: PreparedTile, bx: number, bz: number, height: Ground, coverSize: number): BlockData {
   const rect = chunkRect(tile, bx, bz, BLOCKS);
   const cover = coverFor(tile, rect, coverSize, true);
   const sinks = houseSinks();
@@ -139,7 +152,7 @@ export function buildBlock(tile: PreparedTile, bx: number, bz: number, height: H
       const [cx, cz] = [bx * BLOCK_CHUNKS + i, bz * BLOCK_CHUNKS + j];
       const cell = cellOf(tile, cx, cz);
       const part = chunkRect(tile, cx, cz);
-      ground(terrain, part, rect, height, BLOCK_TERRAIN, () => 0.35, cell);
+      distantGround(terrain, part, rect, height, BLOCK_TERRAIN, cell);
       for (const house of tile.houses) {
         if (house.source.areaM2 < SKYLINE_MIN_M2 || !belongsTo(house, part)) continue;
         const [w, r] = [sinks.walls.count, sinks.roofs.count];
@@ -180,30 +193,23 @@ function coverFor(tile: PreparedTile, rect: Rect, size: number, painted: boolean
   return cover;
 }
 
-/** A square of terrain. `sink` takes uv and, on the skyline, a cell. */
-function ground(sink: MeshSink, part: Rect, whole: Rect, height: HeightPatch, cells: number, drop: (at: Point) => number, extra: readonly number[] = []): void {
+/** Skyline ground: `sink` takes uv and a cell. It lies a little low, so it never shows through the street-level kind. */
+function distantGround(sink: MeshSink, part: Rect, whole: Rect, height: Ground, cells: number, cell: readonly number[]): void {
   const start = sink.count;
   for (let j = 0; j <= cells; j += 1) {
     for (let i = 0; i <= cells; i += 1) {
       const x = part.x0 + ((part.x1 - part.x0) * i) / cells;
       const z = part.z0 + ((part.z1 - part.z0) * j) / cells;
       const [nx, ny, nz] = height.normal(x, z);
-      sink.vertex(x, height.at(x, z) - drop([x, z]), z, nx, ny, nz, (x - whole.x0) / (whole.x1 - whole.x0), (z - whole.z0) / (whole.z1 - whole.z0), ...extra);
+      sink.vertex(x, height.at(x, z) - 0.35, z, nx, ny, nz, (x - whole.x0) / (whole.x1 - whole.x0), (z - whole.z0) / (whole.z1 - whole.z0), ...cell);
     }
   }
   const at = (i: number, j: number): number => start + j * (cells + 1) + i;
   for (let j = 0; j < cells; j += 1) for (let i = 0; i < cells; i += 1) sink.quad(at(i, j), at(i, j + 1), at(i + 1, j + 1), at(i + 1, j));
 }
 
-function buildTerrain(rect: Rect, height: HeightPatch, cells: number, field: StreetField): MeshSink {
-  const sink = new MeshSink({ uv: { size: 2, kind: 'float' } });
-  // Ducks under the streets, so a crease in the hillside never cuts through the asphalt.
-  ground(sink, rect, rect, height, cells, (at) => (field.read(field.walk, at, 1) < 0 ? 0.3 : field.read(field.path, at, 1) < -0.4 ? 0.1 : 0));
-  return sink;
-}
-
 /** Quay walls where the city meets the river, sloping banks where nature does. */
-function buildShore(tile: LocalTile, rect: Rect, height: HeightPatch, cover: CoverageMap, trim: MeshSink): void {
+function buildShore(tile: LocalTile, rect: Rect, height: Ground, cover: CoverageMap, trim: MeshSink): void {
   const STONE = rgb('#8f8878');
   const COPING = rgb('#c4bba9');
   const SAND = rgb('#cdb78c');
@@ -242,7 +248,7 @@ function buildShore(tile: LocalTile, rect: Rect, height: HeightPatch, cover: Cov
   }
 }
 
-function buildPonds(tile: LocalTile, rect: Rect, height: HeightPatch): MeshSink {
+function buildPonds(tile: LocalTile, rect: Rect, height: Ground): MeshSink {
   const sink = new MeshSink();
   for (const { rings, open } of tile.water) {
     const box = boundsOf(rings[0]!);
@@ -262,7 +268,7 @@ const dice = ([x, z]: Point, salt: number): number => {
   return h - Math.floor(h);
 };
 
-function furnish(tile: PreparedTile, rect: Rect, field: StreetField, height: HeightPatch, cover: CoverageMap, signs: SignSpec[]): Pick<ChunkData, 'trees' | 'lamps' | 'signals' | 'junctions' | 'posts'> {
+function furnish(tile: PreparedTile, rect: Rect, field: StreetField, height: Ground, cover: CoverageMap, signs: SignSpec[]): Pick<ChunkData, 'trees' | 'lamps' | 'signals' | 'junctions' | 'posts'> {
   const trees: number[] = [];
   const lamps: number[] = [];
   const signals: number[] = [];

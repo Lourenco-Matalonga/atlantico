@@ -3,8 +3,9 @@
  * water and names for the game, and built geometry for the scene, nearest first.
  */
 import { cellOf, chunkRect, type BlockData, type ChunkData, type ChunkOptions } from './chunkBuilder';
-import { BLOCK_PATCH, CHUNK_PATCH, type TileSummary } from './cityProtocol';
+import { BLOCK_PATCH, CHUNK_PATCH, TILE_PATCH, type TileSummary } from './cityProtocol';
 import type { CityWorker } from './cityWorker';
+import { bridgeFeet } from './bridges';
 import { DEM_TILE_PX, type DemLoader } from './demLoader';
 import { METERS_PER_DEG_LAT, METERS_PER_DEG_LNG } from './geoPhysics';
 import { BLOCKS, CHUNKS, PATCH_MARGIN, nearestOnLine, tileFrame, type Point, type Rect } from './localTile';
@@ -12,6 +13,8 @@ import { DATA_ZOOM, readTileTemplate, tileAt, type NamedStreet, type TileId } fr
 import { RoadNetwork } from './roads';
 import type { SignSheet } from './signPainter';
 import { SignalMap } from './signals';
+import { CrossingMap, crossingsOf, polesOf } from './streetFurniture';
+import { SurfaceMap } from './surfaceMap';
 import type { LngLat } from './types';
 import { WallMap } from './walls';
 import { WaterMap } from './water';
@@ -55,6 +58,8 @@ interface Tile {
   summary: TileSummary | null;
   loading: boolean;
   retryAt: number;
+  /** Its streets have been levelled in the worker, so its chunks can be built. */
+  graded: 'no' | 'asked' | 'yes';
 }
 
 interface Piece {
@@ -69,9 +74,13 @@ type State = 'building' | 'built';
 
 export class CityStream {
   readonly roads = new RoadNetwork();
+  readonly walks = new RoadNetwork();
   readonly walls = new WallMap();
   readonly water = new WaterMap();
   readonly signals = new SignalMap();
+  readonly crossings = new CrossingMap();
+  /** Everything underfoot that has been built. */
+  readonly surface = new SurfaceMap();
 
   private readonly tiles = new Map<string, Tile>();
   private readonly chunks = new Map<string, State>();
@@ -81,13 +90,24 @@ export class CityStream {
   private jobs = 0;
   private disposed = false;
   private failedAt = 0;
+  /** Heights are being worked out a little every frame: worth coming back at once. */
+  private waiting = false;
 
   constructor(
     private readonly worker: CityWorker,
     private readonly dem: DemLoader,
     private readonly budget: StreamBudget,
     private readonly sink: CitySink,
-  ) {}
+  ) {
+    const { piers, towers } = bridgeFeet();
+    this.walls.add(towers, 'bridges');
+    this.walls.addPoles(piers, 'bridges');
+  }
+
+  /** There is more to do before anything can be built; update again next frame. */
+  get isWaiting(): boolean {
+    return this.waiting;
+  }
 
   /** Something to stand on has been built. */
   get isReady(): boolean {
@@ -109,6 +129,7 @@ export class CityStream {
   /** @param detail false from high above, where street furniture is not worth building */
   update(focus: LngLat, detail: boolean): void {
     const { detailM, skylineM } = this.budget;
+    this.waiting = false;
     this.loadTiles(focus, Math.max(detailM, skylineM));
     this.feedStreets(focus);
     this.evict(focus);
@@ -163,7 +184,7 @@ export class CityStream {
         const key = `${id.x}/${id.y}`;
         let tile = this.tiles.get(key);
         if (!tile) {
-          tile = { id, ...tileFrame(id), summary: null, loading: false, retryAt: 0 };
+          tile = { id, ...tileFrame(id), summary: null, loading: false, retryAt: 0, graded: 'no' };
           const distance = distanceTo({ x0: 0, z0: 0, x1: tile.widthM, z1: tile.depthM }, local(tile.origin, focus));
           if (distance > reachM) continue;
           this.tiles.set(key, tile);
@@ -211,6 +232,7 @@ export class CityStream {
     let adding = fresh;
     if (this.streetTiles.size + fresh.length > MAX_STREET_TILES) {
       this.roads.clear();
+      this.walks.clear();
       this.streetTiles.clear();
       adding = near;
     }
@@ -218,6 +240,7 @@ export class CityStream {
       this.streetTiles.add(key);
       // Driveways and car parks are for the player, not for traffic.
       this.roads.add(summary!.streets.filter(({ kind }) => kind !== 'service'));
+      this.walks.add(summary!.walks);
     }
   }
 
@@ -229,6 +252,8 @@ export class CityStream {
       if (state === 'building' || chunks.has(key)) continue;
       this.chunks.delete(key);
       this.walls.remove(key);
+      this.crossings.delete(key);
+      this.surface.delete(key);
       this.sink.removeChunk(key);
     }
     const blocks = keep(this.piecesAround(focus, BLOCKS, skylineM + LINGER_M * 3));
@@ -241,7 +266,7 @@ export class CityStream {
     for (const [key, tile] of this.tiles) {
       if (tile.loading || Math.max(Math.abs(tile.id.x - home.x), Math.abs(tile.id.y - home.y)) <= 1) continue;
       // A piece of it may still be on the bench.
-      if ([...this.chunks, ...this.blocks].some(([piece, state]) => state === 'building' && piece.startsWith(`${key}/`))) continue;
+      if ([...this.chunks, ...this.blocks].some(([piece, state]) => state === 'building' && piece.startsWith(`${key}/`)) || tile.graded === 'asked') continue;
       this.tiles.delete(key);
       this.water.delete(key);
       this.signals.delete(key);
@@ -270,14 +295,43 @@ export class CityStream {
 
   private heights({ id }: Tile, x: number, z: number, across: number, size: number): Float32Array | null {
     const side = DEM_TILE_PX / across;
-    return this.dem.patch(id.x * DEM_TILE_PX + x * side - PATCH_MARGIN, id.y * DEM_TILE_PX + z * side - PATCH_MARGIN, size);
+    const heights = this.dem.patch(id.x * DEM_TILE_PX + x * side - PATCH_MARGIN, id.y * DEM_TILE_PX + z * side - PATCH_MARGIN, size);
+    if (!heights) this.waiting = true;
+    return heights;
+  }
+
+  /** Level a tile's streets as one network, so neighbouring chunks agree about every one of them. */
+  private grade(tile: Tile): void {
+    if (tile.graded !== 'no') return;
+    const heights = this.heights(tile, 0, 0, 1, TILE_PATCH);
+    if (!heights) return;
+    tile.graded = 'asked';
+    this.jobs += 1;
+    this.worker.run('grade', { id: tile.id, heights }, [heights.buffer]).then(
+      () => {
+        this.jobs -= 1;
+        tile.graded = 'yes';
+      },
+      (error: unknown) => {
+        this.jobs -= 1;
+        tile.graded = 'no';
+        if (!this.disposed) console.warn('[porto] streets:', error);
+      },
+    );
   }
 
   private buildChunk({ key, tile, x, z }: Piece): void {
+    if (tile.graded !== 'yes') {
+      this.grade(tile);
+      return;
+    }
     const heights = this.heights(tile, x, z, CHUNKS, CHUNK_PATCH);
     if (!heights) return;
     this.build(this.chunks, key, this.worker.run('chunk', { id: tile.id, cx: x, cz: z, heights, options: this.budget.chunk }, [heights.buffer]), (chunk) => {
       this.walls.add(chunk.solids, key);
+      this.walls.addPoles(polesOf(chunk, tile.origin), key);
+      this.crossings.set(key, crossingsOf(chunk, tile.origin));
+      this.surface.set(key, tile.origin, chunkRect(tile, x, z), chunk.underfoot);
       this.sink.addChunk(key, tile.origin, cellOf(tile, x, z), chunk);
     });
   }

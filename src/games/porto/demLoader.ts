@@ -1,9 +1,12 @@
 /**
- * Porto and Gaia's real hills: AWS Terrarium elevation tiles, decoded, smoothed and cached.
+ * Porto and Gaia's real hills: AWS Terrarium elevation tiles, decoded, stripped of their buildings and cached.
  *
- * Heights live on a lattice of tile-pixel corners about 7 m apart. The terrain mesh, the roads,
- * the houses and the wheels all read that one lattice, so nothing floats and nothing sinks.
+ * The source is a radar picture of the city from above: it sees roofs, not streets, so every dense
+ * block is a plateau and every courtyard a pit. What people drive on is the ground beneath. Heights
+ * live on a lattice of tile-pixel corners about 7 m apart; streets are then graded on top of it
+ * (see `grading.ts`), and the meshes and the wheels both read the result.
  */
+import { levelAtAbutments } from './bridges';
 import { METERS_PER_DEG_LAT, METERS_PER_DEG_LNG, clamp } from './geoPhysics';
 import type { LngLat } from './types';
 
@@ -20,6 +23,8 @@ export const LAND_FLOOR_M = 1.6;
 const MAX_TILES = 48;
 const RETRY_MS = 6000;
 const NORMAL_STEP_M = 6;
+/** The filter works on the game's own thread, so it takes turns with the picture. */
+const WORK_MS = 6;
 
 /** `(R × 256 + G + B / 256) − 32768` for every RGBA pixel. */
 export function decodeTerrarium(rgba: ArrayLike<number>): Float32Array {
@@ -49,25 +54,161 @@ export function lngLatToDemPixel([lng, lat]: LngLat): readonly [x: number, y: nu
   return [((lng + 180) / 360) * WORLD_PX, ((1 - Math.asinh(Math.tan(phi)) / Math.PI) / 2) * WORLD_PX];
 }
 
+/** Where a position on that lattice is on the map. */
+export function demPixelToLngLat(x: number, y: number): LngLat {
+  return [(x / WORLD_PX) * 360 - 180, (Math.atan(Math.sinh(Math.PI * (1 - (2 * y) / WORLD_PX))) * 180) / Math.PI];
+}
+
 interface DemTile {
   /** Raw heights at pixel centres. */
   pixels: Float32Array;
-  /** Smoothed heights at pixel corners, 257 × 257, NaN until first asked for. */
-  lattice: Float32Array;
   usedAt: number;
 }
 
 export type FetchPixels = (x: number, y: number, signal: AbortSignal) => Promise<Float32Array>;
 
-const LATTICE = DEM_TILE_PX + 1;
-/** Binomial weights over the four pixels either side of a corner: melts the data's stair-steps. */
-const KERNEL = [0.125, 0.375, 0.375, 0.125] as const;
+// ------------------------------------------------------------------------------ bare earth
+
+/** One pixel at Porto's latitude, metres. */
+const PIXEL_M = 7.19;
+/** Anything that rises and falls again within this reach either way is a building, not a hill. */
+const ROOF_REACH_PX = 5;
+/** Then a wide Gaussian: radar noise and the patchwork of blocks go, the valleys stay. */
+const SIGMA_M = 62;
+const SIGMA_PX = SIGMA_M / PIXEL_M;
+const BLUR_PX = Math.ceil(SIGMA_PX * 3);
+/** Pixels the filter reads beyond the square it answers for. */
+export const BARE_EARTH_MARGIN = ROOF_REACH_PX * 2 + BLUR_PX;
+
+/** The river and the sea read as 2–2.6 m in this data. */
+const WET_M = 2.9;
+/** The radar smears the bank over the water: the true quayside begins this far in from the water it sees. */
+const QUAY_REACH_M = 45;
+const QUAY_M = 5;
+
+/** The waterside streets climb gently for this far; then come the cliffs. */
+const BANK_M = 60;
+const BANK_GRADE = 0.2;
+const CLIFF_GRADE = 0.5;
+
+/**
+ * The highest ground believable this far from the water. Porto stands on cliffs, and any blur wide
+ * enough to flatten its roofs also spills those cliffs over the quays at their feet. This keeps the
+ * waterfront down at the water, and the slope the blur made of the cliff behind the streets there.
+ */
+export function bankCeiling(fromWaterM: number): number {
+  const inland = Math.max(0, fromWaterM - QUAY_REACH_M);
+  return QUAY_M + BANK_GRADE * Math.min(BANK_M, inland) + CLIFF_GRADE * Math.max(0, inland - BANK_M);
+}
+
+/** The lower of two heights, with the corner between them rounded off. */
+function gentleMin(a: number, b: number, softness: number): number {
+  const near = Math.max(0, softness - Math.abs(a - b)) / softness;
+  return Math.min(a, b) - near * near * softness * 0.25;
+}
+
+/** Squared distance in pixels from each middle corner to the nearest water, Infinity when none is in the square. */
+function toWater(raw: Float32Array, side: number, across: number): Float64Array {
+  const down = new Float64Array(side * across).fill(Infinity);
+  const out = new Float64Array(across * across).fill(Infinity);
+  for (let x = 0; x < side; x += 1) {
+    for (let y = 0; y < side; y += 1) {
+      if (raw[y * side + x]! >= WET_M) continue;
+      for (let j = 0; j < across; j += 1) down[j * side + x] = Math.min(down[j * side + x]!, (BARE_EARTH_MARGIN + j - y - 0.5) ** 2);
+    }
+  }
+  for (let j = 0; j < across; j += 1) {
+    for (let x = 0; x < side; x += 1) {
+      const fall = down[j * side + x]!;
+      if (fall === Infinity) continue;
+      for (let i = 0; i < across; i += 1) out[j * across + i] = Math.min(out[j * across + i]!, fall + (BARE_EARTH_MARGIN + i - x - 0.5) ** 2);
+    }
+  }
+  return out;
+}
+
+/** Half of a symmetric kernel for corners, which lie half a pixel off the centres on either side. */
+const BLUR = ((): Float64Array => {
+  const half = Float64Array.from({ length: BLUR_PX }, (_, k) => Math.exp(-((k + 0.5) ** 2) / (2 * SIGMA_PX ** 2)));
+  const total = half.reduce((sum, w) => sum + w, 0) * 2;
+  return half.map((w) => w / total);
+})();
+
+/** Running lowest (or highest) value along one axis of a square, `reach` either way. */
+function extreme(values: Float32Array, side: number, reach: number, step: number, line: number, pick: (a: number, b: number) => number): Float32Array {
+  const out = new Float32Array(values.length);
+  for (let j = 0; j < side; j += 1) {
+    for (let i = 0; i < side; i += 1) {
+      const at = j * line + i * step;
+      let best = values[at]!;
+      for (let k = Math.max(-reach, -i); k <= Math.min(reach, side - 1 - i); k += 1) best = pick(best, values[at + k * step]!);
+      out[at] = best;
+    }
+  }
+  return out;
+}
+
+/**
+ * The ground under a square of rooftops.
+ *
+ * A morphological opening (lowest within reach, then highest of those) slices off everything
+ * narrower than a city block and leaves a plain slope exactly as it was; the Gaussian after it
+ * melts what steps remain.
+ *
+ * @param raw heights at pixel centres, `(size + 2 × BARE_EARTH_MARGIN)²`
+ * @returns heights at the `(size + 1)²` pixel corners in the middle
+ */
+export function bareEarth(raw: Float32Array, size: number): Float32Array {
+  const side = size + 2 * BARE_EARTH_MARGIN;
+  // The sea floor and the river bed are not ground anyone stands on, and must not drag the quays down.
+  let ground: Float32Array = raw.map((height) => Math.max(LAND_FLOOR_M, height));
+  for (const pick of [Math.min, Math.max]) {
+    ground = extreme(ground, side, ROOF_REACH_PX, 1, side, pick);
+    ground = extreme(ground, side, ROOF_REACH_PX, side, 1, pick);
+  }
+  const across = size + 1;
+  const rows = new Float64Array(side * across);
+  for (let y = 0; y < side; y += 1) {
+    for (let i = 0; i < across; i += 1) {
+      const at = y * side + BARE_EARTH_MARGIN + i;
+      let sum = 0;
+      for (let k = 0; k < BLUR_PX; k += 1) sum += BLUR[k]! * (ground[at + k]! + ground[at - 1 - k]!);
+      rows[y * across + i] = sum;
+    }
+  }
+  const water = toWater(raw, side, across);
+  const out = new Float32Array(across * across);
+  for (let j = 0; j < across; j += 1) {
+    for (let i = 0; i < across; i += 1) {
+      const at = (BARE_EARTH_MARGIN + j) * across + i;
+      let sum = 0;
+      for (let k = 0; k < BLUR_PX; k += 1) sum += BLUR[k]! * (rows[at + k * across]! + rows[at - (1 + k) * across]!);
+      out[j * across + i] = Math.max(LAND_FLOOR_M, gentleMin(sum, bankCeiling(Math.sqrt(water[j * across + i]!) * PIXEL_M), 6));
+    }
+  }
+  return out;
+}
+
+/** The lattice is filtered in squares this size, as they are asked for. */
+const SQUARE = 64;
+
+interface Square {
+  /** `(SQUARE + 1)²` corners. */
+  corners: Float32Array;
+  /** Every tile the filter reads had arrived; until then the edges are guesses. */
+  final: boolean;
+  /** Tile count when an unfinished square was last worked out. */
+  tiles: number;
+}
 
 export class DemLoader {
   private readonly tiles = new Map<string, DemTile>();
+  private readonly squares = new Map<string, Square>();
   private readonly pending = new Map<string, number>();
   private readonly abort = new AbortController();
   private clock = 0;
+  private arrivals = 0;
+  private restUntil = 0;
 
   /**
    * @param fetchPixels swapped out in tests
@@ -108,34 +249,69 @@ export class DemLoader {
     if (this.tiles.size >= MAX_TILES) {
       const [oldest] = [...this.tiles].reduce((a, b) => (b[1].usedAt < a[1].usedAt ? b : a));
       this.tiles.delete(oldest);
+      // Its finished squares stay true; there are just never more than the tiles could fill.
+      if (this.squares.size > MAX_TILES * (DEM_TILE_PX / SQUARE) ** 2) this.squares.clear();
     }
-    this.tiles.set(`${tx}/${ty}`, { pixels, lattice: new Float32Array(LATTICE * LATTICE).fill(NaN), usedAt: (this.clock += 1) });
-    // Neighbours can now see across the shared edge.
-    for (let dx = -1; dx <= 1; dx += 1) for (let dy = -1; dy <= 1; dy += 1) this.tiles.get(`${tx + dx}/${ty + dy}`)?.lattice.fill(NaN);
+    this.tiles.set(`${tx}/${ty}`, { pixels, usedAt: (this.clock += 1) });
+    this.arrivals += 1;
+  }
+
+  /** The filtered square at a position counted in squares, or null while its own tile is in flight. */
+  private square(sx: number, sy: number): Square | null {
+    const key = `${sx}/${sy}`;
+    const known = this.squares.get(key);
+    if (known?.final) return known;
+    const [left, top] = [sx * SQUARE, sy * SQUARE];
+    if (!this.request(Math.floor(left / DEM_TILE_PX), Math.floor(top / DEM_TILE_PX))) return known ?? null;
+    if (known?.tiles === this.arrivals) return known;
+
+    const final = this.hasAround(left, top, SQUARE);
+    const side = SQUARE + 2 * BARE_EARTH_MARGIN;
+    const raw = new Float32Array(side * side);
+    for (let j = 0; j < side; j += 1) for (let i = 0; i < side; i += 1) raw[j * side + i] = this.pixel(left - BARE_EARTH_MARGIN + i, top - BARE_EARTH_MARGIN + j, left, top);
+    const corners = bareEarth(raw, SQUARE);
+    for (let j = 0; j <= SQUARE; j += 1) {
+      for (let i = 0; i <= SQUARE; i += 1) {
+        const at = j * (SQUARE + 1) + i;
+        corners[at] = levelAtAbutments(...demPixelToLngLat(left + i, top + j), corners[at]!);
+      }
+    }
+    const square = { corners, final, tiles: this.arrivals };
+    this.squares.set(key, square);
+    return square;
+  }
+
+  /** Has every tile the filter reads for a square of lattice arrived? Asks for those that have not. */
+  private hasAround(left: number, top: number, size: number, ask = false): boolean {
+    let all = true;
+    const tileOf = (pixel: number): number => Math.floor(pixel / DEM_TILE_PX);
+    for (let tx = tileOf(left - BARE_EARTH_MARGIN); tx <= tileOf(left + size + BARE_EARTH_MARGIN - 1); tx += 1) {
+      for (let ty = tileOf(top - BARE_EARTH_MARGIN); ty <= tileOf(top + size + BARE_EARTH_MARGIN - 1); ty += 1) {
+        if (!(ask ? this.request(tx, ty) : this.tiles.has(`${tx}/${ty}`))) all = false;
+      }
+    }
+    return all;
   }
 
   /** Height at a lattice corner, or null while its tile is in flight. */
   private corner(i: number, j: number): number | null {
-    const tx = Math.floor(i / DEM_TILE_PX);
-    const ty = Math.floor(j / DEM_TILE_PX);
-    const tile = this.request(tx, ty);
-    if (!tile) return null;
-    const at = (j - ty * DEM_TILE_PX) * LATTICE + (i - tx * DEM_TILE_PX);
-    const known = tile.lattice[at]!;
-    if (known === known) return known;
-    let sum = 0;
-    for (let b = 0; b < 4; b += 1) for (let a = 0; a < 4; a += 1) sum += KERNEL[a]! * KERNEL[b]! * this.pixel(tile, tx, ty, i - 2 + a, j - 2 + b);
-    return (tile.lattice[at] = Math.max(LAND_FLOOR_M, sum));
+    const [sx, sy] = [Math.floor(i / SQUARE), Math.floor(j / SQUARE)];
+    return this.square(sx, sy)?.corners[(j - sy * SQUARE) * (SQUARE + 1) + (i - sx * SQUARE)] ?? null;
   }
 
-  private pixel(home: DemTile, homeX: number, homeY: number, px: number, py: number): number {
+  /** A raw height. Where the neighbour has not arrived, the slope at the edge of what has carries on. */
+  private pixel(px: number, py: number, homePx: number, homePy: number): number {
     const tx = Math.floor(px / DEM_TILE_PX);
     const ty = Math.floor(py / DEM_TILE_PX);
-    const tile = tx === homeX && ty === homeY ? home : this.tiles.get(`${tx}/${ty}`);
+    const tile = this.tiles.get(`${tx}/${ty}`);
     if (tile) return tile.pixels[(py - ty * DEM_TILE_PX) * DEM_TILE_PX + (px - tx * DEM_TILE_PX)]!;
-    const x = clamp(px - homeX * DEM_TILE_PX, 0, DEM_TILE_PX - 1);
-    const y = clamp(py - homeY * DEM_TILE_PX, 0, DEM_TILE_PX - 1);
-    return home.pixels[y * DEM_TILE_PX + x]!;
+    const [hx, hy] = [Math.floor(homePx / DEM_TILE_PX), Math.floor(homePy / DEM_TILE_PX)];
+    const home = this.tiles.get(`${hx}/${hy}`)!;
+    const x = px - hx * DEM_TILE_PX;
+    const y = py - hy * DEM_TILE_PX;
+    const [ex, ey] = [clamp(x, 0, DEM_TILE_PX - 1), clamp(y, 0, DEM_TILE_PX - 1)];
+    const at = (a: number, b: number): number => home.pixels[clamp(b, 0, DEM_TILE_PX - 1) * DEM_TILE_PX + clamp(a, 0, DEM_TILE_PX - 1)]!;
+    return 2 * at(ex, ey) - at(2 * ex - x, 2 * ey - y);
   }
 
   /** Ground height in metres above the sea, or null while the tile there is in flight. */
@@ -167,14 +343,24 @@ export class DemLoader {
 
   /**
    * A square of lattice corners, `(size + 1)²`, for building geometry elsewhere. Null until every
-   * tile it touches, including the neighbours its smoothing reads, has arrived.
+   * tile it touches, including the neighbours its filter reads, has arrived, and while a large one
+   * is still being worked out a few milliseconds at a time: ask again next frame.
    */
   patch(i0: number, j0: number, size: number): Float32Array | null {
-    let ready = true;
-    for (const i of [i0 - 2, i0 + size + 2]) {
-      for (const j of [j0 - 2, j0 + size + 2]) if (!this.request(Math.floor(i / DEM_TILE_PX), Math.floor(j / DEM_TILE_PX))) ready = false;
+    const [left, top] = [Math.floor(i0 / SQUARE), Math.floor(j0 / SQUARE)];
+    const [right, bottom] = [Math.floor((i0 + size) / SQUARE), Math.floor((j0 + size) / SQUARE)];
+    if (!this.hasAround(left * SQUARE, top * SQUARE, (Math.max(right - left, bottom - top) + 1) * SQUARE, true)) return null;
+    const started = performance.now();
+    for (let sy = top; sy <= bottom; sy += 1) {
+      for (let sx = left; sx <= right; sx += 1) {
+        if (this.squares.get(`${sx}/${sy}`)?.final) continue;
+        if (started < this.restUntil || performance.now() - started > WORK_MS) {
+          this.restUntil = Math.max(this.restUntil, performance.now() + WORK_MS);
+          return null;
+        }
+        this.square(sx, sy);
+      }
     }
-    if (!ready) return null;
     const side = size + 1;
     const out = new Float32Array(side * side);
     for (let j = 0; j < side; j += 1) for (let i = 0; i < side; i += 1) out[j * side + i] = this.corner(i0 + i, j0 + j) ?? LAND_FLOOR_M;
@@ -184,6 +370,7 @@ export class DemLoader {
   dispose(): void {
     this.abort.abort();
     this.tiles.clear();
+    this.squares.clear();
     this.pending.clear();
   }
 }

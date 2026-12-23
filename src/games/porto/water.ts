@@ -1,7 +1,7 @@
 /** The Douro and the Atlantic as places nobody can drive or walk into. Bridges pass overhead. */
-import { METERS_PER_DEG_LAT, METERS_PER_DEG_LNG } from './geoPhysics';
+import { METERS_PER_DEG_LAT, METERS_PER_DEG_LNG, type SlideResult } from './geoPhysics';
 import type { LngLat } from './types';
-import { WallMap, type SlideResult } from './walls';
+import { WallMap } from './walls';
 
 /** Taller than any hop, lower than the lowest bridge deck. */
 const SHORE_HEIGHT_M = 4;
@@ -70,7 +70,8 @@ export class WaterMap {
 
   /** Slide a body along the shore instead of into the water. */
   slide(from: LngLat, to: LngLat, aboveGroundM: number, radiusM?: number): SlideResult {
-    return this.shore.slide(from, to, aboveGroundM, radiusM);
+    const past = this.shore.slide(from, to, aboveGroundM, radiusM);
+    return past.hit ? { ...past, hit: { ...past.hit, kind: 'water' } } : past;
   }
 
   /** Nearest dry spot within reach, or null: for anyone set down in the river. */

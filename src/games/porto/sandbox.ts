@@ -4,7 +4,7 @@
  * happened as events, which the engine turns into pictures and sound.
  */
 import { fireShot, getGear, nextGear, type ShotTarget } from './combat';
-import { bearingBetween, bearingDelta, clamp, createScooter, metersBetween, offsetMeters, stepScooter, travel, type GeoScooterState } from './geoPhysics';
+import { bearingBetween, bearingDelta, clamp, createScooter, metersBetween, offsetMeters, stepScooter, travel, type GeoScooterState, type Obstruction } from './geoPhysics';
 import { HeistDesk, type HeistOffer } from './heists';
 import { SPRINT_SPEED_MS, stepOnFoot } from './onFoot';
 import { BUST_FINE_EUR, PoliceForce, Wanted, cruisersFor, hitCruiser, type Cruiser } from './police';
@@ -12,7 +12,7 @@ import { Traffic, hitStreetVehicle, type StreetVehicle } from './traffic';
 import type { GearId, LngLat, Look, SandboxHud, VehicleId } from './types';
 import { distanceToVehicle, findContact, getVehicle, reachableVehicle, stepIn, stepOut, type Vehicle } from './vehicles';
 import { disguiseRelief } from './wardrobe';
-import { positionOf, type World } from './world';
+import { NO_KNOCK, applyKnock, isKnocked, metresTo, movedTo, positionOf, type Knock, type World } from './world';
 
 const DEG = Math.PI / 180;
 /** Height of a gun barrel above the road. */
@@ -25,6 +25,18 @@ const BUST_HOLD_S = 1.2;
 /** How long the arm stays up after a shot. */
 export const AIM_SECONDS = 0.7;
 const PERSON_KG = 85;
+/** Nobody moves further than this between two looks at who is touching whom. */
+const PLAYER_STEP_S = 1 / 60;
+const CITY_STEP_S = 1 / 30;
+/** Cars give back this much of a blow on top of sharing it out. */
+const BOUNCE = 0.3;
+/** Slower than this, a bumper only nudges people aside. */
+const KNOCK_DOWN_MS = 2.4;
+/** Panels rubbing together this fast throw sparks, this often. */
+const SCRAPE_MS = 2.5;
+const SCRAPE_EVERY_S = 0.09;
+/** A person hit by a car slides no faster than this. */
+const THROWN_MS = 5;
 
 export interface SandboxInput {
   /** Driving: gas and brake. On foot: away from and towards the camera. 0..1 */
@@ -47,7 +59,11 @@ export interface SandboxInput {
 export type SandboxEvent =
   | { type: 'shot'; gear: GearId; from: LngLat; to: LngLat; fromM: number; toM: number; hit: 'vehicle' | 'wall' | null }
   | { type: 'stalled'; at: LngLat; elevationM: number; emp: boolean }
-  | { type: 'impact'; at: LngLat; elevationM: number; strength: number }
+  | { type: 'impact'; with: 'vehicle' | Obstruction; at: LngLat; elevationM: number; strength: number }
+  /** Panels grinding along each other. */
+  | { type: 'scrape'; at: LngLat; elevationM: number }
+  /** Somebody was knocked over. */
+  | { type: 'struck'; at: LngLat; elevationM: number; strength: number }
   | { type: 'honk'; distanceM: number }
   | { type: 'entered' }
   | { type: 'exited' }
@@ -76,10 +92,14 @@ interface Body {
   pose(): Readonly<GeoScooterState>;
   massKg: number;
   /** Velocity, metres per second east and north. */
-  velocity: readonly [number, number];
-  /** Move it and change its velocity, metres and metres per second east and north. */
-  react(move: readonly [number, number], kick: readonly [number, number], spin: number): void;
+  velocity(): Vector;
+  /** Push it aside, metres east and north. Returns how much of that the walls around it allowed, 0..1. */
+  shift(move: Vector): number;
+  /** Change its velocity, metres per second east and north, and set it turning, degrees per second. */
+  kick(change: Vector, spin: number): void;
 }
+
+type Vector = readonly [east: number, north: number];
 
 export class Sandbox {
   /** The player's body on foot, or the vehicle around them. */
@@ -103,7 +123,10 @@ export class Sandbox {
   private readonly owned = new Set<number>();
   private cooldownS = 0;
   private impactS = 0;
+  private scrapeS = 0;
   private heldS = 0;
+  /** Sideways slide and spin left over from a collision. */
+  private knock: Knock = NO_KNOCK;
 
   constructor({ start, look, cashEur, trafficSize }: SandboxOptions) {
     const nextId = (): number => (this.ids += 1);
@@ -140,6 +163,7 @@ export class Sandbox {
       this.traffic.park(car, pose);
       this.pose = stepOut(car.kind, pose, world.obstacles);
       this.car = null;
+      this.knock = NO_KNOCK;
       this.events.push({ type: 'exited' });
       return;
     }
@@ -156,6 +180,7 @@ export class Sandbox {
     this.owned.add(car.id);
     this.pose = stepIn(this.pose, pose);
     this.car = car;
+    this.knock = NO_KNOCK;
     this.events.push({ type: 'entered' });
   }
 
@@ -194,6 +219,7 @@ export class Sandbox {
 
   /** Straighten the player out on a street close by, with everyone else where they are. */
   nudgeTo(pose: GeoScooterState): void {
+    this.knock = NO_KNOCK;
     this.pose = { ...pose, distanceM: this.pose.distanceM };
   }
 
@@ -218,12 +244,8 @@ export class Sandbox {
       if (this.heldS <= 0) this.release(world);
       return;
     }
-    this.movePlayer(dt, input, world);
-    const { honks } = this.traffic.step(dt, { world, focus: this.pose, focusRadiusM: this.halfWidth(), viewBearing: input.viewBearing });
-    const here = positionOf(this.pose);
-    for (const at of honks) this.events.push({ type: 'honk', distanceM: metersBetween(here, at) });
-    this.stepPolice(dt, input, world);
-    this.collide(dt, world);
+    const rounds = Math.max(1, Math.ceil(dt / CITY_STEP_S - 1e-9));
+    for (let i = 0; i < rounds; i += 1) this.stepStreet(dt / rounds, i === 0 ? input : { ...input, jump: false }, world);
     this.shoot(dt, input, world);
     this.stepHeists(dt);
 
@@ -259,6 +281,20 @@ export class Sandbox {
 
   // --------------------------------------------------------------------- internals
 
+  /** Everything that moves, in strides short enough that nobody passes through anybody. */
+  private stepStreet(dt: number, input: SandboxInput, world: World): void {
+    const rounds = Math.max(1, Math.ceil(dt / PLAYER_STEP_S - 1e-9));
+    for (let i = 0; i < rounds; i += 1) {
+      this.movePlayer(dt / rounds, i === 0 ? input : { ...input, jump: false }, world);
+      if (i < rounds - 1) this.collide(dt / rounds, world);
+    }
+    const { honks } = this.traffic.step(dt, { world, focus: this.pose, focusRadiusM: this.halfWidth(), viewBearing: input.viewBearing });
+    const here = positionOf(this.pose);
+    for (const at of honks) this.events.push({ type: 'honk', distanceM: metersBetween(here, at) });
+    this.stepPolice(dt, input, world);
+    this.collide(dt / rounds, world);
+  }
+
   private newCar(kind: VehicleId): Vehicle {
     const car: Vehicle = { id: (this.ids += 1), kind, paint: getVehicle(kind).paints[0]!, loaded: false };
     this.owned.add(car.id);
@@ -279,6 +315,18 @@ export class Sandbox {
     this.pose = spec
       ? stepScooter(this.pose, { throttle, brake, steer, boost, hop: jump, handbrake: input.handbrake && !spec.open }, dt, world.ground, world.obstacles, spec.handling)
       : stepOnFoot(this.pose, { moveX: steer, moveY: throttle - brake, viewBearing, sprint: boost, jump, armed: this.gear !== 'unarmed' }, dt, world.ground, world.obstacles);
+    if (isKnocked(this.knock)) {
+      const slid = applyKnock(this.pose, this.knock, dt, world, spec?.handling.clearanceM ?? 0.45);
+      this.pose = slid.pose;
+      this.knock = slid.knock;
+    }
+    const { impact } = this.pose;
+    if (!impact || this.impactS > 0) return;
+    this.impactS = 0.3;
+    const { kind, speedMs, normal } = impact;
+    const reach = (spec?.halfWidthM ?? 0) + 0.2;
+    const at = offsetMeters(positionOf(this.pose), -normal[0] * reach, -normal[1] * reach);
+    this.events.push({ type: 'impact', with: kind, at, elevationM: this.pose.elevationM, strength: clamp(speedMs / 16, 0.15, 1) });
   }
 
   private reachable(): { car: Vehicle; pose: GeoScooterState; source: StreetVehicle | Cruiser } | null {
@@ -422,52 +470,103 @@ export class Sandbox {
 
   private collide(dt: number, world: World): void {
     this.impactS = Math.max(0, this.impactS - dt);
+    this.scrapeS = Math.max(0, this.scrapeS - dt);
     const player = this.playerBody(world);
     const cruisers = this.police.cruisers.map((c) => cruiserBody(c, world));
-    const street = this.traffic.vehicles.map((v) => ({ vehicle: v, body: streetBody(v, world) }));
-    for (const { vehicle, body } of street) {
-      const closing = bounce(player, body);
-      if (closing > 0 && this.car) this.crash(body, closing, vehicle.occupied);
+    const street = this.traffic.vehicles.map((vehicle) => ({ vehicle, body: streetBody(vehicle, world) }));
+    street.forEach(({ vehicle, body }, i) => {
+      this.meet(player, body, vehicle);
       for (const cruiser of cruisers) bounce(cruiser, body);
-    }
+      // Traffic keeps out of its own way until somebody shoves it.
+      if (isKnocked(vehicle.knock)) for (const other of street.slice(0, i)) bounce(body, other.body);
+    });
     cruisers.forEach((cruiser, i) => {
-      const closing = bounce(player, cruiser);
-      if (closing > 0 && this.car) this.crash(cruiser, closing, true);
+      this.meet(player, cruiser, null);
       for (const other of cruisers.slice(i + 1)) bounce(cruiser, other);
     });
+    this.runOver(world);
   }
 
-  private crash(other: Body, closing: number, offence: boolean): void {
-    if (closing < 3 || this.impactS > 0) return;
+  /** The player against one vehicle: what the blow does, how it looks and what it costs. */
+  private meet(player: Body, other: Body, civilian: StreetVehicle | null): void {
+    const met = bounce(player, other);
+    if (!met) return;
+    const { closingMs, rubbingMs, at } = met;
+    const { elevationM } = this.pose;
+    if (this.car && rubbingMs > SCRAPE_MS && this.scrapeS === 0) {
+      this.scrapeS = SCRAPE_EVERY_S;
+      this.events.push({ type: 'scrape', at, elevationM });
+    }
+    if (closingMs < 3 || this.impactS > 0) return;
     this.impactS = 0.3;
-    const from = positionOf(this.pose);
-    const to = positionOf(other.pose());
-    const at = travel(from, bearingBetween(from, to), metersBetween(from, to) / 2);
-    this.events.push({ type: 'impact', at, elevationM: this.pose.elevationM, strength: clamp(closing / 18, 0.15, 1) });
-    if (offence && closing > 7) this.wanted.addHeat(0.35);
+    this.events.push({ type: 'impact', with: 'vehicle', at, elevationM, strength: clamp(closingMs / 18, 0.15, 1) });
+    if (!this.car) return;
+    if (closingMs > 7 && (!civilian || civilian.occupied)) this.wanted.addHeat(0.35);
+    if (civilian?.occupied && civilian.honkS === 0) {
+      civilian.honkS = 3;
+      this.events.push({ type: 'honk', distanceM: 4 });
+    }
+  }
+
+  /** People in front of a moving bumper go down, and the police hear about it. */
+  private runOver(world: World): void {
+    if (!world.strike) return;
+    if (this.car && Math.abs(this.pose.speedMs) > KNOCK_DOWN_MS) {
+      for (const { at, elevationM } of world.strike(this.car.kind, this.pose)) {
+        this.events.push({ type: 'struck', at, elevationM, strength: clamp(Math.abs(this.pose.speedMs) / 16, 0.2, 1) });
+        this.wanted.raise(1);
+        const kept = 1 - PERSON_KG / (PERSON_KG + getVehicle(this.car.kind).massKg);
+        this.pose = { ...this.pose, speedMs: this.pose.speedMs * kept };
+      }
+    }
+    for (const { car, pose } of this.police.cruisers) if (Math.abs(pose.speedMs) > KNOCK_DOWN_MS) world.strike(car.kind, pose);
   }
 
   private playerBody(world: World): Body {
-    const heading = this.pose.bearingDeg * DEG;
-    const forward = [Math.sin(heading), Math.cos(heading)] as const;
     return {
       kind: this.car?.kind ?? null,
       pose: () => this.pose,
       massKg: this.car ? getVehicle(this.car.kind).massKg : PERSON_KG,
-      velocity: [forward[0] * this.pose.speedMs, forward[1] * this.pose.speedMs],
-      react: (move, kick) => {
-        const from = positionOf(this.pose);
-        const { at } = world.obstacles(from, offsetMeters(from, ...move), this.pose.elevationM);
-        const speedMs = this.car ? this.pose.speedMs + kick[0] * forward[0] + kick[1] * forward[1] : this.pose.speedMs;
-        this.pose = { ...this.pose, lng: at[0], lat: at[1], speedMs };
+      velocity: () => velocityOf(this.pose, this.knock),
+      shift: (move) => {
+        const past = shifted(this.pose, move, this.car?.kind ?? null, world);
+        this.pose = past.pose;
+        return past.share;
+      },
+      kick: ([east, north], spin) => {
+        const { knock } = this;
+        if (!this.car) {
+          const limit = Math.min(1, THROWN_MS / Math.max(1e-6, Math.hypot(knock.east + east, knock.north + north)));
+          this.knock = { east: (knock.east + east) * limit, north: (knock.north + north) * limit, spin: 0 };
+          return;
+        }
+        // What acts along the wheels changes the speed; the rest shoves the car sideways.
+        const [ahead, aside] = split(this.pose, [east, north]);
+        this.pose = { ...this.pose, speedMs: this.pose.speedMs + ahead };
+        this.knock = { east: knock.east + aside[0], north: knock.north + aside[1], spin: clamp(knock.spin + spin * 0.6, -150, 150) };
       },
     };
   }
 }
 
-function velocityOf(pose: Readonly<GeoScooterState>, knock: { east: number; north: number }): readonly [number, number] {
+function velocityOf(pose: Readonly<GeoScooterState>, knock: { east: number; north: number }): Vector {
   const heading = pose.bearingDeg * DEG;
   return [Math.sin(heading) * pose.speedMs + knock.east, Math.cos(heading) * pose.speedMs + knock.north];
+}
+
+/** A change of velocity as speed gained ahead, and what is left over to the side. */
+function split(pose: Readonly<GeoScooterState>, [east, north]: Vector): [ahead: number, aside: Vector] {
+  const [e, n] = [Math.sin(pose.bearingDeg * DEG), Math.cos(pose.bearingDeg * DEG)];
+  const ahead = east * e + north * n;
+  return [ahead, [east - ahead * e, north - ahead * n]];
+}
+
+function shifted(pose: GeoScooterState, move: Vector, kind: VehicleId | null, world: World): { pose: GeoScooterState; share: number } {
+  const from = positionOf(pose);
+  const { at } = world.obstacles(from, offsetMeters(from, ...move), pose.elevationM, kind ? getVehicle(kind).handling.clearanceM : undefined);
+  const [east, north] = metresTo(from, at);
+  const wanted = move[0] ** 2 + move[1] ** 2;
+  return { pose: movedTo(pose, at, world.ground), share: wanted < 1e-9 ? 1 : clamp((east * move[0] + north * move[1]) / wanted, 0, 1) };
 }
 
 function streetBody(v: StreetVehicle, world: World): Body {
@@ -475,14 +574,23 @@ function streetBody(v: StreetVehicle, world: World): Body {
     kind: v.car.kind,
     pose: () => v.pose,
     massKg: getVehicle(v.car.kind).massKg,
-    velocity: velocityOf(v.pose, v.knock),
-    react: (move, kick, spin) => {
-      const from = positionOf(v.pose);
-      const { at, kept } = world.obstacles(from, offsetMeters(from, ...move), v.pose.elevationM);
-      v.pose = { ...v.pose, lng: at[0], lat: at[1] };
-      v.strayed = [v.strayed[0] + move[0] * kept, v.strayed[1] + move[1] * kept];
-      v.knock = { east: v.knock.east + kick[0], north: v.knock.north + kick[1], spin: v.knock.spin + spin };
-      if (Math.hypot(...kick) > 2.5) v.haltS = Math.max(v.haltS, 2.5);
+    velocity: () => velocityOf(v.pose, v.knock),
+    shift: (move) => {
+      const before = positionOf(v.pose);
+      const past = shifted(v.pose, move, v.car.kind, world);
+      v.pose = past.pose;
+      const [east, north] = metresTo(before, positionOf(v.pose));
+      v.strayed = [v.strayed[0] + east, v.strayed[1] + north];
+      return past.share;
+    },
+    kick: ([east, north], spin) => {
+      // A blow against its own direction stops the car before it sends it backwards.
+      const [ahead, aside] = split(v.pose, [east, north]);
+      const lost = ahead < 0 ? Math.min(-ahead, Math.max(0, v.pose.speedMs)) : 0;
+      const [e, n] = [Math.sin(v.pose.bearingDeg * DEG), Math.cos(v.pose.bearingDeg * DEG)];
+      v.pose = { ...v.pose, speedMs: v.pose.speedMs - lost };
+      v.knock = { east: v.knock.east + aside[0] + e * (ahead + lost), north: v.knock.north + aside[1] + n * (ahead + lost), spin: v.knock.spin + spin };
+      if (Math.hypot(east, north) > 2.5) v.haltS = Math.max(v.haltS, 2.5);
     },
   };
 }
@@ -492,34 +600,64 @@ function cruiserBody(c: Cruiser, world: World): Body {
     kind: c.car.kind,
     pose: () => c.pose,
     massKg: getVehicle(c.car.kind).massKg,
-    velocity: velocityOf(c.pose, c.knock),
-    react: (move, kick, spin) => {
-      const from = positionOf(c.pose);
-      const { at } = world.obstacles(from, offsetMeters(from, ...move), c.pose.elevationM);
-      c.pose = { ...c.pose, lng: at[0], lat: at[1], speedMs: c.pose.speedMs * 0.9 };
-      c.knock = { east: c.knock.east + kick[0], north: c.knock.north + kick[1], spin: c.knock.spin + spin };
+    velocity: () => velocityOf(c.pose, c.knock),
+    shift: (move) => {
+      const past = shifted(c.pose, move, c.car.kind, world);
+      c.pose = past.pose;
+      return past.share;
+    },
+    kick: (change, spin) => {
+      const [ahead, aside] = split(c.pose, change);
+      c.pose = { ...c.pose, speedMs: c.pose.speedMs + ahead };
+      c.knock = { east: c.knock.east + aside[0], north: c.knock.north + aside[1], spin: c.knock.spin + spin };
     },
   };
 }
 
-/** Push two overlapping bodies apart and share their momentum. Returns how fast they met, 0 if they did not. */
-function bounce(a: Body, b: Body): number {
-  const contact = findContact(a.kind, a.pose(), b.kind, b.pose());
-  if (!contact) return 0;
-  const { bearingDeg, overlapM } = contact;
-  const n = [Math.sin(bearingDeg * DEG), Math.cos(bearingDeg * DEG)] as const;
+interface Meeting {
+  /** How fast they ran into each other, and slid along each other. */
+  closingMs: number;
+  rubbingMs: number;
+  at: LngLat;
+}
+
+/** Push two overlapping bodies apart and share their momentum. Null when they do not touch. */
+function bounce(a: Body, b: Body): Meeting | null {
+  let met: Meeting | null = null;
+  // One of them may stand against a wall: then the other has to give all the way.
+  let [roomA, roomB] = [1, 1];
+  for (let round = 0; round < 3; round += 1) {
+    const contact = findContact(a.kind, a.pose(), b.kind, b.pose());
+    if (!contact) break;
+    const { bearingDeg, overlapM } = contact;
+    const n: Vector = [Math.sin(bearingDeg * DEG), Math.cos(bearingDeg * DEG)];
+    met ??= blow(a, b, n, bearingDeg);
+    const weightA = b.massKg * roomA;
+    const weightB = a.massKg * roomB;
+    const shareA = weightA + weightB > 0 ? weightA / (weightA + weightB) : 1;
+    const apart = overlapM + 0.005;
+    if (shareA > 0) roomA = Math.min(roomA, a.shift([-n[0] * apart * shareA, -n[1] * apart * shareA]) > 0.6 ? 1 : 0);
+    if (shareA < 1) roomB = Math.min(roomB, b.shift([n[0] * apart * (1 - shareA), n[1] * apart * (1 - shareA)]) > 0.6 ? 1 : 0);
+  }
+  return met;
+}
+
+/** The exchange of momentum in a contact, along the line between the two. */
+function blow(a: Body, b: Body, n: Vector, bearingDeg: number): Meeting {
+  const [va, vb] = [a.velocity(), b.velocity()];
+  const between: Vector = [va[0] - vb[0], va[1] - vb[1]];
+  const closing = between[0] * n[0] + between[1] * n[1];
+  const from = positionOf(a.pose());
+  const at = travel(from, bearingBetween(from, positionOf(b.pose())), metersBetween(from, positionOf(b.pose())) / 2);
+  const meeting: Meeting = { closingMs: Math.max(0, closing), rubbingMs: Math.abs(between[0] * n[1] - between[1] * n[0]), at };
+  if (closing <= 0) return meeting;
+  const impulse = closing * (1 + BOUNCE);
   const shareA = b.massKg / (a.massKg + b.massKg);
-  const closing = (a.velocity[0] - b.velocity[0]) * n[0] + (a.velocity[1] - b.velocity[1]) * n[1];
-  const impulse = Math.max(0, closing) * 1.2;
   // Struck off-centre, a body also turns.
-  const lever = (from: Body, towards: number): number => Math.sin(bearingDelta(from.pose().bearingDeg, towards) * DEG);
-  const push = (sign: number, share: number, turn: number) =>
-    [
-      [sign * n[0] * overlapM * share, sign * n[1] * overlapM * share],
-      [sign * n[0] * impulse * share, sign * n[1] * impulse * share],
-      clamp(turn * impulse * share * 7, -170, 170),
-    ] as const;
-  a.react(...push(-1, shareA, lever(a, bearingDeg)));
-  b.react(...push(1, 1 - shareA, lever(b, bearingDeg + 180)));
-  return Math.max(0, closing);
+  const lever = (body: Body, towards: number): number => Math.sin(bearingDelta(body.pose().bearingDeg, towards) * DEG);
+  const [turnA, turnB] = [lever(a, bearingDeg), lever(b, bearingDeg + 180)];
+  const spin = (turn: number, share: number): number => clamp(turn * impulse * share * 8, -190, 190);
+  a.kick([-n[0] * impulse * shareA, -n[1] * impulse * shareA], spin(turnA, shareA));
+  b.kick([n[0] * impulse * (1 - shareA), n[1] * impulse * (1 - shareA)], spin(turnB, 1 - shareA));
+  return meeting;
 }

@@ -43,6 +43,29 @@ export interface SwellConfig {
   readonly scoreScale: number;
 }
 
+/**
+ * What makes one wave of the set different from the next. Mirrored about the peak, so
+ * lefts and rights always get the same wave.
+ */
+export interface WaveCharacter {
+  /** Number of the wave. 0 is the textbook wave, with everything at its mean. */
+  readonly seed: number;
+  /** Height relative to the forecast. */
+  readonly height: number;
+  /** Relative length of the hollow section. */
+  readonly hollow: number;
+  /** -1 = a fat rolling wall, +1 = a square slab that throws further. */
+  readonly slab: number;
+  /** Strength of the speed bowl, 0..1; how far down the ride it waits (0..1); its half-length in metres. */
+  readonly bowl: number;
+  readonly bowlAt: number;
+  readonly bowlSpan: number;
+  /** Offshore wind: chop on the face, spindrift off the crest. */
+  readonly wind: number;
+  /** Shifts the rhythm of the sections, radians. */
+  readonly phase: number;
+}
+
 /** The wave frozen at one instant. The same numbers feed `waveMath.ts` and the GPU. */
 export interface WaveParams {
   /** Vertical scale of the unit wave profile. */
@@ -56,6 +79,15 @@ export interface WaveParams {
   readonly breakRightX: number;
   readonly breakLeftX: number;
   readonly hollow: number;
+  /** -1 = fat, +1 = slab. */
+  readonly slab: number;
+  /** The speed bowl: strength, metres from the peak on either wall, half-length. */
+  readonly bowl: number;
+  readonly bowlAt: number;
+  readonly bowlSpan: number;
+  readonly wind: number;
+  /** 0 = a long open section, 1 = the wave has stalled, stood up and is throwing. Not a shape: the GPU has no use for it. */
+  readonly section: number;
   readonly channelRightX: number;
   readonly channelLeftX: number;
   /** Metres of water that have run under the wave so far. */
@@ -85,6 +117,8 @@ export interface WaveSample {
   side: WaveSide;
   /** Metres ahead of the nearest breaking point (negative = in the whitewater). */
   pocket: number;
+  /** 0..1: how far into the speed bowl this point is. */
+  bowl: number;
   foamIntensity: number;
   inBarrelZone: boolean;
   barrelDepth: number;
@@ -101,7 +135,7 @@ export interface SurfInput {
   steer: number;
   /** +1 = lean forward and drop, -1 = lean back: climb and stall. */
   trim: number;
-  /** Pump on the open face, grab the rail in the barrel. Always optional. */
+  /** Work the legs on the open face, pop off the lip, grab the rail in the barrel. Always optional. */
   pump: boolean;
   /** Let go of the tow rope. */
   release: boolean;
@@ -110,11 +144,20 @@ export interface SurfInput {
 export type WipeoutCause = 'whitewater' | 'closeout';
 export type RideExit = 'shoulder' | 'kickout';
 
+/** Off the water: skimming along the top of a throwing section, or flying clear of it. */
+export type LipPlay = 'none' | 'floater' | 'air';
+
 export type SurfEvent =
   | { readonly type: 'release'; readonly sweetSpot: number; readonly auto: boolean }
   | { readonly type: 'bottomTurn'; readonly bonus: number }
   | { readonly type: 'snap'; readonly bonus: number }
+  /** A hard turn on the rail in the top third, short of the lip itself. */
+  | { readonly type: 'carve'; readonly bonus: number }
   | { readonly type: 'cutback'; readonly bonus: number }
+  /** A cutback carried all the way back to the whitewater and rebounded off it. */
+  | { readonly type: 'roundhouse'; readonly bonus: number }
+  | { readonly type: 'floater'; readonly seconds: number; readonly bonus: number }
+  | { readonly type: 'air'; readonly seconds: number; readonly bonus: number }
   | { readonly type: 'barrelEnter' }
   | { readonly type: 'barrelExit'; readonly seconds: number; readonly bonus: number }
   | { readonly type: 'wipeout'; readonly cause: WipeoutCause }
@@ -122,6 +165,8 @@ export type SurfEvent =
 
 export interface SurfState {
   readonly swell: SwellPreset;
+  /** Which wave of the set this is; see `waveCharacter`. */
+  readonly waveSeed: number;
   readonly phase: SurfPhase;
   /** Wave clock, seconds since the tow began. */
   readonly t: number;
@@ -145,6 +190,24 @@ export interface SurfState {
   /** 0 = standing tall, 1 = fully tucked. */
   readonly crouch: number;
   readonly speedKmh: number;
+  /** Sideways load of the turn in g: + swinging right, - swinging left. */
+  readonly carveG: number;
+  /** 0..1: the turn wound up in the rail and the knees, waiting to be let go up the face. */
+  readonly turnLoad: number;
+  /** Where the legs are in their stroke while Shift is held, radians. 0 = not pumping. */
+  readonly pumpPhase: number;
+  /** 0..1: how hard the legs are driving the board right now. */
+  readonly pumpDrive: number;
+  /** 0..1: how well the last few strokes linked up. Good rhythm outruns the section. */
+  readonly rhythm: number;
+  readonly lipPlay: LipPlay;
+  /** Metres between the board and the water under it. */
+  readonly air: number;
+  /** Climb rate and time aloft while `lipPlay` is on. */
+  readonly airSpeed: number;
+  readonly airTime: number;
+  /** Seconds spent on top of the section before dropping back in; 0 for a plain air. */
+  readonly floatTime: number;
   readonly carveIntensity: number;
   readonly lipProximity: number;
   readonly wave: WaveSample;
@@ -162,8 +225,16 @@ export interface SurfState {
   readonly dropDepth: number;
   /** Lowest point since the last lip snap: a snap has to be earned from below. */
   readonly climbedFrom: number;
+  /** Seconds left of the whip off the lip. */
+  readonly lipTurn: number;
+  /** Steepest track up the face since the surfer came into the top third, radians; 0 = not there. */
+  readonly topClimb: number;
+  /** Highest point of that climb, as face position. */
+  readonly topReach: number;
   /** How far the current cutback has swung back toward the peak, radians. */
   readonly cutbackSwing: number;
+  /** Closest the current cutback has come to the whitewater, metres. */
+  readonly cutbackPocket: number;
   /** 0..1, feeds the score multiplier. */
   readonly flow: number;
   readonly multiplier: number;
@@ -208,6 +279,12 @@ export interface NazareHudSnapshot {
   barrelRun: number;
   /** The whitewater is on the surfer's tail. */
   danger: boolean;
+  /** 0..1: rhythm of the pumping, for the drive meter. */
+  drive: number;
+  /** 0..1: mist blown over the lens as the tube spits. */
+  mist: number;
+  /** What kind of wave this is, while it is still news. */
+  waveName: string | null;
 }
 
 export interface RideSummary {

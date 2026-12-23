@@ -1,32 +1,58 @@
 /** Airborne water: rail spray, lip plumes, barrel spit, wipeout bursts — and the board's trail. */
 import * as THREE from 'three';
 import { ENV_GLSL, type EnvUniforms } from './atmosphere';
+import { SAFE_GLSL } from './safeGlsl';
 import type { WaveParams } from './types';
-import { waveHeight, waveCrestZ } from './waveMath';
+import type { WaveUniforms } from './waterShader';
+import { WAVE_GLSL, WAVE_UNIFORM_GLSL } from './waveGlsl';
+import { smoothstep, waveHeight, waveCrestZ } from './waveMath';
 
+/**
+ * One quad per particle. Mist stays round; drops are drawn as long as they travel while a
+ * shutter is open, so a carve reads as water flying and not as confetti.
+ */
 const SPRAY_VERTEX = /* glsl */ `
+${SAFE_GLSL}
+${WAVE_UNIFORM_GLSL}
+attribute vec2 corner;
+attribute vec3 centre;
+attribute vec3 motion;
 attribute float size;
 attribute vec4 look;
 uniform float uPixels;
 uniform float uMaxSize;
 varying vec4 vLook;
 varying vec3 vWorld;
+varying vec3 vQuad;
+varying float vDry;
+${WAVE_GLSL}
 void main() {
-  if (size <= 0.0) {
-    vLook = vec4(0.0);
-    vWorld = position;
-    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
-    gl_PointSize = 1.0;
-    return;
-  }
   vLook = look;
-  vWorld = position;
-  vec4 mv = viewMatrix * vec4(position, 1.0);
-  gl_Position = projectionMatrix * mv;
-  float s = size * uPixels / max(-mv.z, 0.4);
+  vWorld = centre;
+  vQuad = vec3(corner, 1.0);
+  vec4 mv = viewMatrix * vec4(centre, 1.0);
+  float depth = max(-mv.z, 0.4);
+  float pixels = size * uPixels / depth;
   // Clouds that would swallow the lens thin out instead of covering the screen.
-  vLook.x *= clamp(uMaxSize * 1.6 / max(s, 1.0), 0.0, 1.0) * smoothstep(0.6, 3.5, -mv.z);
-  gl_PointSize = clamp(s, 1.0, uMaxSize);
+  float shown = clamp(uMaxSize * 1.6 / max(pixels, 1.0), 0.0, 1.0) * smoothstep(0.6, 3.5, -mv.z);
+  float radius = 0.5 * size * min(uMaxSize / max(pixels, 0.001), 1.0);
+  // Never thinner than a pixel: distant drops fade instead of flickering.
+  float least = 0.75 * depth / uPixels;
+  shown *= clamp(radius / least, 0.0, 1.0);
+  radius = max(radius, least);
+  vec2 flight = (viewMatrix * vec4(motion, 0.0)).xy;
+  float streak = min(length(flight) * 0.045 * mix(0.55, 1.0, look.w), radius * 3.2);
+  vec2 along = safeUnit(flight);
+  vec2 across = vec2(along.y, -along.x);
+  float thin = mix(1.0, 0.72, look.w * smoothstep(0.0, radius, streak));
+  vec2 reach = across * corner.x * radius * thin + along * corner.y * (radius + streak);
+  mv.xy += reach;
+  // A flat puff would be sliced where it meets the sea: it thins out over its own last stretch instead.
+  vec3 tip = centre + transpose(mat3(viewMatrix)) * vec3(reach, 0.0);
+  vDry = mix(1.0, (tip.y - waveHeight(tip.x, tip.z)) / max(radius * 0.6, 0.01), smoothstep(0.4, 1.0, radius));
+  vQuad.z = 1.0 + streak / max(radius, 0.001);
+  vLook.x = size > 0.0 ? look.x * shown : 0.0;
+  gl_Position = size > 0.0 ? projectionMatrix * mv : vec4(2.0, 2.0, 2.0, 1.0);
 }
 `;
 
@@ -34,23 +60,30 @@ const SPRAY_FRAGMENT = /* glsl */ `
 ${ENV_GLSL}
 varying vec4 vLook;
 varying vec3 vWorld;
+varying vec3 vQuad;
+varying float vDry;
 void main() {
-  vec2 c = gl_PointCoord * 2.0 - 1.0;
+  if (vLook.x < 0.004) discard;
+  vec2 c = vQuad.xy;
   float r = length(c);
   if (r > 1.0) discard;
-  float n = texture2D(uNoise, gl_PointCoord * 0.31 + vLook.yz).r;
+  vec2 at = c * 0.5 + 0.5;
+  float n = texture2D(uNoise, at * 0.31 + vLook.yz).r;
   float cloud = (1.0 - smoothstep(0.1, 1.0, r + (n - 0.5) * 1.1)) * (1.0 - smoothstep(0.62, 1.0, r));
-  // look.w: 0 = billowing cloud, 1 = a handful of separate drops.
-  vec2 g = gl_PointCoord * 9.0 + vLook.yz * 37.0;
+  // look.w: 0 = billowing cloud, 1 = a handful of separate drops, drawn out along their flight.
+  vec2 g = at * 11.0 + vLook.yz * 37.0;
+  g.y += 3.0 * texture2D(uNoise, vec2(floor(g.x) * 0.173, vLook.z)).r;
   vec4 seed = texture2D(uNoise, (floor(g) + 0.5) * 0.137);
-  float drop = length(fract(g) - 0.5 - (seed.gb - 0.5) * 0.5) / (0.1 + 0.26 * fract(seed.r * 7.0));
-  float drops = (1.0 - smoothstep(0.35, 1.0, drop)) * step(0.45, fract(seed.r * 13.0)) * (1.0 - smoothstep(0.3, 1.0, r));
-  float a = vLook.x * mix(cloud, drops, vLook.w);
+  float drop = length(fract(g) - 0.5 - (seed.gb - 0.5) * 0.5) / (0.12 + 0.28 * fract(seed.r * 7.0));
+  float drops = (1.0 - smoothstep(0.3, 1.0, drop)) * step(0.42, fract(seed.r * 13.0)) * (1.0 - smoothstep(0.35, 1.0, r));
+  float a = vLook.x * mix(cloud, drops, vLook.w) * clamp(vDry, 0.0, 1.0);
   if (a < 0.01) discard;
-  float top = clamp(0.5 - c.y * 0.45 + (n - 0.5) * 0.7, 0.0, 1.0);
+  float top = clamp(0.5 + c.y * 0.45 * (1.0 - vLook.w) + (n - 0.5) * 0.7, 0.0, 1.0);
   vec3 toPoint = vWorld - cameraPosition;
-  float back = pow(max(dot(normalize(toPoint), uSunDir), 0.0), 6.0);
+  float back = safePow(max(dot(safeUnit(toPoint), uSunDir), 0.0), 6.0);
   vec3 color = (mix(uZenith, uHorizon, 0.6) * 0.62 + 0.18) * mix(0.72, 1.05, top) + uSunColor * (0.17 * top + 0.32 * back);
+  // Single drops are little lenses: brighter than the mist they fly in.
+  color += uSunColor * 0.09 * vLook.w;
   gl_FragColor = vec4(applyHaze(color, toPoint), a);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
@@ -76,7 +109,7 @@ export interface Puff {
 
 /** Fixed-size particle pool; the oldest particles are recycled first. */
 export class SprayPool {
-  readonly points: THREE.Points<THREE.BufferGeometry, THREE.ShaderMaterial>;
+  readonly mesh: THREE.Mesh<THREE.InstancedBufferGeometry, THREE.ShaderMaterial>;
   private readonly count: number;
   private readonly position: Float32Array;
   private readonly size: Float32Array;
@@ -84,41 +117,45 @@ export class SprayPool {
   private readonly velocity: Float32Array;
   /** age, life, start size, growth, alpha, gravity, drag */
   private readonly spec: Float32Array;
-  private readonly live: readonly THREE.BufferAttribute[];
+  private readonly live: readonly THREE.InstancedBufferAttribute[];
   private cursor = 0;
 
-  constructor(count: number, env: EnvUniforms) {
+  constructor(count: number, wave: WaveUniforms, env: EnvUniforms) {
     this.count = count;
     this.position = new Float32Array(count * 3);
     this.size = new Float32Array(count);
     this.look = new Float32Array(count * 4);
     this.velocity = new Float32Array(count * 3);
     this.spec = new Float32Array(count * 7);
-    const geometry = new THREE.BufferGeometry();
-    const dynamic = (array: Float32Array, width: number): THREE.BufferAttribute =>
-      new THREE.BufferAttribute(array, width).setUsage(THREE.DynamicDrawUsage);
-    const position = dynamic(this.position, 3);
-    const size = dynamic(this.size, 1);
-    const look = dynamic(this.look, 4);
-    this.live = [position, size, look];
-    geometry.setAttribute('position', position);
-    geometry.setAttribute('size', size);
-    geometry.setAttribute('look', look);
+    const geometry = new THREE.InstancedBufferGeometry();
+    geometry.instanceCount = count;
+    const corners = new Float32Array([-1, -1, 1, -1, 1, 1, -1, 1]);
+    // `position` only exists because three counts vertices with it.
+    geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(12), 3));
+    geometry.setAttribute('corner', new THREE.BufferAttribute(corners, 2));
+    geometry.setIndex([0, 1, 2, 0, 2, 3]);
+    const dynamic = (name: string, array: Float32Array, width: number): THREE.InstancedBufferAttribute => {
+      const attribute = new THREE.InstancedBufferAttribute(array, width);
+      attribute.setUsage(THREE.DynamicDrawUsage);
+      geometry.setAttribute(name, attribute);
+      return attribute;
+    };
+    this.live = [dynamic('centre', this.position, 3), dynamic('motion', this.velocity, 3), dynamic('size', this.size, 1), dynamic('look', this.look, 4)];
     const material = new THREE.ShaderMaterial({
       vertexShader: SPRAY_VERTEX,
       fragmentShader: SPRAY_FRAGMENT,
-      uniforms: { ...env, uPixels: { value: 1 }, uMaxSize: { value: 256 } },
+      uniforms: { ...wave, ...env, uPixels: { value: 1 }, uMaxSize: { value: 256 } },
       transparent: true,
       depthWrite: false,
     });
-    this.points = new THREE.Points(geometry, material);
-    this.points.frustumCulled = false;
-    this.points.renderOrder = 5;
+    this.mesh = new THREE.Mesh(geometry, material);
+    this.mesh.frustumCulled = false;
+    this.mesh.renderOrder = 5;
   }
 
   /** `pixels` = device pixels covered by one metre at one metre from the lens. */
   setLens(pixels: number, maxSize: number): void {
-    const { uPixels, uMaxSize } = this.points.material.uniforms;
+    const { uPixels, uMaxSize } = this.mesh.material.uniforms;
     if (uPixels) uPixels.value = pixels;
     if (uMaxSize) uMaxSize.value = maxSize;
   }
@@ -187,9 +224,175 @@ export class SprayPool {
   }
 
   dispose(): void {
-    this.points.geometry.dispose();
-    this.points.material.dispose();
-    this.points.removeFromParent();
+    this.mesh.geometry.dispose();
+    this.mesh.material.dispose();
+    this.mesh.removeFromParent();
+  }
+}
+
+// ------------------------------------------------------------------- rail fan
+
+const FAN_POINTS = 48;
+const FAN_ROWS = 9;
+const FAN_SECONDS = 1.2;
+const FALL = 9.8;
+const AIR_DRAG = 0.9;
+
+const FAN_VERTEX = /* glsl */ `
+attribute vec4 fan;
+varying vec4 vFan;
+varying vec3 vWorld;
+void main() {
+  vFan = fan;
+  vWorld = position;
+  gl_Position = projectionMatrix * viewMatrix * vec4(position, 1.0);
+}
+`;
+const FAN_FRAGMENT = /* glsl */ `
+${ENV_GLSL}
+varying vec4 vFan;
+varying vec3 vWorld;
+void main() {
+  // fan: throw 0 (at the rail) .. 1 (the lip of the fan), age 0..1, strength, metres along the turn.
+  float reach = vFan.x;
+  float age = vFan.y;
+  // Threads run out along the throw and never slide: each belongs to the water that left the rail.
+  float comb = texture2D(uNoise, vec2(vFan.w * 0.21, reach * 0.16 + 0.1)).r;
+  float hair = texture2D(uNoise, vec2(vFan.w * 0.73 + comb * 0.1, reach * 0.43 + 0.6)).r;
+  float bead = texture2D(uNoise, vec2(vFan.w * 1.9, reach * 1.7)).r;
+  float body = 0.42 * comb + 0.34 * hair + 0.24 * bead;
+  // A sheet of green water at the rail, ropes halfway out, beads at the edge.
+  float torn = mix(0.22, 0.64, smoothstep(0.0, 0.85, reach * 0.8 + age * 0.6));
+  float a = smoothstep(torn, torn + 0.24, body + 0.04) * mix(0.95, 0.7, reach);
+  a *= smoothstep(0.0, 0.42, vFan.z) * (1.0 - smoothstep(0.55, 1.0, age)) * (1.0 - smoothstep(0.62, 1.0, reach + 0.3 * (hair - 0.5)));
+  // Once it has left the rail the trailing hem is as torn as the leading one.
+  a *= mix(1.0, smoothstep(0.02, 0.34, reach + 0.3 * (comb - 0.5)), smoothstep(0.04, 0.2, age));
+  vec3 toPoint = vWorld - cameraPosition;
+  a *= smoothstep(0.8, 3.0, length(toPoint));
+  if (a < 0.01) discard;
+  float back = safePow(max(dot(safeUnit(toPoint), uSunDir), 0.0), 5.0);
+  vec3 white = mix(uZenith, uHorizon, 0.6) * 0.66 + 0.2 + uSunColor * (0.16 + 0.12 * body + 0.35 * back);
+  vec3 glass = uMid * 0.8 + uGlow * uGlowPower * (0.28 + 0.4 * back);
+  vec3 color = mix(glass, white * (0.62 + 0.7 * hair), smoothstep(0.1, 0.62, reach * 0.6 + body * 0.6));
+  gl_FragColor = vec4(applyHaze(color, toPoint), clamp(a, 0.0, 0.94));
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
+}
+`;
+
+/** Water leaving the rail at one instant: where, and how fast the farthest drop of it goes. */
+export interface RailThrow {
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  /** 0..1 */
+  power: number;
+}
+
+interface FanPoint extends RailThrow {
+  age: number;
+  mark: number;
+}
+
+/** Where water thrown at `share` of full speed has got to after `t` seconds, along one axis. */
+export function thrown(from: number, velocity: number, share: number, t: number, fall: number): number {
+  const carried = (1 - Math.exp(-AIR_DRAG * t)) / AIR_DRAG;
+  return from + velocity * share * carried - 0.5 * fall * t * t;
+}
+
+/**
+ * The rooster tail. Every slice left the rail together and flies its own arc, slow water near the
+ * board and fast water at the rim, so the sheet that joins them curls over exactly as a real one does.
+ */
+export class RailFan {
+  readonly mesh: THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>;
+  private points: FanPoint[] = [];
+  private readonly position = new Float32Array(FAN_POINTS * FAN_ROWS * 3);
+  private readonly fan = new Float32Array(FAN_POINTS * FAN_ROWS * 4);
+  private sinceLast = 0;
+  private mark = 0;
+
+  constructor(env: EnvUniforms) {
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(this.position, 3).setUsage(THREE.DynamicDrawUsage));
+    geometry.setAttribute('fan', new THREE.BufferAttribute(this.fan, 4).setUsage(THREE.DynamicDrawUsage));
+    const index: number[] = [];
+    for (let i = 0; i < FAN_POINTS - 1; i += 1) {
+      for (let j = 0; j < FAN_ROWS - 1; j += 1) {
+        const a = i * FAN_ROWS + j;
+        index.push(a, a + 1, a + FAN_ROWS, a + 1, a + FAN_ROWS + 1, a + FAN_ROWS);
+      }
+    }
+    geometry.setIndex(index);
+    geometry.setDrawRange(0, 0);
+    this.mesh = new THREE.Mesh(
+      geometry,
+      new THREE.ShaderMaterial({ vertexShader: FAN_VERTEX, fragmentShader: FAN_FRAGMENT, uniforms: { ...env }, transparent: true, depthWrite: false, side: THREE.DoubleSide }),
+    );
+    this.mesh.frustumCulled = false;
+    this.mesh.renderOrder = 4;
+  }
+
+  /** `from` with no power lets the fan fall without feeding it. */
+  update(wave: WaveParams, from: RailThrow, dt: number): void {
+    let write = 0;
+    for (const point of this.points) {
+      point.age += dt;
+      if (point.age < FAN_SECONDS) this.points[write++] = point;
+    }
+    this.points.length = write;
+    this.sinceLast += dt;
+    const head = this.points[0];
+    // Two empty slices in a row draw nothing: stop there.
+    if (from.power > 0.02 || (head && head.power > 0.02)) {
+      if (!head || this.sinceLast >= FAN_SECONDS / (FAN_POINTS - 2)) {
+        this.sinceLast = 0;
+        this.mark += head ? Math.hypot(from.x - head.x, from.z - head.z) : 0;
+        this.points.unshift({ ...from, age: 0, mark: this.mark });
+        if (this.points.length > FAN_POINTS) this.points.pop();
+      } else Object.assign(head, from, { age: 0 });
+    }
+    const n = this.points.length;
+    for (let i = 0; i < n; i += 1) {
+      const point = this.points[i]!;
+      // Fades in from the rail and out at the far end of the turn.
+      const strength = point.power * Math.min((n - 1 - i) / 4, 1);
+      for (let j = 0; j < FAN_ROWS; j += 1) {
+        const share = j / (FAN_ROWS - 1);
+        const k = (i * FAN_ROWS + j) * 3;
+        const x = thrown(point.x, point.vx, share, point.age, 0);
+        const y = thrown(point.y, point.vy, share, point.age, FALL);
+        const z = thrown(point.z, point.vz, share, point.age, 0);
+        this.position[k] = x;
+        this.position[k + 1] = y;
+        this.position[k + 2] = z;
+        // Water landing back on water has no edge: thin out over the last hand's breadth.
+        const clear = point.age > 0.05 ? smoothstep(-0.05, 0.7, y - waveHeight(wave, x, z)) : 1;
+        const f = (i * FAN_ROWS + j) * 4;
+        this.fan[f] = share;
+        this.fan[f + 1] = point.age / FAN_SECONDS;
+        this.fan[f + 2] = strength * clear;
+        this.fan[f + 3] = point.mark;
+      }
+    }
+    const { geometry } = this.mesh;
+    geometry.setDrawRange(0, Math.max(n - 1, 0) * (FAN_ROWS - 1) * 6);
+    geometry.getAttribute('position').needsUpdate = true;
+    geometry.getAttribute('fan').needsUpdate = true;
+  }
+
+  clear(): void {
+    this.points = [];
+    this.mesh.geometry.setDrawRange(0, 0);
+  }
+
+  dispose(): void {
+    this.mesh.geometry.dispose();
+    this.mesh.material.dispose();
+    this.mesh.removeFromParent();
   }
 }
 
@@ -218,14 +421,20 @@ void main() {
   float side = abs(vTrail.x);
   // Measured in metres across as well as along, so the froth keeps its grain as the line spreads.
   float across = vTrail.x * uBeam;
-  float lace = texture2D(uNoise, vec2(across * 0.16, vTrail.z * 0.07)).a;
-  lace = mix(lace, texture2D(uNoise, vec2(across * 0.43 + 0.2, vTrail.z * 0.19 + across * 0.05)).a, 0.5);
-  float soft = texture2D(uNoise, vec2(vTrail.x * 0.09 + 0.4, vTrail.z * 0.035)).r;
-  float core = 1.0 - smoothstep(0.1, 1.0, side + (soft - 0.5) * 0.9);
-  float a = vTrail.y * core * smoothstep(0.2, 0.75, lace * 0.55 + soft * 0.55 + vTrail.y * 0.3);
-  a *= smoothstep(2.0, 7.0, length(vWorld - cameraPosition));
+  float lace = texture2D(uNoise, vec2(across * 0.21, vTrail.z * 0.093)).a;
+  float curd = texture2D(uNoise, vec2(across * 0.57 + 0.2, vTrail.z * 0.27 + across * 0.05)).a;
+  float soft = texture2D(uNoise, vec2(vTrail.x * 0.09 + 0.4, vTrail.z * 0.05)).r;
+  float web = 0.45 * lace + 0.35 * curd + 0.2 * soft;
+  // Boiling white behind the fins, two torn seams where the rails cut, and dead water between them.
+  float fresh = smoothstep(0.02, 0.6, vTrail.y);
+  float seam = smoothstep(0.42, 0.72, side + 0.3 * (soft - 0.5)) * (1.0 - smoothstep(0.78, 1.0, side));
+  float boil = 1.0 - smoothstep(0.0, 0.75, side + 0.5 * (soft - 0.5));
+  float cover = max(boil * fresh, 0.42 * seam) * min(vTrail.y * 1.3, 1.0);
+  // As it ages it comes apart into lace instead of fading like smoke.
+  float a = 0.9 * smoothstep(0.78 - 0.75 * cover, 1.08 - 0.62 * cover, web + 0.15) * smoothstep(0.0, 0.12, cover);
+  a *= smoothstep(1.5, 5.0, length(vWorld - cameraPosition));
   if (a < 0.01) discard;
-  vec3 color = mix(uZenith, uHorizon, 0.6) * 0.66 + uSunColor * 0.2 + 0.16;
+  vec3 color = (mix(uZenith, uHorizon, 0.6) * 0.62 + uSunColor * 0.2 + 0.16) * (0.72 + 0.5 * web);
   gl_FragColor = vec4(applyHaze(color, vWorld - cameraPosition), a);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>

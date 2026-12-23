@@ -1,9 +1,10 @@
 /** OpenStreetMap footprints raised into Porto houses: façades with floors and bays, clay roofs, cornices, balconies, awnings and signs. */
 import { GROUND, STYLES, STYLE_SPECS, hasBalcony, styleOf, type FacadeStyle } from './facadeStyles';
-import { HeightPatch, inRect, type LocalHouse, type LocalTile, type Point, type Rect } from './localTile';
+import { inRect, type Ground, type LocalHouse, type LocalTile, type Point, type Rect } from './localTile';
 import { MeshSink, pushBox, rgb, type Rgb } from './meshSink';
 import type { ShopKind } from './osmTiles';
-import { SIDEWALK_LIFT_M, type StreetField } from './streetSurface';
+import type { StreetField } from './streetSurface';
+import { SIDEWALK_LIFT_M } from './surfaceMap';
 
 /** Lettering for the main thread to paint: `yaw` turns the face from +z. */
 export interface SignSpec {
@@ -37,6 +38,8 @@ export function houseSinks(): HouseSinks {
 }
 
 const EAVES_M = 0.32;
+/** Foundations reach this far below the lowest corner of the house. */
+const FOUNDATION_M = 2;
 const PARAPET_M = 0.9;
 const GRANITE: Rgb = rgb('#b9b1a2');
 const LIME: Rgb = rgb('#ece6d8');
@@ -58,7 +61,7 @@ export interface HouseContext {
   tile: LocalTile;
   rect: Rect;
   field: StreetField;
-  height: HeightPatch;
+  height: Ground;
   /** Skyline copies leave out everything too small to see from afar. */
   detailed: boolean;
 }
@@ -71,9 +74,21 @@ export function buildHouse(house: LocalHouse, { field, height, detailed, tile }:
   const tint = spec.tints[Math.floor(source.seed * 991) % spec.tints.length]!;
   const outer = rings[0]!;
   const grounds = outer.map(([x, z]) => height.at(x, z));
-  const base = (Math.min(...grounds) + Math.max(...grounds)) / 2;
+  let lowestGround = Math.min(...grounds);
+  for (let i = 0; i < outer.length; i += 1) {
+    const a = outer[i]!;
+    const b = outer[(i + 1) % outer.length]!;
+    const steps = Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / 5);
+    for (let k = 1; k < steps; k += 1) {
+      const t = k / steps;
+      const g = height.at(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t);
+      if (g < lowestGround) lowestGround = g;
+    }
+  }
+  const base = (lowestGround + Math.max(...grounds)) / 2;
   const eaves = base + source.heightM;
   const underside = source.minHeightM > 0 ? base + source.minHeightM : null;
+  const footing = Math.min(eaves, lowestGround) - FOUNDATION_M;
   const flat = spec.roof === 'flat' || source.finish === 'blank-stone' || source.areaM2 > 1600;
 
   const walls = rings.map((ring) => ring.map((a, i): Wall => {
@@ -84,11 +99,13 @@ export function buildHouse(house: LocalHouse, { field, height, detailed, tile }:
     const beyond = (metres: number): Point => [mid[0] + normal[0] * metres, mid[1] + normal[1] * metres];
     const party = detailed ? field.read(field.indoors, beyond(1.1), 0) === 1 : false;
     const near = Math.min(field.read(field.walk, beyond(2.2), 9), field.read(field.walk, beyond(4), 9), field.read(field.path, beyond(1.6), 9));
-    return { a, b, length, normal, party, street: detailed && !party && near < 0.6, groundM: height.at(...beyond(0.8)) + (near < 0.6 ? SIDEWALK_LIFT_M : 0) };
+    // On a hill the ground floor starts from the higher end, so no door is ever half buried.
+    const along = (t: number): number => height.at(a[0] + (b[0] - a[0]) * t + normal[0] * 0.8, a[1] + (b[1] - a[1]) * t + normal[1] * 0.8);
+    return { a, b, length, normal, party, street: detailed && !party && near < 0.6, groundM: Math.max(along(0), along(0.5), along(1)) + (near < 0.6 ? SIDEWALK_LIFT_M : 0) };
   }));
 
   const top = flat && source.finish === 'house' ? eaves + PARAPET_M : eaves;
-  for (const wall of walls.flat()) raiseWall(wall, { style, seedByte, tint, top: flat ? top : eaves, eaves, underside, house, detailed }, tile, out);
+  for (const wall of walls.flat()) raiseWall(wall, { style, seedByte, tint, top: flat ? top : eaves, eaves, underside, footing, house, detailed }, tile, out);
 
   if (flat) flatRoof(rings, walls, eaves, top, out, detailed, seedByte, tint);
   else tiledRoof(rings, walls[0]!, eaves, out, detailed, seedByte, tint);
@@ -101,13 +118,14 @@ interface WallJob {
   top: number;
   eaves: number;
   underside: number | null;
+  footing: number;
   house: LocalHouse;
   detailed: boolean;
 }
 
 function raiseWall(wall: Wall, job: WallJob, tile: LocalTile, out: HouseSinks): void {
   const { a, b, length, normal, party, street, groundM } = wall;
-  const { style, seedByte, tint, top, eaves, underside, house, detailed } = job;
+  const { style, seedByte, tint, top, eaves, underside, footing, house, detailed } = job;
   if (length < 0.08) return;
   const { bayM, floorM } = STYLE_SPECS[style];
   const { source } = house;
@@ -122,7 +140,7 @@ function raiseWall(wall: Wall, job: WallJob, tile: LocalTile, out: HouseSinks): 
   const shop = !blank && (shops.length > 0 || (busy && seedByte % 5 < (style === 'modern' ? 2 : 3)));
   const ground = blank ? GROUND.blank : shop ? GROUND.shop : GROUND.home;
 
-  const low = underside ?? Math.min(groundM, eaves) - 2.5;
+  const low = underside ?? footing;
   const v = (y: number): number => (y - groundM) / storey;
   const [nx, nz] = normal;
   const corner = ([x, z]: Point, y: number, u: number): number =>
@@ -421,7 +439,7 @@ const UNDER_DECK_M = 6;
 const LOWEST_HOUSE_M = 4;
 
 /** Houses under a bridge stay under it: too tall ones are cut down, and what stands in the way of the road is left out. */
-export function belowDeck(house: LocalHouse, height: HeightPatch): LocalHouse | null {
+export function belowDeck(house: LocalHouse, height: Ground): LocalHouse | null {
   if (house.deckM === null) return house;
   const roomM = house.deckM - UNDER_DECK_M - Math.max(...house.rings[0]!.map(([x, z]) => height.at(x, z)));
   if (house.source.heightM <= roomM) return house;

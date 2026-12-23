@@ -198,7 +198,7 @@ export class PoliceForce {
     c.stunS = Math.max(0, c.stunS - dt);
     c.slowS = Math.max(0, c.slowS - dt);
     if (isKnocked(c.knock)) {
-      const slid = applyKnock(c.pose, c.knock, dt, world.obstacles, handling.clearanceM);
+      const slid = applyKnock(c.pose, c.knock, dt, world, handling.clearanceM);
       c.pose = slid.pose;
       c.knock = slid.knock;
     }

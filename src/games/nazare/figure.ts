@@ -9,7 +9,7 @@ import { fuse, painted, type Place } from './meshKit';
 /** One ring of a sleeve: [along 0..1, half-width, half-depth to the front, half-depth to the back]. */
 export type Ring = readonly [number, number, number, number];
 
-const AROUND = 14;
+const AROUND = 22;
 const UP = new THREE.Vector3(0, 1, 0);
 
 function ringAt(rings: readonly Ring[], f: number, out: [number, number, number]): void {
@@ -149,28 +149,29 @@ export class SoftTube {
 /** Hip to ankle: glute, quad, the knee, a calf that sits high and behind. */
 export const LEG: readonly Ring[] = [
   [0, 0.02, 0.02, 0.02],
-  [0.035, 0.085, 0.08, 0.095],
-  [0.09, 0.1, 0.098, 0.118],
-  [0.17, 0.098, 0.105, 0.106],
-  [0.28, 0.087, 0.098, 0.082],
-  [0.42, 0.069, 0.076, 0.062],
-  [0.49, 0.062, 0.072, 0.055],
-  [0.56, 0.058, 0.056, 0.062],
-  [0.68, 0.06, 0.052, 0.08],
-  [0.8, 0.048, 0.045, 0.058],
-  [0.92, 0.036, 0.037, 0.04],
-  [1, 0.038, 0.042, 0.045],
+  [0.03, 0.082, 0.078, 0.108],
+  [0.09, 0.1, 0.098, 0.138],
+  [0.17, 0.101, 0.108, 0.116],
+  [0.28, 0.091, 0.104, 0.086],
+  [0.41, 0.071, 0.08, 0.064],
+  [0.47, 0.063, 0.076, 0.056],
+  [0.53, 0.061, 0.066, 0.058],
+  [0.6, 0.063, 0.056, 0.079],
+  [0.69, 0.066, 0.055, 0.09],
+  [0.79, 0.055, 0.05, 0.068],
+  [0.9, 0.042, 0.043, 0.047],
+  [1, 0.043, 0.046, 0.05],
 ];
 
 /** Shoulder to wrist: deltoid, biceps and triceps, forearm. */
 export const ARM: readonly Ring[] = [
   [0, 0.02, 0.02, 0.02],
   [0.04, 0.054, 0.056, 0.056],
-  [0.12, 0.068, 0.066, 0.066],
-  [0.26, 0.053, 0.06, 0.058],
-  [0.42, 0.043, 0.046, 0.05],
-  [0.5, 0.043, 0.041, 0.047],
-  [0.6, 0.049, 0.046, 0.045],
+  [0.12, 0.071, 0.069, 0.068],
+  [0.26, 0.056, 0.065, 0.062],
+  [0.42, 0.045, 0.047, 0.052],
+  [0.5, 0.044, 0.042, 0.048],
+  [0.59, 0.052, 0.048, 0.047],
   [0.76, 0.039, 0.038, 0.037],
   [0.93, 0.029, 0.024, 0.024],
   [1, 0.031, 0.024, 0.024],
@@ -179,9 +180,9 @@ export const ARM: readonly Ring[] = [
 /** Crotch to the base of the neck. */
 export const TRUNK: readonly Ring[] = [
   [0, 0.02, 0.02, 0.02],
-  [0.04, 0.11, 0.085, 0.1],
-  [0.11, 0.156, 0.108, 0.132],
-  [0.22, 0.16, 0.106, 0.122],
+  [0.04, 0.098, 0.083, 0.082],
+  [0.11, 0.148, 0.106, 0.112],
+  [0.22, 0.158, 0.106, 0.116],
   [0.4, 0.138, 0.1, 0.1],
   [0.58, 0.158, 0.118, 0.11],
   [0.74, 0.185, 0.13, 0.122],
@@ -303,7 +304,7 @@ export function headGeometry(helmet: string, trim: string): THREE.BufferGeometry
     painted(new THREE.TorusGeometry(0.1235, 0.0085, 8, 36), trim, { at: [0, 0.107, -0.002], turn: [Math.PI / 2 - 0.2, 0, 0], scale: [0.945, 1.085, 1] }),
     ...[-1, 1].flatMap((s) => [
       painted(new THREE.SphereGeometry(0.05, 14, 10), helmet, { at: [s * 0.1, 0.075, -0.012], scale: [0.42, 1.12, 0.95] }),
-      painted(new THREE.CapsuleGeometry(0.0055, 0.1, 3, 6), '#15181d', { at: [s * 0.058, 0.012, 0.05], turn: [0.62, 0, s * 0.62] }),
+      painted(new THREE.CapsuleGeometry(0.0055, 0.07, 3, 6), '#15181d', { at: [s * 0.071, 0.034, 0.03], turn: [0.7, 0, s * 0.5] }),
       painted(new THREE.CapsuleGeometry(0.007, 0.055, 3, 6), '#101216', { at: [s * 0.036, 0.246, 0.012], turn: [Math.PI / 2 - 0.15, 0, 0] }),
     ]),
     painted(new THREE.SphereGeometry(0.128, 24, 4, Math.PI * 1.5 - 0.17, 0.34, 0.12, 1.3), trim, { at: [0, 0.1295, 0], turn: [-0.2, 0, 0], scale: [0.94, 1.03, 1.09] }),

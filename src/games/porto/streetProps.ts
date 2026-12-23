@@ -3,10 +3,18 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { halo, paint } from './decals';
 import { GeoBatch } from './geometry';
+import { patched } from './pbrMaterials';
 import type { Aspect } from './signals';
 
 const IRON = '#1d2422';
 const STEEL = '#6f767a';
+
+/** Leaves right in front of the camera thin out to nothing: it often rides through a crown, and one card would fill the view. */
+const PARTING = `#include <clipping_planes_fragment>
+{
+  float grain = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+  if (smoothstep(2.4, 4.4, length(vViewPosition)) <= grain) discard;
+}`;
 
 /** Merge a batch that uses a single material into one geometry. */
 function bake(batch: GeoBatch): THREE.BufferGeometry {
@@ -249,7 +257,9 @@ export class PropKit {
   readonly haloLight = new THREE.PointsMaterial({ map: halo(0.12), color: '#ffa855', size: 2.6, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending });
 
   constructor() {
-    this.leaves = ([[86, 112, 44], [58, 88, 48]] as const).map((green) => new THREE.MeshStandardMaterial({ map: leafTexture(green), vertexColors: true, alphaTest: 0.42, side: THREE.DoubleSide, roughness: 0.82 }));
+    this.leaves = ([[86, 112, 44], [58, 88, 48]] as const).map((green) =>
+      patched(new THREE.MeshStandardMaterial({ map: leafTexture(green), vertexColors: true, alphaTest: 0.42, side: THREE.DoubleSide, roughness: 0.82 }), { key: 'porto-leaves', uniforms: {}, fragment: [['#include <clipping_planes_fragment>', PARTING]] }),
+    );
   }
 
   setNight(night: number): void {

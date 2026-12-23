@@ -38,7 +38,10 @@ const CAR: Handling = {
   hopSpeedMs: 0,
   driftDeg: 7,
   wheelRadiusM: 0.335,
-  clearanceM: 1.15,
+  clearanceM: 1.05,
+  reachM: 1.2,
+  halfBaseM: 1.32,
+  halfTrackM: 0.76,
 };
 
 export const VEHICLES: readonly VehicleSpec[] = [
@@ -103,7 +106,7 @@ export const VEHICLES: readonly VehicleSpec[] = [
     name: 'Banco Armored Cash Van',
     short: 'Cash Van',
     blurb: 'Five tonnes that move everyone else aside',
-    handling: { ...CAR, topSpeedMs: kph(92), boostSpeedMs: kph(104), driveAccel: 4.2, boostAccel: 5.6, brakeDecel: 9.5, turnRadiusM: 5.6, yawRate: 1.35, driftDeg: 3, maxLean: -4 * DEG, wheelRadiusM: 0.425, clearanceM: 1.25 },
+    handling: { ...CAR, topSpeedMs: kph(92), boostSpeedMs: kph(104), driveAccel: 4.2, boostAccel: 5.6, brakeDecel: 9.5, turnRadiusM: 5.6, yawRate: 1.35, driftDeg: 3, maxLean: -4 * DEG, wheelRadiusM: 0.425, clearanceM: 1.2, reachM: 1.7, halfBaseM: 1.7, halfTrackM: 0.88 },
     open: false,
     massKg: 5200,
     halfLengthM: 2.95,

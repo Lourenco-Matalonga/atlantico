@@ -41,7 +41,8 @@ function substep(s: GeoScooterState, input: WalkInput, dt: number, ground: Groun
 
   const [lng, lat] = step.at;
   const here = ground(lng, lat, s.elevationM);
-  const elevationM = here === null ? s.elevationM : damp(s.elevationM, here, 14, dt);
+  // Feet are on the ground or above it, never in it.
+  const elevationM = here === null ? s.elevationM : Math.max(here, damp(s.elevationM, here, 14, dt));
   return {
     ...s,
     lng,

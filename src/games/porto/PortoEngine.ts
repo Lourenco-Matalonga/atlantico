@@ -20,14 +20,15 @@ import {
 import { CityWorker } from './cityWorker';
 import { EYES } from './cockpit';
 import { DemLoader } from './demLoader';
-import { bearingBetween, clamp, clampToPorto, createScooter, damp, kmh, metersBetween, travel, trustedElevation, type GeoScooterState } from './geoPhysics';
+import { bearingBetween, clamp, clampToPorto, createScooter, damp, kmh, metersBetween, travel, trustedElevation, type GeoScooterState, type Obstruction } from './geoPhysics';
 import { findDiscovery, getDistrictName, getPlace } from './landmarks';
-import { ROAD_SPECS, type NamedStreet } from './osmTiles';
+import type { NamedStreet } from './osmTiles';
 import { CityStream, type StreamBudget } from './osmTileStream';
 import { Pedestrians } from './pedestrians';
 import { Sandbox, type SandboxEvent } from './sandbox';
 import { aspectFor } from './signals';
-import { ROAD_LIFT_M, SIDEWALK_LIFT_M } from './streetSurface';
+import type { SparkStyle } from './effects';
+import { ROAD_LIFT_M } from './surfaceMap';
 import type { GearId, LightingMood, LngLat, Look, MapStatus, PortoHudSnapshot, PortoLandmarkId, PortoPhase, PortoPlaceId, RideCamera, VehicleId } from './types';
 import { clearOfVehicle, getVehicle, type MotorVoice } from './vehicles';
 import { positionOf, type World } from './world';
@@ -92,9 +93,9 @@ interface Budget extends StreamBudget {
 }
 
 const BUDGETS: Record<ResolvedQuality['tier'], Budget> = {
-  low: { detailM: 210, skylineM: 1100, chunk: { cells: 128, terrainCells: 32, coverSize: 128 }, blockCover: 256, traffic: 12, crowd: 18, textures: { facades: 256, ground: 256 } },
-  medium: { detailM: 300, skylineM: 1600, chunk: { cells: 192, terrainCells: 32, coverSize: 256 }, blockCover: 512, traffic: 14, crowd: 34, textures: { facades: 384, ground: 384 } },
-  high: { detailM: 380, skylineM: 2200, chunk: { cells: 192, terrainCells: 64, coverSize: 256 }, blockCover: 512, traffic: 16, crowd: 56, textures: { facades: 512, ground: 512 } },
+  low: { detailM: 210, skylineM: 1100, chunk: { cells: 128, coverSize: 128 }, blockCover: 256, traffic: 12, crowd: 18, textures: { facades: 256, ground: 256 } },
+  medium: { detailM: 300, skylineM: 1600, chunk: { cells: 192, coverSize: 256 }, blockCover: 512, traffic: 14, crowd: 34, textures: { facades: 384, ground: 384 } },
+  high: { detailM: 380, skylineM: 2200, chunk: { cells: 192, coverSize: 256 }, blockCover: 512, traffic: 16, crowd: 56, textures: { facades: 512, ground: 512 } },
 };
 /** Painted in a blink, shown until the real ones are ready. */
 const FIRST_TEXTURES = { facades: 128, ground: 128 } as const;
@@ -111,7 +112,7 @@ const DETAIL_VISIBLE_M = 650;
 /** Travel further than this cuts to the new place instead of flying there. */
 const FLIGHT_M = 900;
 /** How long to wait for the streets of a new place before carrying on without them. */
-const ARRIVAL_S = 9;
+const ARRIVAL_S = 16;
 /** What must stand around the player before the haze lifts. */
 const REVEAL_M = 70;
 /** A press shorter and steadier than this is a shot, not a look around. */
@@ -127,6 +128,17 @@ const STOP_LOOK_M = 17;
 const STOP_LINE_M = 10;
 /** Streets paved with setts rather than asphalt, for the tyre rumble. */
 const COBBLED = new Set(['Ribeira', 'Sé', 'Baixa / Aliados', 'Miragaia']);
+/** What flies off each thing one can crash into, and what it sounds like. */
+const CRASHES: Record<Obstruction, { sparks: readonly SparkStyle[]; thud: 'wood' | 'post' | 'stone' | 'water' }> = {
+  tree: { sparks: ['bark', 'leaves'], thud: 'wood' },
+  lamp: { sparks: ['metal', 'dust'], thud: 'post' },
+  signal: { sparks: ['metal', 'dust'], thud: 'post' },
+  post: { sparks: ['metal'], thud: 'post' },
+  railing: { sparks: ['metal'], thud: 'post' },
+  wall: { sparks: ['stone', 'dust', 'metal'], thud: 'stone' },
+  pier: { sparks: ['stone', 'dust', 'metal'], thud: 'stone' },
+  water: { sparks: ['splash'], thud: 'water' },
+};
 const NEXT_CAMERA: Record<RideCamera, RideCamera> = { chase: 'fpv', fpv: 'wide', wide: 'chase' };
 
 interface Finger {
@@ -229,7 +241,11 @@ export class PortoEngine {
       obstacles: this.obstacles,
       sight: (from, to) => this.city.walls.clearView(from, to, 1.6, 1.6),
       redLight: this.redLight,
+      crossing: (at, withinM) => this.city.crossings.near(at, withinM),
+      walkerAhead: (at, headingDeg, lookM) => this.crowd.ahead(at, headingDeg, lookM),
+      strike: (kind, pose) => this.crowd.strike(kind, pose),
       roads: this.city.roads,
+      walks: this.city.walks,
       random: Math.random,
     };
     this.scene.setMood(this.mood);
@@ -434,17 +450,20 @@ export class PortoEngine {
     if (!frozen && !this.arriving) {
       if (riding) this.simulate(dt);
       else this.game.stepAmbient(dt, this.world);
-      this.crowd.step(dt, { world: this.world, focus: this.game.pose, driving: riding && !this.game.onFoot, viewBearing: this.pose.bearing });
+      const { traffic, police, car } = this.game;
+      const vehicles = [...traffic.vehicles, ...police.cruisers].map(({ pose }) => pose);
+      this.crowd.step(dt, { world: this.world, focus: this.game.pose, driving: riding && car !== null, viewBearing: this.pose.bearing, car: car?.kind ?? null, vehicles });
     }
     this.moveCamera(dt);
     this.draw(frozen ? 0 : dt, dt);
     for (const event of this.game.drainEvents()) this.react(event);
     this.frames += 1;
 
-    this.cityTimer -= dt;
-    if (this.cityTimer <= 0) {
-      this.cityTimer = CITY_INTERVAL;
-      this.updateCity();
+    this.cityTimer += dt;
+    // The ground is levelled a few milliseconds at a time: keep at it until it is done.
+    if (this.cityTimer >= CITY_INTERVAL || this.city.isWaiting) {
+      this.updateCity(this.cityTimer);
+      this.cityTimer = 0;
     }
     this.hudTimer -= dt;
     if (this.hudTimer <= 0) {
@@ -477,16 +496,17 @@ export class PortoEngine {
     return this.phase === 'ride' ? positionOf(this.game.pose) : [this.pose.lng, this.pose.lat];
   }
 
-  private updateCity(): void {
+  private updateCity(dt: number): void {
     const at = this.centre();
     this.city.update(at, this.pose.distanceM < DETAIL_VISIBLE_M);
     if (this.city.isReady) this.setStatus('ready');
     else if (this.city.isFailing) this.setStatus('offline');
     if (!this.arriving && this.host.dataset.veil !== undefined && this.city.isBuilt(at, REVEAL_M)) this.veil(false);
-    this.streetTimer -= CITY_INTERVAL;
+    this.streetTimer -= dt;
     if (this.streetTimer > 0) return;
     this.streetTimer = STREET_INTERVAL;
-    this.street = this.city.streetName(at);
+    const name = this.city.streetName(at);
+    this.street = this.game.pose.elevationM > 40 ? (name?.replace('(tabuleiro inferior)', '(tabuleiro superior)') ?? null) : name;
   }
 
   private draw(dt: number, cameraDt: number): void {
@@ -509,7 +529,7 @@ export class PortoEngine {
         fitting: this.fitting !== null,
         firstPerson,
       },
-      this.terrainAt,
+      this.surfaceAt,
     );
     this.scene.render();
   }
@@ -571,8 +591,16 @@ export class PortoEngine {
         break;
       case 'impact':
         this.crowd.scatter(event.at, CRASH_HEARD_M);
-        effects.burst('metal', event.at, event.elevationM + 0.7, event.strength);
-        soundEngine.playImpact(event.strength);
+        this.crash(event);
+        break;
+      case 'scrape':
+        effects.burst('scrape', event.at, event.elevationM + 0.55);
+        soundEngine.playScrape();
+        break;
+      case 'struck':
+        this.crowd.scatter(event.at, CRASH_HEARD_M);
+        this.rig.jolt(event.strength * 0.5);
+        soundEngine.playThud(event.strength, 'body');
         break;
       case 'honk':
         soundEngine.playCarHorn(clamp(1 - event.distanceM / 60, 0, 1));
@@ -614,44 +642,55 @@ export class PortoEngine {
     }
   }
 
-  // --------------------------------------------------------------------------- city
-
-  private readonly terrainAt = ([lng, lat]: LngLat): number | null => this.dem.sampleElevation(lng, lat);
-
-  /** Terrain, with kerbs, pavements and bridge decks on top. */
-  private readonly groundUnder = (lng: number, lat: number, nearElevationM: number): number | null => {
-    const ground = trustedElevation(this.dem.sampleElevation(lng, lat), nearElevationM);
-    return rideSurface(lng, lat, nearElevationM, ground === null ? null : ground + this.paving([lng, lat]));
-  };
-
-  /** How far the paving here stands above the bare ground. */
-  private paving(at: LngLat): number {
-    const spot = this.city.roads.nearest(at, 12);
-    if (!spot) return ROAD_LIFT_M;
-    const { widthM, kind } = spot.segment;
-    const past = spot.distanceM - widthM / 2;
-    const width = ROAD_SPECS[kind].sidewalkM;
-    const up = clamp(past / 0.35 + 0.5, 0, 1) * clamp((width - past) / 0.5, 0, 1);
-    return ROAD_LIFT_M + (SIDEWALK_LIFT_M - ROAD_LIFT_M) * up;
+  /** Bodywork against something solid: seen, heard and felt. */
+  private crash({ with: struck, at, elevationM, strength }: Extract<SandboxEvent, { type: 'impact' }>): void {
+    const { effects } = this.scene;
+    this.rig.jolt(strength);
+    if (struck === 'vehicle') {
+      effects.burst('metal', at, elevationM + 0.7, strength);
+      soundEngine.playImpact(strength);
+      return;
+    }
+    const { sparks, thud } = CRASHES[struck];
+    for (const style of sparks) effects.burst(style, at, elevationM + (style === 'leaves' ? 3.4 : 0.6), strength);
+    soundEngine.playThud(strength, thud);
+    if (thud !== 'water' && strength > 0.35) soundEngine.playImpact(strength * 0.6);
   }
 
-  /** Houses, railings and the river block the way, unless one is above them. */
+  // --------------------------------------------------------------------------- city
+
+  /** The ground as it is drawn, or the bare hillside where nothing has been built yet. */
+  private readonly surfaceAt = ([lng, lat]: LngLat): number | null => this.city.surface.at(lng, lat) ?? this.dem.sampleElevation(lng, lat);
+
+  /** What wheels and feet stand on: graded streets, kerbs, pavements, open ground and bridge decks. Everyone asks here. */
+  private readonly groundUnder = (lng: number, lat: number, nearElevationM: number): number | null => {
+    const built = this.city.surface.at(lng, lat);
+    if (built !== null) return rideSurface(lng, lat, nearElevationM, built);
+    const bare = trustedElevation(this.dem.sampleElevation(lng, lat), nearElevationM);
+    return rideSurface(lng, lat, nearElevationM, bare === null ? null : bare + ROAD_LIFT_M);
+  };
+
+  /** Height above the ground, for passing over a wall or under a bridge. */
+  private aboveGround(at: LngLat, elevationM: number): number {
+    return Math.max(0, elevationM - (this.surfaceAt(at) ?? elevationM));
+  }
+
+  /** Houses, trees, posts, railings and the river block the way, unless one is above them. */
   private readonly obstacles: World['obstacles'] = (from, to, elevationM, clearanceM) => {
     const railed = keepOnDeck(from, to, elevationM, clearanceM);
     if (railed) return railed;
-    const ground = this.terrainAt(from);
-    const above = ground === null ? 0 : elevationM - ground;
+    const above = this.aboveGround(from, elevationM);
     const past = this.city.walls.slide(from, to, above, clearanceM);
     // Little road bridges carry their streets across; everywhere else the shore is the end of the road.
     if (this.city.roads.nearest(past.at, 9)?.segment.bridge) return past;
     const dry = this.city.water.slide(from, past.at, above, clearanceM);
-    return { at: dry.at, kept: Math.min(past.kept, dry.kept) };
+    return dry.kept < past.kept ? dry : { ...past, at: dry.at };
   };
 
   /** Around the player, whose own height counts: the roofs under a bridge hide nothing on it. */
   private readonly sightline: Sightline = (from, to, fromHeightM, toHeightM) => {
     const { pose } = this.game;
-    const above = Math.max(0, pose.elevationM - (this.terrainAt(positionOf(pose)) ?? pose.elevationM));
+    const above = this.aboveGround(positionOf(pose), pose.elevationM);
     return this.city.walls.clearView(from, to, fromHeightM + above, toHeightM + above);
   };
 
@@ -718,7 +757,7 @@ export class PortoEngine {
   }
 
   /** The camera keeps above the bridge it is on, too. */
-  private readonly cameraGround = ([lng, lat]: LngLat): number | null => rideSurface(lng, lat, this.game.pose.elevationM - 5, this.dem.sampleElevation(lng, lat));
+  private readonly cameraGround = ([lng, lat]: LngLat): number | null => rideSurface(lng, lat, this.game.pose.elevationM - 1, this.surfaceAt([lng, lat]));
 
   private rigId(): RigId {
     return this.game.onFoot ? `foot-${this.camera}` : this.camera;
@@ -761,7 +800,7 @@ export class PortoEngine {
       next = { ...next, lng, lat };
     }
     const [lng, lat] = clampToPorto([next.lng, next.lat]);
-    const ground = this.terrainAt([lng, lat]) ?? next.altitudeM;
+    const ground = this.surfaceAt([lng, lat]) ?? next.altitudeM;
     this.drone = steadyDrone({ ...next, lng, lat, altitudeM: damp(next.altitudeM, ground, 3, dt), bearing: next.bearing + turn * 70 * dt });
   }
 
@@ -798,7 +837,7 @@ export class PortoEngine {
     if (!arriving) return;
     arriving.leftS -= dt;
     const at = positionOf(game.pose);
-    const ground = this.dem.sampleElevation(...at);
+    const ground = this.city.surface.at(...at) ?? (arriving.leftS > 0 ? null : this.dem.sampleElevation(...at));
     const street = arriving.snap && this.city.roads.nearest(at, ROAD_SNAP_M) !== null;
     if (arriving.leftS > 0 && (ground === null || (arriving.snap && !street))) return;
     this.arriving = null;

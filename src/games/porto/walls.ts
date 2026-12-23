@@ -1,5 +1,5 @@
-/** Building walls as obstacles: what vehicles and people slide along and what blocks the camera's view. */
-import { METERS_PER_DEG_LAT, METERS_PER_DEG_LNG, offsetMeters } from './geoPhysics';
+/** Building walls, tree trunks and posts as obstacles: what vehicles and people run into, slide along and go round, and what blocks the camera's view. */
+import { METERS_PER_DEG_LAT, METERS_PER_DEG_LNG, offsetMeters, type SlideResult } from './geoPhysics';
 import type { LngLat } from './types';
 
 /** Anything with an outline that stops a body: a house, a parked car, a river. */
@@ -8,6 +8,23 @@ export interface Solid {
   rings: readonly (readonly LngLat[])[];
   heightM: number;
   minHeightM: number;
+}
+
+/** Upright things with a round foot. */
+export type PoleKind = 'tree' | 'lamp' | 'signal' | 'post' | 'pier';
+
+export interface Pole {
+  at: LngLat;
+  radiusM: number;
+  /** Anything higher than this passes over it. */
+  heightM: number;
+  kind: PoleKind;
+}
+
+interface PlacedPole extends Omit<Pole, 'at'> {
+  x: number;
+  y: number;
+  owner: string;
 }
 
 interface Wall {
@@ -30,15 +47,14 @@ const RADIUS_M = 0.7;
 
 /** Most a body is nudged sideways per step, so it glides off a wall instead of jumping. */
 const EASE_OFF_M = 0.06;
-
-export interface SlideResult {
-  at: LngLat;
-  /** Share of the movement that survived, 0..1. 1 = nothing in the way. */
-  kept: number;
-}
+/** No pole is stouter than this, so looking this much further finds them all. */
+const STOUTEST_M = 2.6;
+/** A long move is taken in steps, so what is met after the first obstacle counts too. */
+const MAX_PIECES = 24;
 
 export class WallMap {
   private readonly cells = new Map<string, Wall[]>();
+  private readonly poles = new Map<string, PlacedPole[]>();
   /** The cells each owner has walls in. */
   private readonly owners = new Map<string, Set<string>>();
 
@@ -67,11 +83,28 @@ export class WallMap {
     }
   }
 
+  /** Trees, lamp posts and the like. They stop a body all round, and the view past them stays open. */
+  addPoles(poles: Iterable<Pole>, owner = ''): void {
+    const touched = this.owners.get(owner) ?? new Set<string>();
+    this.owners.set(owner, touched);
+    for (const { at, ...pole } of poles) {
+      const [x, y] = toMeters(at);
+      const key = `${Math.floor(x / CELL_M)}/${Math.floor(y / CELL_M)}`;
+      touched.add(key);
+      const cell = this.poles.get(key);
+      const placed = { ...pole, x, y, owner };
+      if (cell) cell.push(placed);
+      else this.poles.set(key, [placed]);
+    }
+  }
+
   remove(owner: string): void {
     for (const key of this.owners.get(owner) ?? []) {
-      const rest = (this.cells.get(key) ?? []).filter((wall) => wall.owner !== owner);
-      if (rest.length > 0) this.cells.set(key, rest);
-      else this.cells.delete(key);
+      for (const cells of [this.cells, this.poles] as Map<string, { owner: string }[]>[]) {
+        const rest = (cells.get(key) ?? []).filter((one) => one.owner !== owner);
+        if (rest.length > 0) cells.set(key, rest);
+        else cells.delete(key);
+      }
     }
     this.owners.delete(owner);
   }
@@ -100,11 +133,76 @@ export class WallMap {
     return best;
   }
 
+  /**
+   * First pole a round body touches on its way, as a fraction of the way. One it already overlaps
+   * only stops it from going further in, so nobody is ever stuck to a tree.
+   */
+  private bump(fx: number, fy: number, mx: number, my: number, radiusM: number, aboveGroundM: number): { t: number; nx: number; ny: number; pole: PlacedPole } | null {
+    const reach = radiusM + STOUTEST_M;
+    const lengthSq = mx * mx + my * my;
+    let best: { t: number; nx: number; ny: number; pole: PlacedPole } | null = null;
+    forCells(Math.min(fx, fx + mx) - reach, Math.min(fy, fy + my) - reach, Math.max(fx, fx + mx) + reach, Math.max(fy, fy + my) + reach, (key) => {
+      for (const pole of this.poles.get(key) ?? []) {
+        if (pole.heightM <= aboveGroundM) continue;
+        const rx = fx - pole.x;
+        const ry = fy - pole.y;
+        const closing = -(rx * mx + ry * my);
+        if (closing <= 1e-9) continue;
+        const apart = rx * rx + ry * ry - (radiusM + pole.radiusM) ** 2;
+        let t = 0;
+        if (apart > 0) {
+          const root = closing * closing - lengthSq * apart;
+          if (root < 0) continue;
+          t = (closing - Math.sqrt(root)) / lengthSq;
+        }
+        if (t > 1 || (best && t >= best.t)) continue;
+        const [nx, ny] = [rx + mx * t, ry + my * t];
+        const length = Math.hypot(nx, ny) || 1;
+        best = { t, nx: nx / length, ny: ny / length, pole };
+      }
+    });
+    return best;
+  }
+
   /** Move a body `radiusM` wide from one point towards another, sliding along whatever is in the way. */
   slide(from: LngLat, to: LngLat, aboveGroundM: number, radiusM = RADIUS_M): SlideResult {
-    const moved = this.slideCentre(from, to, aboveGroundM, radiusM);
+    const east = (to[0] - from[0]) * METERS_PER_DEG_LNG;
+    const north = (to[1] - from[1]) * METERS_PER_DEG_LAT;
+    const pieces = Math.min(MAX_PIECES, Math.max(1, Math.ceil(Math.hypot(east, north) / (radiusM * 0.5))));
+    let result: SlideResult = { at: from, kept: 1 };
+    for (let k = 0; k < pieces; k += 1) {
+      const goal = pieces === 1 ? to : offsetMeters(result.at, east / pieces, north / pieces);
+      const step = this.slidePast(result.at, goal, aboveGroundM, radiusM);
+      result = step.kept < result.kept ? step : { ...result, at: step.at };
+      if (result.kept === 0) break;
+    }
+    return result;
+  }
+
+  private slidePast(from: LngLat, to: LngLat, aboveGroundM: number, radiusM: number): SlideResult {
+    const past = this.roundPoles(from, this.slideCentre(from, to, aboveGroundM, radiusM), aboveGroundM, radiusM);
     // Handlebars fit anywhere; a car's flanks must be kept off the walls beside it.
-    return radiusM > RADIUS_M ? { ...moved, at: this.easeOff(moved.at, aboveGroundM, radiusM) } : moved;
+    return radiusM > RADIUS_M ? { ...past, at: this.easeOff(past.at, aboveGroundM, radiusM) } : past;
+  }
+
+  /** What is left of a move once the poles in its way have had their say: up to the first one, then round it. */
+  private roundPoles(from: LngLat, move: SlideResult, aboveGroundM: number, radiusM: number): SlideResult {
+    const [fx, fy] = toMeters(from);
+    const [tx, ty] = toMeters(move.at);
+    const [mx, my] = [tx - fx, ty - fy];
+    const distance = Math.hypot(mx, my);
+    if (distance < 1e-6) return move;
+    const met = this.bump(fx, fy, mx, my, radiusM, aboveGroundM);
+    if (!met) return move;
+    const { t, nx, ny, pole } = met;
+    const hit = { kind: pole.kind, normal: [nx, ny] as const };
+    const [cx, cy] = [mx * t, my * t];
+    const round = (mx * -ny + my * nx) * (1 - t);
+    // A hair's breadth outwards, so the next step does not start by touching.
+    const [sx, sy] = [-ny * round + nx * 0.004, nx * round + ny * 0.004];
+    const kept = Math.min(move.kept, Math.abs(mx * -ny + my * nx) / distance);
+    const stuck = this.hit(fx + cx, fy + cy, fx + cx + sx, fy + cy + sy, aboveGroundM) ?? this.bump(fx + cx, fy + cy, sx, sy, radiusM, aboveGroundM);
+    return stuck ? { at: offsetMeters(from, cx, cy), kept: 0, hit } : { at: offsetMeters(from, cx + sx, cy + sy), kept, hit };
   }
 
   /** Nudge a point away from walls closer than `radiusM`, a few centimetres per call. */
@@ -147,13 +245,14 @@ export class WallMap {
     if (!blocked) return { at: to, kept: 1 };
 
     const { wall } = blocked;
+    const hit = { kind: 'wall', normal: [wall.dy, -wall.dx] } as const;
     const along = mx * wall.dx + my * wall.dy;
     // Ease a finger's width off the wall while sliding, so corners do not snag.
     const sx = wall.dx * along + wall.dy * 0.015;
     const sy = wall.dy * along - wall.dx * 0.015;
     const slideReach = 1 + Math.min(radiusM, RADIUS_M) / Math.max(Math.hypot(sx, sy), 1e-6);
-    if (this.hit(fx, fy, fx + sx * slideReach, fy + sy * slideReach, aboveGroundM)) return { at: from, kept: 0 };
-    return { at: offsetMeters(from, sx, sy), kept: Math.abs(along) / distance };
+    if (this.hit(fx, fy, fx + sx * slideReach, fy + sy * slideReach, aboveGroundM)) return { at: from, kept: 0, hit };
+    return { at: offsetMeters(from, sx, sy), kept: Math.abs(along) / distance, hit };
   }
 
   /** Metres of clear view from a point towards another, both at the given heights above the ground. */

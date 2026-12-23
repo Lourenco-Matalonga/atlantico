@@ -27,20 +27,20 @@ const CONTROLS: ControlsHelp = {
   desktop: [
     { keys: ['A', 'D', '←', '→'], action: 'Turn left / right. On the rope: pick your wall' },
     { keys: ['Space', 'W'], action: 'Drop in' },
-    { keys: ['W', '↑'], action: 'Lean forward: down the face, faster' },
+    { keys: ['W', '↑'], action: 'Lean forward: down the face, faster. On the lip: float it' },
     { keys: ['S', '↓'], action: 'Lean back: climb to the lip, stall for the barrel' },
-    { keys: ['Shift'], action: 'Pump, or grab the rail in the barrel for more points' },
+    { keys: ['Shift'], action: 'Pump rail to rail for speed. Off the lip: air. In the barrel: grab the rail' },
     { keys: ['C'], action: 'Camera: chase, barrel, heli' },
     { keys: ['R'], action: 'Next wave' },
   ],
   mobile: [
     { keys: ['Left stick'], action: 'Left and right turn, up drops, down climbs' },
     { keys: ['Drop In'], action: 'Let go of the rope' },
-    { keys: ['Pump'], action: 'Hold for speed, or to grab the rail in the barrel' },
+    { keys: ['Pump'], action: 'Hold for speed. Off the lip: air. In the barrel: grab the rail' },
     { keys: ['Cam'], action: 'Change camera' },
     { keys: ['New'], action: 'Skip to the next wave' },
   ],
-  tip: 'The peak breaks both ways: left runs at the lighthouse, right down the open wall. When the lip throws over you, you tuck by yourself.',
+  tip: 'The peak breaks both ways: left runs at the lighthouse, right down the open wall. Turn hard at the bottom and the wave slings you back up. When the lip throws over you, you tuck by yourself.',
 };
 
 const WEATHER: Record<WeatherMood, { label: string; next: WeatherMood }> = {
@@ -78,6 +78,9 @@ const FIRST_FRAME: NazareHudSnapshot = {
   barrelDepth: 0,
   barrelRun: 0,
   danger: false,
+  drive: 0,
+  mist: 0,
+  waveName: null,
 };
 
 interface Moment {
@@ -102,8 +105,16 @@ function describeMoment(event: SurfEvent): Omit<Moment, 'id'> | null {
       return { text: 'Bottom turn', bonus: event.bonus, tone: 'azure' };
     case 'snap':
       return { text: 'Off the lip', bonus: event.bonus, tone: 'azure' };
+    case 'carve':
+      return { text: 'Power carve', bonus: event.bonus, tone: 'azure' };
     case 'cutback':
       return { text: 'Cutback', bonus: event.bonus, tone: 'azure' };
+    case 'roundhouse':
+      return { text: 'Roundhouse', bonus: event.bonus, tone: 'gold' };
+    case 'floater':
+      return { text: 'Floater', bonus: event.bonus, tone: 'seafoam' };
+    case 'air':
+      return { text: 'Air', bonus: event.bonus, tone: 'gold' };
     case 'barrelExit':
       return { text: `${event.seconds.toFixed(1)}s barrel`, bonus: event.bonus, tone: 'gold' };
     case 'barrelEnter':
@@ -128,6 +139,7 @@ export function NazareGame(props: GameComponentProps) {
   const [hud, setHud] = useState<NazareHudSnapshot>(FIRST_FRAME);
   const [moment, setMoment] = useState<Moment | null>(null);
   const [card, setCard] = useState<Scorecard | null>(null);
+  const [generation, setGeneration] = useState(0);
 
   // Latest props for engine callbacks without rebuilding the ocean.
   const latest = useRef({ progress, onUpdateProgress });
@@ -185,6 +197,7 @@ export function NazareGame(props: GameComponentProps) {
           setMoment({ ...next, id: momentId.current });
         },
         onRideEnd: finishRide,
+        onContextLost: () => setGeneration((n) => n + 1),
       },
     });
     engineRef.current = engine;
@@ -195,7 +208,7 @@ export function NazareGame(props: GameComponentProps) {
       engineRef.current = null;
       engine.dispose();
     };
-  }, [quality, finishRide]);
+  }, [quality, generation, finishRide]);
 
   useEffect(
     () => () => {
@@ -342,6 +355,7 @@ export function NazareGame(props: GameComponentProps) {
       <div ref={viewRef} className="nz-view" />
       <div className="hud-vignette" aria-hidden="true" />
       <LensSpray depth={hud.barrelDepth} soaked={hud.phase === 'wipeout'} />
+      <div className="nz-mist" style={{ opacity: hud.mist.toFixed(2) }} aria-hidden="true" />
 
       <GameShell
         game="nazare"
@@ -371,6 +385,12 @@ export function NazareGame(props: GameComponentProps) {
           <span className="nz-tube__time mono">{hud.barrelRun.toFixed(1)}</span>
           <span className="nz-tube__label">Barrel</span>
         </div>
+      )}
+
+      {towing && hud.waveName && !moment && (
+        <p key={hud.waveName} className="nz-wave">
+          {hud.waveName}
+        </p>
       )}
 
       {moment && !hud.inBarrel && !card && (
@@ -504,6 +524,8 @@ function PeakBar({ hud }: { hud: NazareHudSnapshot }) {
       <span className="nz-peak__rail" style={{ '--at': bar.surfer.toFixed(3) } as CSSProperties}>
         <span className="nz-peak__marker" />
       </span>
+      {/* Fills as the pumps link up: the one thing you can feel but not see on the wave. */}
+      <span className="nz-peak__drive" data-on={hud.drive > 0.08 ? '' : undefined} style={{ '--drive': hud.drive.toFixed(2) } as CSSProperties} />
     </div>
   );
 }

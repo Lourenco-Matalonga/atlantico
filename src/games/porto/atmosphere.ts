@@ -33,6 +33,11 @@ const SHADOW = { nearM: 46, farM: 360, reachM: 520 } as const;
 /** The far shadows are drawn again after this much travel, or when the city around has changed. */
 const FAR_STEP_M = 45;
 
+/** Is this the eye that draws the long shadows? They are drawn only now and then, so whatever walks would leave its own behind. */
+export function drawsLongShadows(eye: THREE.Camera): boolean {
+  return (eye as THREE.OrthographicCamera).right > SHADOW.nearM;
+}
+
 /** One sun, two shadow maps: crisp around the player, coarse to the end of the street. */
 function shareSunBetweenCascades(): void {
   const chunk = THREE.ShaderChunk.lights_fragment_begin;
@@ -162,20 +167,21 @@ export class Atmosphere {
     shareSunBetweenCascades();
     scene.fog = this.fog;
     scene.add(this.sky, this.bounced, this.sun, this.sun.target);
-    this.prepare(this.sun, budget.near, SHADOW.nearM, 0.02);
+    this.prepare(this.sun, budget.near, SHADOW.nearM, 0.02, 0.05);
     if (budget.far > 0) {
       scene.add(this.farSun, this.farSun.target);
-      this.prepare(this.farSun, budget.far, SHADOW.farM, 0.35);
+      this.prepare(this.farSun, budget.far, SHADOW.farM, 0.35, 0.3);
       this.farSun.shadow.autoUpdate = false;
     }
   }
 
-  private prepare(light: THREE.DirectionalLight, texels: number, reachM: number, normalBias: number): void {
+  /** @param slackM how far behind a surface its shadow begins: too far, and people float over theirs */
+  private prepare(light: THREE.DirectionalLight, texels: number, reachM: number, normalBias: number, slackM: number): void {
     light.castShadow = true;
     const { shadow } = light;
     shadow.mapSize.set(texels, texels);
     shadow.camera = new THREE.OrthographicCamera(-reachM, reachM, reachM, -reachM, 1, SHADOW.reachM * 2);
-    shadow.bias = -0.0003;
+    shadow.bias = -slackM / (SHADOW.reachM * 2);
     shadow.normalBias = normalBias + (reachM / texels) * 1.2;
     shadow.radius = 1.6;
   }

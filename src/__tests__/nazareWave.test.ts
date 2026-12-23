@@ -7,8 +7,9 @@ import {
   stepSurf,
   summarizeRide,
 } from '../games/nazare/surfPhysics';
-import type { SurfEvent, SurfInput, SurfState, SwellConfig, SwellPreset, WaveSide } from '../games/nazare/types';
-import { WAVE_GLSL } from '../games/nazare/waveGlsl';
+import type { SurfEvent, SurfState, SwellConfig, SwellPreset } from '../games/nazare/types';
+import { applyWaveParams, createWaveUniforms } from '../games/nazare/waterShader';
+import { WAVE_GLSL, WAVE_UNIFORM_GLSL } from '../games/nazare/waveGlsl';
 import {
   PEAK_BREAKS_AT,
   SWELL_CONFIGS,
@@ -17,28 +18,27 @@ import {
   breakRightX,
   breakingSpeed,
   clamp,
+  describeWave,
+  lipThrow,
   mix,
   peakX,
   sampleLip,
   sampleWave,
   sampleWaveAt,
   smoothstep,
+  waveCharacter,
   waveCrestZ,
   waveHeight,
   waveLineX,
   waveParams,
   wavePocket,
 } from '../games/nazare/waveMath';
+import { SIDES, dropped, ended, run, take, type Bot, type Dir } from './nazareBots';
 
 /** Well after the peak has thrown: two walls, whitewater between them. */
 const T = 14;
 const { classic15, nazare22, giant30 } = SWELL_CONFIGS;
-
-type Dir = -1 | 1;
-const SIDES: readonly (readonly [Dir, WaveSide])[] = [
-  [-1, 'left'],
-  [1, 'right'],
-];
+const KNOWN_WAVE = { height: 0.9957524339528755, slab: 0.4174063140526414 };
 
 /** Point on wall `dir`: `q` metres ahead of the break, `u` from crest (0) to trough (1). */
 function wallPoint(swell: SwellConfig, dir: Dir, q: number, u: number, t = T) {
@@ -63,39 +63,6 @@ function measuredFace(swell: SwellConfig, dir: Dir): number {
     tallest = Math.max(tallest, hi - lo);
   }
   return tallest;
-}
-
-type Bot = (state: SurfState) => Partial<SurfInput>;
-
-interface Run {
-  state: SurfState;
-  events: SurfEvent[];
-  trace: SurfState[];
-}
-
-function run(from: SurfState, bot: Bot, seconds: number, stop?: (state: SurfState) => boolean): Run {
-  let state = from;
-  const events: SurfEvent[] = [];
-  const trace: SurfState[] = [state];
-  for (let i = 0; i < seconds / SURF_STEP; i += 1) {
-    state = stepSurf(state, { ...IDLE_INPUT, ...bot(state) }, SURF_STEP);
-    events.push(...state.events);
-    trace.push(state);
-    if (stop?.(state)) break;
-  }
-  return { state, events, trace };
-}
-
-const ended = (s: SurfState): boolean => s.phase === 'wipeout' || s.phase === 'complete';
-const green = (s: SurfState): boolean => s.towSweetSpot > 0.95;
-/** Pick a wall on the rope, let go in the sweet spot, then surf with `ride`. */
-const take =
-  (dir: Dir, ride: Bot = () => ({})): Bot =>
-  (s) =>
-    s.phase === 'tow' ? { steer: dir, release: green(s) } : ride(s);
-
-function dropped(preset: SwellPreset, dir: Dir): SurfState {
-  return run(createSurfState(preset), take(dir), 15, (s) => s.phase === 'drop').state;
 }
 
 const barrels = (events: SurfEvent[]) => events.filter((e) => e.type === 'barrelExit');
@@ -249,22 +216,16 @@ describe('GPU twin', () => {
   }
 
   /** WAVE_GLSL is scalar and branch-free, so it is one keyword swap away from JavaScript. */
-  function compile(preset: SwellPreset, t: number) {
-    const p = waveParams(t, SWELL_CONFIGS[preset]);
+  function compile(preset: SwellPreset, t: number, seed: number) {
+    const p = waveParams(t, SWELL_CONFIGS[preset], seed);
+    // Through the real hand-over, so a number the engine forgets to pass on is caught here.
+    const uniforms = createWaveUniforms();
+    applyWaveParams(uniforms, p);
     const source = WAVE_GLSL.replace(/float (\w+)\(([^)]*)\) \{/g, (_, name: string, args: string) => {
       return `function ${name}(${args.replace(/float /g, '')}) {`;
     }).replace(/\bfloat (\w+) =/g, 'let $1 =');
     const scope: Record<string, unknown> = {
-      uAmp: p.amp,
-      uWidth: p.width,
-      uPower: p.power,
-      uBreakRight: p.breakRightX,
-      uBreakLeft: p.breakLeftX,
-      uHollow: p.hollow,
-      uChannelRight: p.channelRightX,
-      uChannelLeft: p.channelLeftX,
-      uFlow: p.flow,
-      uTime: p.time,
+      ...Object.fromEntries(Object.entries(uniforms).map(([name, uniform]) => [name, (uniform as { value: number }).value])),
       clamp,
       mix,
       smoothstep,
@@ -283,10 +244,24 @@ describe('GPU twin', () => {
     return { p, gpu: build(...Object.values(scope)) };
   }
 
-  it('displaces the ocean exactly where the physics thinks it is, across the whole A-frame', () => {
+  /** The textbook wave, and a few very different ones. */
+  const SEEDS = [0, 3, 8, 21, 4711];
+
+  it('hands the GPU every number the wave is made of', () => {
+    const declared = [...WAVE_UNIFORM_GLSL.matchAll(/uniform float (\w+);/g)].map(([, name]) => name).sort();
+    expect(Object.keys(createWaveUniforms()).sort()).toEqual(declared);
+    const p = waveParams(T, nazare22, 5);
+    const uniforms = createWaveUniforms();
+    applyWaveParams(uniforms, p);
+    const sent = Object.values(uniforms).map((uniform) => (uniform as { value: number }).value);
+    // `faceScale` only feeds the HUD and `section` only the surfer: neither moves water.
+    for (const [key, value] of Object.entries(p)) if (key !== 'faceScale' && key !== 'section') expect(sent, key).toContain(value);
+  });
+
+  it('displaces the ocean exactly where the physics thinks it is, across the whole A-frame of any wave', () => {
     for (const preset of SWELL_ORDER) {
-      for (const t of [0, 6.5, 9, 21, 44]) {
-        const { p, gpu } = compile(preset, t);
+      for (const [t, seed] of [0, 6.5, 9, 21, 44].flatMap((time, i) => [[time, 0], [time, SEEDS[i % SEEDS.length]!], [time, 100 + i]] as const)) {
+        const { p, gpu } = compile(preset, t, seed);
         for (let x = -900; x <= 900; x += 47) {
           expect(gpu.waveCrestZ(x)).toBeCloseTo(waveCrestZ(x), 9);
           expect(gpu.wavePocket(x)).toBeCloseTo(wavePocket(p, x), 9);
@@ -302,8 +277,8 @@ describe('GPU twin', () => {
 
   it('throws both lips exactly where the physics feels them', () => {
     for (const preset of SWELL_ORDER) {
-      for (const t of [6.5, 9, 21]) {
-        const { p, gpu } = compile(preset, t);
+      for (const [t, seed] of [6.5, 9, 21].flatMap((time) => SEEDS.map((n) => [time, n] as const))) {
+        const { p, gpu } = compile(preset, t, seed);
         for (const [dir] of SIDES) {
           for (let q = -30; q <= 90; q += 6) {
             const x = waveLineX(p, dir, q);
@@ -318,6 +293,119 @@ describe('GPU twin', () => {
         }
         // Once the peak has gone, each wall carries its own full lip.
         if (t > PEAK_BREAKS_AT) for (const [dir] of SIDES) expect(gpu.lipThrow(waveLineX(p, dir, 4))).toBeGreaterThan(0.95);
+      }
+    }
+  });
+});
+
+describe('the set', () => {
+  const seeds = Array.from({ length: 40 }, (_, i) => i + 1);
+
+  it('names every wave, and always the same way', () => {
+    const names = new Set<string>();
+    for (let seed = 0; seed < 200; seed += 1) {
+      expect(describeWave(seed)).toBe(describeWave(seed));
+      names.add(describeWave(seed));
+    }
+    expect(names.size).toBeGreaterThan(5);
+  });
+
+  it('closes the tube: a fully thrown lip comes all the way down to the water on any wave', () => {
+    for (const seed of [0, 3, 8, 21]) {
+      for (const dir of [-1, 1]) {
+        const p = waveParams(20, SWELL_CONFIGS.nazare22, seed);
+        const x = waveLineX(p, dir, 2);
+        expect(lipThrow(p, x)).toBeCloseTo(1, 5);
+        const tip = sampleLip(p, x, 1);
+        expect(tip.y).toBeCloseTo(waveHeight(p, x, tip.z), 1);
+        // ...and leaves room to stand up in on the way.
+        const middle = sampleLip(p, x, 0.7);
+        expect(middle.y - waveHeight(p, x, middle.z)).toBeGreaterThan(5);
+      }
+    }
+  });
+
+  it('makes wave zero the textbook wave', () => {
+    expect(waveCharacter(0)).toMatchObject({ height: 1, hollow: 1, slab: 0, bowl: 0, wind: 1, phase: 0 });
+    expect(waveParams(T, nazare22)).toEqual(waveParams(T, nazare22, 0));
+  });
+
+  it('rolls the same wave for the same number, in any order, and never two alike in a row', () => {
+    const first = seeds.map((seed) => ({ ...waveCharacter(seed) }));
+    const again = [...seeds].reverse().map((seed) => ({ ...waveCharacter(seed) })).reverse();
+    expect(again).toEqual(first);
+    // Known numbers, so a different engine or a refactor cannot quietly reshuffle the ocean.
+    expect(waveCharacter(1).height).toBeCloseTo(KNOWN_WAVE.height, 12);
+    expect(waveCharacter(1).slab).toBeCloseTo(KNOWN_WAVE.slab, 12);
+    for (let i = 1; i < first.length; i += 1) {
+      const [a, b] = [first[i - 1]!, first[i]!];
+      const apart = Math.abs(a.height - b.height) / 0.18 + Math.abs(a.slab - b.slab) / 2 + Math.abs(a.hollow - b.hollow) / 0.26 + Math.abs(a.phase - b.phase) / 1.2;
+      expect(apart).toBeGreaterThan(0.2);
+    }
+  });
+
+  it('keeps the tallest section within 12% of the forecast', () => {
+    const tallest = (swell: SwellConfig, seed: number): number => {
+      const p = waveParams(T, swell, seed);
+      let best = 0;
+      for (let x = 60; x < swell.rideLength - 60; x += 6) {
+        // Ride the wave down the line: put the surfer's favourite pocket at each x.
+        const there = { ...p, breakRightX: x - 26, breakLeftX: -(x - 26) };
+        let hi = -Infinity;
+        let lo = Infinity;
+        for (let d = -0.3 * swell.faceWidth; d < 1.6 * swell.faceWidth; d += 0.5) {
+          const h = waveHeight(there, x, waveCrestZ(x) - d);
+          hi = Math.max(hi, h);
+          lo = Math.min(lo, h);
+        }
+        best = Math.max(best, hi - lo);
+      }
+      return best;
+    };
+    const ratios = seeds.map((seed) => tallest(nazare22, seed) / nazare22.faceHeight);
+    // A hair over for the wind chop on top.
+    expect(Math.max(...ratios)).toBeLessThan(1.135);
+    expect(Math.min(...ratios)).toBeGreaterThan(0.865);
+    expect(Math.max(...ratios) - Math.min(...ratios)).toBeGreaterThan(0.12);
+  });
+
+  it('mirrors its bowl and its lip about the peak', () => {
+    for (const seed of seeds) {
+      const p = { ...waveParams(T, giant30, seed), flow: 0 };
+      const even = { ...p, breakRightX: 90, breakLeftX: -90 };
+      for (let x = 100; x < 700; x += 50) {
+        const [left, right] = [sampleWaveAt(even, -x, waveCrestZ(x) - 14), sampleWaveAt(even, x, waveCrestZ(x) - 14)];
+        expect(left.bowl).toBeCloseTo(right.bowl, 12);
+        expect(left.barrelDepth).toBeCloseTo(right.barrelDepth, 12);
+        expect(left.localFaceHeight).toBeCloseTo(right.localFaceHeight, 12);
+      }
+    }
+  });
+
+  it('gives a steeper top, a further lip and a taller face where the bowl or the slab wants them', () => {
+    const p = waveParams(T, nazare22, 0);
+    const at = (extra: object): ReturnType<typeof sampleWaveAt> => {
+      const q = { ...p, bowlAt: waveLineX(p, 1, 22), bowlSpan: 60, ...extra };
+      const x = waveLineX(q, 1, 22);
+      return sampleWaveAt(q, x, waveCrestZ(x) - 0.12 * nazare22.faceWidth);
+    };
+    expect(at({ slab: 1 }).slope).toBeGreaterThan(at({ slab: -1 }).slope);
+    expect(at({ slab: 1 }).lipOverhang).toBeGreaterThan(at({ slab: -1 }).lipOverhang);
+    expect(at({ bowl: 1 }).slope).toBeGreaterThan(at({}).slope);
+    expect(at({ bowl: 1 }).localFaceHeight).toBeGreaterThan(at({}).localFaceHeight * 1.04);
+    expect(at({ bowl: 1 }).lipOverhang).toBeGreaterThan(at({}).lipOverhang);
+  });
+
+  it('is a fair, makeable, barrelling ride both ways, whatever number comes up', () => {
+    for (const preset of SWELL_ORDER) {
+      for (const seed of [1, 2, 3, 4, 5, 6]) {
+        const [left, right] = SIDES.map(([dir]) => run(createSurfState(preset, seed), take(dir), 90, ended).state) as [SurfState, SurfState];
+        for (const s of [left, right]) {
+          expect(s.waveSeed).toBe(seed);
+          expect(s.phase, `${preset} wave ${seed}`).toBe('complete');
+          expect(s.bestSingleBarrel, `${preset} wave ${seed}`).toBeGreaterThan(2);
+        }
+        expect(Math.abs(left.score - right.score) / right.score).toBeLessThan(0.12);
       }
     }
   });

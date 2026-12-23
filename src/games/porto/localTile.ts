@@ -1,6 +1,6 @@
 /** One map tile flattened into metres: x runs east and z south from its north-west corner, as in the 3D scene. */
 import { DEM_TILE_PX, bilinear } from './demLoader';
-import { BRIDGES, deckHeight, deckOver } from './bridges';
+import { BRIDGES, alongDeck, deckHeight, deckOver } from './bridges';
 import { METERS_PER_DEG_LAT, METERS_PER_DEG_LNG } from './geoPhysics';
 import { ROAD_SPECS, isOldTown, tilePoint, type Building, type CityTile, type GreenKind, type Shop, type TileId } from './osmTiles';
 import type { RoadKind } from './roads';
@@ -13,7 +13,7 @@ export const CHUNKS = 8;
 /** Coarse skyline blocks along each side of a tile: the classic zoom-15 grid. */
 export const BLOCKS = 2;
 /** Lattice squares of terrain a chunk is given beyond its own edges. */
-export const PATCH_MARGIN = 4;
+export const PATCH_MARGIN = 6;
 
 export interface LocalStreet {
   points: Point[];
@@ -54,25 +54,36 @@ export function tileFrame(id: TileId): { origin: LngLat; widthM: number; depthM:
   return { origin, widthM: (far[0] - origin[0]) * METERS_PER_DEG_LNG, depthM: (origin[1] - far[1]) * METERS_PER_DEG_LAT };
 }
 
-/** The Douro bridges are modelled by hand; the map's flat version of them would lie on the river bed. */
-function isOnDeck(a: LngLat, b: LngLat): boolean {
-  const middle: LngLat = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
-  return BRIDGES.some(({ decks }) => decks.some((deck) => deckHeight({ ...deck, widthM: deck.widthM + 6 }, ...middle) !== null));
+/** The Douro bridges are modelled by hand; the map's flat version of them would lie on the river bed. Returns what is left of a street without them. */
+function ashore(path: readonly LngLat[], bridge: boolean, groundM?: (lng: number, lat: number) => number): LngLat[][] {
+  const runs: LngLat[][] = [[path[0]!]];
+  for (let i = 1; i < path.length; i += 1) {
+    const [a, b] = [path[i - 1]!, path[i]!];
+    const middle: LngLat = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+    const crosses = bridge && BRIDGES.some(({ decks }) => decks.some((deck) => deckHeight({ ...deck, widthM: deck.widthM + 6 }, ...middle) !== null));
+    const [from, to] = crosses ? [0, 1] : (alongDeck(a, b, groundM) ?? [1, 1]);
+    const at = (t: number): LngLat => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+    if (from > 0) runs[runs.length - 1]!.push(at(from));
+    if (from < 1) runs.push(to < 1 ? [at(to), b] : [b]);
+  }
+  return runs.filter((run) => run.length > 1);
 }
 
-export function toLocalTile(id: TileId, tile: CityTile): LocalTile {
-  const { origin, widthM, depthM } = tileFrame(id);
+export function localStreets(id: TileId, raw: CityTile['streets'], groundM?: (lng: number, lat: number) => number): LocalStreet[] {
+  const { origin } = tileFrame(id);
   const local = ([lng, lat]: LngLat): Point => [(lng - origin[0]) * METERS_PER_DEG_LNG, (origin[1] - lat) * METERS_PER_DEG_LAT];
   const streets: LocalStreet[] = [];
-  for (const { path, kind, widthM: width, oneway, bridge } of tile.streets) {
-    const runs: LngLat[][] = [[path[0]!]];
-    for (let i = 1; i < path.length; i += 1) {
-      if (bridge && isOnDeck(path[i - 1]!, path[i]!)) runs.push([path[i]!]);
-      else runs[runs.length - 1]!.push(path[i]!);
-    }
+  for (const { path, kind, widthM: width, oneway, bridge } of raw) {
     const cobbled = (kind === 'minor' || kind === 'tertiary' || kind === 'service') && isOldTown(path[path.length >> 1]!);
-    for (const run of runs) if (run.length > 1) streets.push({ points: run.map(local), kind, halfM: width / 2, sidewalkM: ROAD_SPECS[kind].sidewalkM, oneway, cobbled });
+    for (const run of ashore(path, bridge, groundM)) streets.push({ points: run.map(local), kind, halfM: width / 2, sidewalkM: ROAD_SPECS[kind].sidewalkM, oneway, cobbled });
   }
+  return streets;
+}
+
+export function toLocalTile(id: TileId, tile: CityTile, groundM?: (lng: number, lat: number) => number): LocalTile {
+  const { origin, widthM, depthM } = tileFrame(id);
+  const local = ([lng, lat]: LngLat): Point => [(lng - origin[0]) * METERS_PER_DEG_LNG, (origin[1] - lat) * METERS_PER_DEG_LAT];
+  const streets = localStreets(id, tile.streets, groundM);
   return {
     id,
     widthM,
@@ -89,8 +100,14 @@ export function toLocalTile(id: TileId, tile: CityTile): LocalTile {
   };
 }
 
-/** Terrain heights over part of a tile, on the same lattice the physics rides on. */
-export class HeightPatch {
+/** Something with a height and an upward normal everywhere. */
+export interface Ground {
+  at(x: number, z: number): number;
+  normal(x: number, z: number): readonly [number, number, number];
+}
+
+/** The natural ground over part of a tile, before any street is graded into it. */
+export class HeightPatch implements Ground {
   constructor(
     private readonly values: Float32Array,
     /** Lattice squares along each side. */

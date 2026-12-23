@@ -33,32 +33,6 @@ export function painted(source: THREE.BufferGeometry, color: THREE.ColorRepresen
   return geometry;
 }
 
-/** Triangle soup with one colour per triangle. */
-export class Facets {
-  private readonly positions: number[] = [];
-  private readonly colors: number[] = [];
-
-  tri(a: THREE.Vector3, b: THREE.Vector3, c: THREE.Vector3, color: THREE.Color): void {
-    for (const p of [a, b, c]) {
-      this.positions.push(p.x, p.y, p.z);
-      this.colors.push(color.r, color.g, color.b);
-    }
-  }
-
-  quad(a: THREE.Vector3, b: THREE.Vector3, c: THREE.Vector3, d: THREE.Vector3, color: THREE.Color): void {
-    this.tri(a, b, c, color);
-    this.tri(a, c, d, color);
-  }
-
-  build(): THREE.BufferGeometry {
-    const geometry = new THREE.BufferGeometry();
-    geometry.setAttribute('position', new THREE.Float32BufferAttribute(this.positions, 3));
-    geometry.setAttribute('color', new THREE.Float32BufferAttribute(this.colors, 3));
-    geometry.computeVertexNormals();
-    return geometry;
-  }
-}
-
 /** Merge painted parts into one geometry and free the pieces. */
 export function fuse(parts: THREE.BufferGeometry[]): THREE.BufferGeometry {
   const merged = mergeGeometries(parts, false);

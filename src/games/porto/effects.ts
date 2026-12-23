@@ -4,14 +4,34 @@ import { METERS_PER_DEG_LAT, METERS_PER_DEG_LNG } from './geoPhysics';
 import { HEISTS, type HeistTarget } from './heists';
 import type { GearId, HeistId, LngLat } from './types';
 
-const MAX_SPARKS = 180;
+const MAX_SPARKS = 260;
 const MAX_TRACERS = 20;
 const SPARK_GRAVITY = 14;
 
-export type SparkStyle = 'metal' | 'stone' | 'emp' | 'cash';
+export type SparkStyle = 'metal' | 'scrape' | 'stone' | 'bark' | 'leaves' | 'splash' | 'dust' | 'emp' | 'cash';
 
-const SPARKS: Record<SparkStyle, { colors: readonly string[]; count: number; speed: number; life: number; size: number }> = {
-  metal: { colors: ['#ffd27a', '#fff3cf', '#ff9a3c'], count: 12, speed: 8, life: 0.45, size: 0.09 },
+interface SparkLook {
+  colors: readonly string[];
+  count: number;
+  speed: number;
+  life: number;
+  size: number;
+  /** Share of gravity it feels, and how quickly the air stops it. */
+  weight?: number;
+  drag?: number;
+  /** Flat and tumbling rather than drawn out along its path. */
+  flake?: boolean;
+  /** Metres around the origin it starts from. */
+  spread?: number;
+}
+
+const SPARKS: Record<SparkStyle, SparkLook> = {
+  metal: { colors: ['#ffd27a', '#fff3cf', '#ff9a3c'], count: 16, speed: 8, life: 0.45, size: 0.09 },
+  scrape: { colors: ['#ffe2a0', '#ffb04a', '#fff6dc'], count: 5, speed: 6, life: 0.32, size: 0.06 },
+  bark: { colors: ['#6e5a43', '#8a755b', '#4c3d2d'], count: 14, speed: 4.6, life: 0.8, size: 0.1, flake: true },
+  leaves: { colors: ['#5d7a33', '#7c9440', '#476127', '#a08a3a'], count: 34, speed: 1.6, life: 2.6, size: 0.15, weight: 0.12, drag: 1.6, flake: true, spread: 1.9 },
+  splash: { colors: ['#c8dfe4', '#eef8fa', '#9cc0c9'], count: 20, speed: 5.5, life: 0.7, size: 0.11 },
+  dust: { colors: ['#b9ad9b', '#cfc4b2', '#a1968a'], count: 9, speed: 2.4, life: 0.7, size: 0.09, weight: 0.4, drag: 2.5, flake: true },
   stone: { colors: ['#e9dcc4', '#ffd9a0', '#c9b99c'], count: 8, speed: 5, life: 0.4, size: 0.1 },
   emp: { colors: ['#6ff0ff', '#3f9bff', '#ffd76a'], count: 26, speed: 9, life: 0.75, size: 0.13 },
   cash: { colors: ['#f5bd60', '#ffe6a8', '#22c4a8'], count: 34, speed: 7, life: 1.1, size: 0.14 },
@@ -30,6 +50,9 @@ interface Spark {
   age: number;
   life: number;
   size: number;
+  weight: number;
+  drag: number;
+  flake: boolean;
 }
 
 interface Tracer {
@@ -48,6 +71,8 @@ interface Tracer {
 export class Effects {
   readonly group = new THREE.Group();
   anchor: LngLat = [0, 0];
+  /** How much daylight falls on leaves and splinters, 0..1. Sparks glow by themselves. */
+  daylight = 1;
   private readonly sparks: Spark[] = [];
   private readonly tracers: Tracer[] = [];
   private readonly rings: { mesh: THREE.Mesh<THREE.TorusGeometry, THREE.MeshBasicMaterial>; age: number }[] = [];
@@ -81,19 +106,22 @@ export class Effects {
 
   burst(style: SparkStyle, at: LngLat, elevationM: number, strength = 1): void {
     this.reanchor(at);
-    const { colors, count, speed, life, size } = SPARKS[style];
+    const { colors, count, speed, life, size, weight = 1, drag = 0, flake = false, spread = 0 } = SPARKS[style];
     const origin = this.local(at, elevationM);
     for (let i = 0; i < Math.ceil(count * strength) && this.sparks.length < MAX_SPARKS; i += 1) {
       const angle = Math.random() * Math.PI * 2;
       const up = 0.25 + Math.random() * 0.9;
       const pace = speed * (0.35 + Math.random() * 0.75) * (0.6 + strength * 0.4);
       this.sparks.push({
-        position: origin.clone(),
+        position: origin.clone().add(new THREE.Vector3((Math.random() - 0.5) * spread * 2, (Math.random() - 0.5) * spread, (Math.random() - 0.5) * spread * 2)),
         velocity: new THREE.Vector3(Math.cos(angle), up, Math.sin(angle)).multiplyScalar(pace),
-        color: new THREE.Color(colors[i % colors.length]),
+        color: new THREE.Color(colors[i % colors.length]).multiplyScalar(flake ? this.daylight : 1),
         age: 0,
         life: life * (0.6 + Math.random() * 0.6),
         size: size * (0.7 + Math.random() * 0.7),
+        weight,
+        drag,
+        flake,
       });
     }
   }
@@ -116,14 +144,21 @@ export class Effects {
         this.sparks.splice(i, 1);
         continue;
       }
-      spark.velocity.y -= SPARK_GRAVITY * dt;
+      spark.velocity.y -= SPARK_GRAVITY * spark.weight * dt;
+      spark.velocity.multiplyScalar(Math.exp(-spark.drag * dt));
       spark.position.addScaledVector(spark.velocity, dt);
     }
-    this.sparks.forEach(({ position, velocity, color, age, life, size }, i) => {
+    this.sparks.forEach(({ position, velocity, color, age, life, size, flake }, i) => {
       dummy.position.copy(position);
-      dummy.lookAt(dummy.position.clone().add(velocity));
-      const left = size * (1 - age / life);
-      dummy.scale.set(left * 0.6, left * 0.6, left * 3);
+      if (flake) {
+        dummy.rotation.set(age * 5 + i, age * 3.4 + i * 2, age * 4.1);
+        const left = size * Math.min(1, 3 * (1 - age / life));
+        dummy.scale.set(left, left * 0.12, left * 0.7);
+      } else {
+        dummy.lookAt(dummy.position.clone().add(velocity));
+        const left = size * (1 - age / life);
+        dummy.scale.set(left * 0.6, left * 0.6, left * 3);
+      }
       dummy.updateMatrix();
       this.sparkMesh.setMatrixAt(i, dummy.matrix);
       this.sparkMesh.setColorAt(i, color);

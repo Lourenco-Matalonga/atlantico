@@ -274,7 +274,7 @@ export function decodeTile(data: ArrayBuffer, tile: TileId): CityTile {
     }
   });
 
-  out.buildings = withoutSheds(out.buildings);
+  out.buildings = grounded(withoutSheds(out.buildings));
 
   each(layers.transportation, tile, (feature, toLngLat) => {
     const { class: kind, subclass, brunnel, oneway } = feature.properties;
@@ -347,6 +347,20 @@ function withoutSheds(buildings: Building[]): Building[] {
       return shed.rings[0]!.some((corner) => insideRings([outer], corner) || nearestRoadSpot(corner, 0, [wall], 1.5) !== null);
     });
   return buildings.filter((building) => !isShed(building) || leansOn(building));
+}
+
+/** Higher undersides than this are towers on a podium, not passages one walks through. */
+const PASSAGE_M = 9;
+
+/** The map draws some towers from the podium up and leaves out their stem. Those come down to whatever stands beneath them. */
+export function grounded(buildings: readonly Building[]): Building[] {
+  return buildings.map((tower) => {
+    const { center, minHeightM } = tower;
+    if (minHeightM < PASSAGE_M) return tower;
+    const beneath = buildings.filter((other) => other !== tower && other.minHeightM < minHeightM && insideRings(other.rings, center));
+    const topM = Math.max(0, ...beneath.map(({ heightM }) => heightM));
+    return topM < minHeightM ? { ...tower, minHeightM: topM } : tower;
+  });
 }
 
 type ToLngLat = (px: number, py: number) => LngLat;
