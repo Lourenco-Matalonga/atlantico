@@ -4,14 +4,18 @@
  * happened as events, which the engine turns into pictures and sound.
  */
 import { BLOOM_HOLD_S, BLOOM_RECOVERY, fireShot, fullMagazines, getGear, nextGear, spreadOf, type ShotTarget } from './combat';
-import { COBBLE_GRIP, bearingBetween, bearingDelta, clamp, createScooter, metersBetween, offsetMeters, stepScooter, travel, type GeoScooterState, type Obstruction } from './geoPhysics';
+import { COBBLE_GRIP, bearingBetween, bearingDelta, clamp, createScooter, metersBetween, offsetMeters, stepScooter, travel, wrapBearing, type GeoScooterState, type Obstruction } from './geoPhysics';
+import { GARAGE_EUR, GARAGE_REACH_M, GARAGE_SECONDS, NOTHING, OUTFIT_PRICES, VEHICLE_PRICES, VEST_ARMOR, VEST_EUR, callTerms, repairBill, type Holdings, type Home } from './economy';
 import { HeistDesk, type HeistOffer } from './heists';
+import { HANDOVER_MS, JOB_REACH_M, JobDesk, type JobEvent } from './jobs';
 import { SECOND_WIND, SPRINT_SPEED_MS, nextStamina, stepOnFoot } from './onFoot';
-import { BUST_FINE_EUR, PoliceForce, Wanted, cruisersFor, hitCruiser, type Cruiser, type PoliceShot } from './police';
+import { OVER_THE_EDGE, PLUNGE_MS, stepPlunge, type Plunge } from './plunge';
+import { BUST_FINE_EUR, PoliceForce, Wanted, cruisersFor, hitCruiser, shunt, type Cruiser, type PoliceShot } from './police';
+import { along, type RoadSegment } from './roads';
 import { Traffic, hitStreetVehicle, type StreetVehicle } from './traffic';
-import type { GearId, LngLat, Look, SandboxHud, VehicleId } from './types';
-import { batter, distanceToVehicle, findContact, getVehicle, powerOf, reachableVehicle, stepIn, stepOut, type Vehicle } from './vehicles';
-import { disguiseRelief } from './wardrobe';
+import type { GearId, LngLat, Look, OutfitId, SandboxHud, VehicleId } from './types';
+import { SMOKING_WEAR, batter, distanceToVehicle, findContact, getVehicle, powerOf, reachableVehicle, stepIn, stepOut, type Vehicle } from './vehicles';
+import { disguiseRelief, getOutfit } from './wardrobe';
 import { NO_KNOCK, applyKnock, isKnocked, metresTo, movedTo, positionOf, type Knock, type World } from './world';
 
 const DEG = Math.PI / 180;
@@ -51,16 +55,31 @@ export const MAX_HEALTH = 100;
 /** Left alone and not wanted, wounds close: after this long, this fast. */
 const HEAL_AFTER_S = 5;
 const HEAL_PER_S = 4;
-/** The vests in the back of an armoured van. */
-const VEST_ARMOR = 50;
 /** What a vest takes of a bullet. */
 const VEST_SHARE = 0.65;
-/** The clinic's bill for being carried in. */
+/** The clinic's bill for being carried in. The fine for the stars comes on top: a stretcher is no way out of an arrest. */
 export const HOSPITAL_FEE_EUR = 250;
+/** The harbour crane's bill for lifting a vehicle out of the river, and what the water does to it. */
+export const TOW_FEE_EUR = 40;
+const SOAKED_WEAR = 0.15;
+/** The river costs some health, and never the last of it. */
+const DUNKED_HURT = 10;
+/** Fished out, the player stands on the nearest street that is not itself over the water. */
+const ASHORE_M = 260;
+/** Still in front of the address they looked up. */
+const VISIT_M = 70;
+/** A vehicle this battered is worth offering to mend. */
+const WORTH_MENDING = 0.35;
 /** One ram's worth of momentum, in newton-seconds, is one star. */
 const RAM_STAR_NS = 32_000;
+/** What a crash or somebody knocked down adds during a chase, against what it does out of the blue; and how far bad driving alone can take it. */
+const CHASE_HEAT = 0.4;
+const RECKLESS_STARS = 3;
 /** A bullet into a moving vehicle takes a tyre out this often. */
 const TYRE_SHARE = 0.2;
+/** With the police after them the player may be put back on the street only from a standstill, and only this often. */
+const UNSTICK_EVERY_S = 30;
+const STANDING_S = 2;
 
 export interface SandboxInput {
   /** Driving: gas and brake. On foot: away from and towards the camera. 0..1 */
@@ -115,12 +134,35 @@ export type SandboxEvent =
   | { type: 'busted'; fineEur: number; lostEur: number; stars: number }
   /** Carried off to the clinic. */
   | { type: 'wasted'; feeEur: number; lostEur: number }
+  /** Through the surface of the river. */
+  | { type: 'splash'; at: LngLat; elevationM: number; strength: number }
+  /** Out of the river again, on a street, in the same vehicle. */
+  | { type: 'fishedOut'; feeEur: number }
   | { type: 'escaped' }
   | { type: 'disguised'; stars: number }
+  /** Something was asked for that cannot be had now. */
+  | { type: 'refused'; why: 'wanted' | 'cash' | 'moving'; priceEur: number }
+  /** A vehicle came when called: whose it is, and what that cost. */
+  | { type: 'called'; vehicle: VehicleId; terms: 'own' | 'trial' | 'hire'; feeEur: number }
+  | { type: 'bought'; what: string; priceEur: number }
+  | { type: 'repaired'; feeEur: number }
+  /** Into the player's own garage: patched up, and out of sight. */
+  | { type: 'garaged'; stars: number }
+  | { type: 'settled'; street: string }
+  /** What the player owns changed; save it. */
+  | { type: 'holdings'; holdings: Holdings }
+  | JobEvent
   /** The balance changed; save it. */
   | { type: 'cash'; totalEur: number }
   /** The player was put somewhere else. */
   | { type: 'moved' };
+
+/** Something to settle with one press: make this street home, buy the garage there, or have the vehicle mended. */
+export interface Deal {
+  kind: 'settle' | 'garage' | 'repair';
+  street: string | null;
+  priceEur: number;
+}
 
 export interface SandboxOptions {
   start: GeoScooterState;
@@ -128,6 +170,10 @@ export interface SandboxOptions {
   cashEur: number;
   /** Vehicles in the streets around the player. */
   trafficSize: number;
+  /** What is theirs already, from the save. */
+  holdings?: Holdings;
+  /** Deliveries made before; a newcomer starts with their first one in the top box. Left out: no courier work at all. */
+  deliveries?: number;
 }
 
 /** One solid thing in a collision. */
@@ -173,17 +219,30 @@ export class Sandbox {
   readonly police: PoliceForce;
   readonly wanted = new Wanted();
   readonly heists = new HeistDesk();
+  readonly jobs: JobDesk | null;
+  holdings: Holdings;
 
   private events: SandboxEvent[] = [];
   private ids = 0;
   /** Vehicles the player has driven; getting back in is not another crime, and nobody drives off in them to arrest the player. */
   private readonly owned = new Set<number>();
+  /** The vehicles that are the player's to call, as they were left. */
+  private readonly mine = new Map<VehicleId, Vehicle>();
+  /** What the player had on before the mirror. */
+  private worn: Look | null = null;
+  /** The address the player has just looked up and been taken to. */
+  private visiting: Home | null = null;
+  private garageS = 0;
+  private standingS = 0;
+  private unstickS = 0;
   private readonly rounds = fullMagazines();
   private reloadS = 0;
   private cooldownS = 0;
   private impactS = 0;
   private scrapeS = 0;
   private heldS = 0;
+  /** On the way into the river, and where it began. */
+  private plunge: (Plunge & { from: LngLat; levelM: number }) | null = null;
   private calmS = 0;
   private winded = false;
   private airPeakM = 0;
@@ -191,23 +250,30 @@ export class Sandbox {
   /** Sideways slide and spin left over from a collision. */
   private knock: Knock = NO_KNOCK;
 
-  constructor({ start, look, cashEur, trafficSize }: SandboxOptions) {
+  constructor({ start, look, cashEur, trafficSize, holdings = NOTHING, deliveries }: SandboxOptions) {
     const nextId = (): number => (this.ids += 1);
     this.traffic = new Traffic(trafficSize, nextId);
     this.police = new PoliceForce(nextId);
     this.pose = start;
     this.look = look;
     this.cashEur = cashEur;
-    this.car = this.newCar('scooter');
+    this.holdings = holdings;
+    this.jobs = deliveries === undefined ? null : new JobDesk(deliveries);
+    this.car = this.ownCar('scooter');
   }
 
   get onFoot(): boolean {
     return this.car === null;
   }
 
-  /** Under arrest or on a stretcher: nothing the player does matters for a moment. */
+  /** Under arrest, on a stretcher or in the river: nothing the player does matters for a moment. */
   get isHeld(): boolean {
-    return this.heldS > 0;
+    return this.heldS > 0 || this.plunge !== null;
+  }
+
+  /** In the river, or on the way down to it. */
+  get inRiver(): boolean {
+    return this.plunge !== null;
   }
 
   /** 0..1 through a change of magazine; 0 when the weapon is ready. */
@@ -273,14 +339,175 @@ export class Sandbox {
     this.hurt((Math.abs(speed) - BAIL_HURTS_MS) * 2.2, 'bail');
   }
 
-  /** Quick call: a vehicle of the player's choice, right here. */
-  summon(kind: VehicleId): void {
-    if (this.isHeld) return;
+  /**
+   * Quick call: a vehicle of the player's choice, right here. The player's own comes as they left it; any other is theirs
+   * for one free drive, and for a fee after that. Nobody delivers into a police chase.
+   */
+  summon(kind: VehicleId): boolean {
+    if (this.isHeld) return false;
+    const { terms, feeEur } = callTerms(kind, this.holdings);
+    if (!this.allowed(feeEur)) return false;
+    this.pay(feeEur);
+    if (terms === 'trial') this.hold({ tried: [...this.holdings.tried, kind] });
+    const car = terms === 'own' ? this.ownCar(kind) : this.newCar(kind);
+    // There is always a scooter that runs, however broke the player is.
+    if (kind === 'scooter') car.wear = 0;
+    // One's own car is not in two places at once.
+    for (const parked of [...this.traffic.vehicles]) if (parked.car === car) this.traffic.remove(parked);
     this.pose = { ...this.pose, speedMs: this.car ? this.pose.speedMs : 0, lean: 0, slipDeg: 0, hopHeight: 0, hopVel: 0 };
-    this.car = this.newCar(kind);
+    this.car = car;
     this.tumbleS = 0;
     this.aiming = false;
-    this.events.push({ type: 'entered' });
+    this.events.push({ type: 'entered' }, { type: 'called', vehicle: kind, terms, feeEur });
+    return true;
+  }
+
+  // -- money
+
+  /** Nothing is for sale while the police are after the player. @returns whether it can be had now, and says why not */
+  private allowed(priceEur: number): boolean {
+    const why = this.wanted.stars > 0 || this.hotEur > 0 ? 'wanted' : priceEur > this.cashEur ? 'cash' : null;
+    if (why) this.events.push({ type: 'refused', why, priceEur });
+    return why === null;
+  }
+
+  private pay(priceEur: number): void {
+    if (priceEur === 0) return;
+    this.cashEur -= priceEur;
+    this.events.push({ type: 'cash', totalEur: this.cashEur });
+  }
+
+  private hold(change: Partial<Holdings>): void {
+    this.holdings = { ...this.holdings, ...change };
+    this.events.push({ type: 'holdings', holdings: this.holdings });
+  }
+
+  private buy(what: string, priceEur: number, change: Partial<Holdings>): boolean {
+    if (!this.allowed(priceEur)) return false;
+    this.pay(priceEur);
+    this.events.push({ type: 'bought', what, priceEur });
+    this.hold(change);
+    return true;
+  }
+
+  buyVehicle(kind: VehicleId): boolean {
+    if (this.holdings.vehicles.includes(kind)) return true;
+    return this.buy(getVehicle(kind).name, VEHICLE_PRICES[kind].buyEur, { vehicles: [...this.holdings.vehicles, kind] });
+  }
+
+  buyOutfit(id: OutfitId): boolean {
+    if (this.holdings.outfits.includes(id)) return true;
+    return this.buy(getOutfit(id).name, OUTFIT_PRICES[id], { outfits: [...this.holdings.outfits, id] });
+  }
+
+  buyVest(): boolean {
+    if (this.armor >= VEST_ARMOR) return true;
+    if (!this.buy('Body armour', VEST_EUR, {})) return false;
+    this.armor = VEST_ARMOR;
+    return true;
+  }
+
+  /** Where the player lives. Moving house costs nothing; the garage stays behind. */
+  settle(home: Home): void {
+    const { home: before, garage } = this.holdings;
+    this.hold({ home, garage: garage && before !== null && metersBetween(before.at, home.at) < GARAGE_REACH_M });
+    this.events.push({ type: 'settled', street: home.street });
+  }
+
+  buyGarage(): boolean {
+    const { home, garage } = this.holdings;
+    if (!home || garage) return garage;
+    return this.buy(`Garage, ${home.street}`, GARAGE_EUR, { garage: true });
+  }
+
+  /** The player looked this address up and is standing in front of it: it may well be theirs. */
+  visit(home: Home | null): void {
+    this.visiting = home;
+  }
+
+  /** What could be settled here and now with one press. */
+  deal(): Deal | null {
+    if (this.wanted.stars > 0 || this.hotEur > 0 || this.isHeld) return null;
+    const { home, garage } = this.holdings;
+    const { visiting, repairEur, car } = this;
+    const here = positionOf(this.pose);
+    if (visiting && metersBetween(here, visiting.at) < VISIT_M && (!home || metersBetween(home.at, visiting.at) > GARAGE_REACH_M)) return { kind: 'settle', street: visiting.street, priceEur: 0 };
+    if (Math.abs(this.pose.speedMs) > 1) return null;
+    if (home && !garage && this.cashEur >= GARAGE_EUR && metersBetween(here, home.at) < GARAGE_REACH_M * 2) return { kind: 'garage', street: home.street, priceEur: GARAGE_EUR };
+    if (car && car.wear > WORTH_MENDING && repairEur <= this.cashEur) return { kind: 'repair', street: null, priceEur: repairEur };
+    return null;
+  }
+
+  takeDeal(): boolean {
+    const deal = this.deal();
+    if (!deal) return false;
+    if (deal.kind === 'garage') return this.buyGarage();
+    if (deal.kind === 'repair') return this.repair();
+    this.settle(this.visiting!);
+    this.visiting = null;
+    return true;
+  }
+
+  get repairEur(): number {
+    return this.car ? repairBill(this.car.kind, this.car.wear) : 0;
+  }
+
+  /** The mobile mechanic: wherever the player has stopped, for a price. */
+  repair(): boolean {
+    const { car, repairEur } = this;
+    if (!car || repairEur === 0) return false;
+    if (Math.abs(this.pose.speedMs) > 1) {
+      this.events.push({ type: 'refused', why: 'moving', priceEur: repairEur });
+      return false;
+    }
+    if (!this.allowed(repairEur)) return false;
+    this.pay(repairEur);
+    car.wear = 0;
+    this.events.push({ type: 'repaired', feeEur: repairEur });
+    return true;
+  }
+
+  /** Home is where nobody asks questions: whoever stops at their own garage unseen drives out of it clean. */
+  private stepGarage(dt: number): void {
+    const { home, garage } = this.holdings;
+    const { stars } = this.wanted;
+    const busy = garage && home !== null && Math.abs(this.pose.speedMs) < 0.8 && !this.seen && metersBetween(positionOf(this.pose), home.at) < GARAGE_REACH_M && (stars > 0 || this.repairEur > 0 || this.health < MAX_HEALTH);
+    this.garageS = busy ? this.garageS + dt : 0;
+    if (this.garageS < GARAGE_SECONDS) return;
+    this.garageS = 0;
+    if (this.car) this.car.wear = 0;
+    this.health = MAX_HEALTH;
+    this.wanted.clear();
+    this.events.push({ type: 'garaged', stars });
+  }
+
+  /** Courier work goes on around everything else, except the police. */
+  private stepJobs(dt: number, world: World): void {
+    const { jobs } = this;
+    if (!jobs) return;
+    jobs.step(dt, { at: positionOf(this.pose), speedMs: this.pose.speedMs, free: this.wanted.stars === 0 && this.heists.active === null, roads: world.roads, nameOf: (at) => world.streetName?.(at) ?? null, random: () => world.random() });
+    for (const event of jobs.drainEvents()) {
+      this.events.push(event);
+      if (event.type !== 'jobDone') continue;
+      this.cashEur += event.payEur + event.tipEur;
+      this.events.push({ type: 'cash', totalEur: this.cashEur });
+    }
+  }
+
+  /** Stuck in a courtyard: may the player be put back on the street? With the police after them, only from a standstill and not twice in a row. */
+  unstick(): boolean {
+    if (this.isHeld) return false;
+    if (this.wanted.stars > 0 && (this.standingS < STANDING_S || this.unstickS > 0)) {
+      this.events.push({ type: 'refused', why: 'moving', priceEur: 0 });
+      return false;
+    }
+    this.unstickS = UNSTICK_EVERY_S;
+    return true;
+  }
+
+  /** Fast travel waits until nobody is looking for the player: distance has to be driven. */
+  mayTravel(): boolean {
+    return !this.isHeld && this.allowed(0);
   }
 
   selectGear(id: GearId): void {
@@ -302,9 +529,16 @@ export class Sandbox {
     this.events.push({ type: 'reload', gear: gear.id });
   }
 
+  /** In front of the mirror: seen, not worn yet. It fools nobody until `wear`. */
+  tryOn(look: Look): void {
+    this.worn ??= this.look;
+    this.look = look;
+  }
+
   /** Change clothes. Out of sight of the police, a new outfit sheds stars. */
   wear(look: Look): void {
-    const relief = disguiseRelief(this.look, look, this.wanted.stars, this.police.nearest(positionOf(this.pose), this.pose.elevationM).anyM);
+    const relief = disguiseRelief(this.worn ?? this.look, look, this.wanted.stars, this.police.nearest(positionOf(this.pose), this.pose.elevationM).anyM);
+    this.worn = null;
     this.look = look;
     const dropped = this.wanted.disguise(relief);
     if (dropped > 0) this.events.push({ type: 'disguised', stars: dropped });
@@ -323,6 +557,7 @@ export class Sandbox {
   nudgeTo(pose: GeoScooterState): void {
     this.knock = NO_KNOCK;
     this.airPeakM = 0;
+    this.plunge = null;
     this.pose = { ...pose, distanceM: this.pose.distanceM };
   }
 
@@ -360,17 +595,25 @@ export class Sandbox {
       if (this.heldS <= 0) this.release(world);
       return;
     }
+    if (this.plunge) {
+      this.sink(dt, world);
+      return;
+    }
     const rounds = Math.max(1, Math.ceil(dt / CITY_STEP_S - 1e-9));
-    for (let i = 0; i < rounds && this.heldS === 0; i += 1) this.stepStreet(dt / rounds, i === 0 ? input : { ...input, jump: false }, world);
-    if (this.heldS > 0) return;
+    for (let i = 0; i < rounds && !this.isHeld; i += 1) this.stepStreet(dt / rounds, i === 0 ? input : { ...input, jump: false }, world);
+    if (this.isHeld) return;
     this.shoot(dt, input, world);
     this.stepHeists(dt);
+    this.stepJobs(dt, world);
+    this.stepGarage(dt);
     this.heal(dt);
+    this.standingS = Math.abs(this.pose.speedMs) < 0.8 ? this.standingS + dt : 0;
+    this.unstickS = Math.max(0, this.unstickS - dt);
 
     const at = positionOf(this.pose);
     const { stars } = this.wanted;
     const { anyM, arrestM } = this.police.nearest(at, this.pose.elevationM);
-    const outcome = this.wanted.step(dt, { nearestM: anyM, arrestM, seen: this.seen, speedMs: this.pose.speedMs, onFoot: this.onFoot, at });
+    const outcome = this.wanted.step(dt, { nearestM: anyM, arrestM, seen: this.seen, grabbed: this.onFoot && this.police.foot.grabs(this.pose), sceneM: this.wanted.lastSeen ? this.police.nearestTo(this.wanted.lastSeen) : anyM, speedMs: this.pose.speedMs, onFoot: this.onFoot, at });
     if (outcome === 'escaped') this.events.push({ type: 'escaped' });
     else if (outcome === 'busted') this.bust(stars);
     // Nobody is looking for it any more: the loot is the player's.
@@ -389,6 +632,7 @@ export class Sandbox {
       hotEur: this.hotEur,
       stars: this.wanted.stars,
       sighted: this.wanted.sighted,
+      called: this.wanted.called,
       escape: Math.round(this.wanted.escape * 20) / 20,
       pinned: Math.round(this.wanted.pinned * 20) / 20,
       gear: this.gear,
@@ -402,8 +646,20 @@ export class Sandbox {
       stamina: Math.round(this.stamina * 20) / 20,
       carHealth: this.car ? Math.round((1 - this.car.wear) * 20) / 20 : null,
       enter: reach ? { vehicle: reach.car.kind, steal: this.isTheft(reach) } : null,
-      rob: offer ? { name: offer.name, amountEur: offer.amountEur, progress: Math.round(progress * 100) / 100, silent: offer.silent, needs: offer.needs } : null,
+      rob: offer ? { name: offer.name, amountEur: offer.amountEur, progress: Math.round(progress * 100) / 100, silent: offer.silent, van: 'van' in offer.ref, needs: offer.needs } : null,
+      job: this.jobHud(),
+      deliveries: this.jobs?.done ?? 0,
+      repairEur: this.repairEur,
+      deal: this.deal(),
     };
+  }
+
+  private jobHud(): SandboxHud['job'] {
+    const { jobs } = this;
+    if (!jobs?.job || !jobs.target || this.wanted.stars > 0) return null;
+    const { cargo, toName, payEur } = jobs.job;
+    const distance = metersBetween(positionOf(this.pose), jobs.target);
+    return { cargo, stage: jobs.stage, toName, distanceM: Math.round(distance / 10) * 10, payEur, tipEur: jobs.tipEur, tooFast: distance < JOB_REACH_M && Math.abs(this.pose.speedMs) > HANDOVER_MS };
   }
 
   /** 0..1: how near the closest wailing cruiser is. */
@@ -422,6 +678,7 @@ export class Sandbox {
     const rounds = Math.max(1, Math.ceil(dt / PLAYER_STEP_S - 1e-9));
     for (let i = 0; i < rounds; i += 1) {
       this.movePlayer(dt / rounds, i === 0 ? input : { ...input, jump: false }, world);
+      if (this.plunge) return;
       if (i < rounds - 1) this.collide(dt / rounds, world);
     }
     const { honks, crashes } = this.traffic.step(dt, { world, focus: this.pose, focusRadiusM: this.halfWidth(), viewBearing: input.viewBearing });
@@ -431,6 +688,15 @@ export class Sandbox {
     this.grind(dt);
     this.stepPolice(dt, input, world);
     this.collide(dt / rounds, world);
+  }
+
+  /** The player's own, dents and all. */
+  private ownCar(kind: VehicleId): Vehicle {
+    const known = this.mine.get(kind);
+    if (known) return known;
+    const car = this.newCar(kind);
+    this.mine.set(kind, car);
+    return car;
   }
 
   private newCar(kind: VehicleId): Vehicle {
@@ -478,8 +744,13 @@ export class Sandbox {
       this.pose = slid.pose;
       this.knock = slid.knock;
     }
-    this.fall();
     const { impact } = this.pose;
+    // Over the edge at speed, or in the water by whatever other way: into the river, and never quietly.
+    if ((impact?.kind === 'water' && (!car || impact.speedMs > PLUNGE_MS)) || (this.pose.hopHeight === 0 && world.afloat?.(positionOf(this.pose), this.pose.elevationM))) {
+      this.goUnder(impact?.speedMs ?? 0, impact?.normal ?? null);
+      return;
+    }
+    this.fall();
     if (!impact || this.impactS > 0) return;
     this.impactS = 0.3;
     const { kind, speedMs, normal } = impact;
@@ -491,6 +762,48 @@ export class Sandbox {
     batter(car, strength * strength * 0.16);
     // Nothing between a rider and the wall; a car's own crumple zone takes the first of it.
     this.hurt(spec.open ? (strength - 0.3) * 42 : (strength - 0.62) * 34, 'crash');
+  }
+
+  /** Over the edge: the run-up carries on, the road does not. */
+  private goUnder(intoMs: number, normal: readonly [number, number] | null): void {
+    // The blow against the coping was never struck: what went into it goes over it.
+    const speedMs = Math.max(this.pose.speedMs, intoMs);
+    const heading = normal && Math.cos((this.pose.bearingDeg - Math.atan2(-normal[0], -normal[1]) / DEG) * DEG) < 0.2 ? Math.atan2(-normal[0], -normal[1]) / DEG : this.pose.bearingDeg;
+    this.plunge = { ...OVER_THE_EDGE, from: positionOf(this.pose), levelM: this.pose.elevationM };
+    this.pose = { ...this.pose, elevationM: this.pose.elevationM + this.pose.hopHeight, hopHeight: 0, hopVel: 0, speedMs: Math.max(speedMs, 3), bearingDeg: wrapBearing(heading), slipDeg: 0, lean: 0 };
+    this.knock = NO_KNOCK;
+    this.airPeakM = 0;
+    this.aiming = false;
+    this.heists.cancel();
+  }
+
+  private sink(dt: number, world: World): void {
+    const { plunge } = this;
+    if (!plunge) return;
+    const next = stepPlunge(this.pose, plunge, dt);
+    this.pose = next.pose;
+    this.plunge = { ...plunge, ...next.plunge };
+    if (next.splash) this.events.push({ type: 'splash', at: positionOf(this.pose), elevationM: this.pose.elevationM, strength: clamp((this.car ? 0.45 : 0.2) - next.plunge.riseMs / 18, 0.3, 1) });
+    // The city does not stop for it, and nor do the police: they are waiting on the bank.
+    this.traffic.step(dt, { world, focus: this.pose, focusRadiusM: this.halfWidth(), viewBearing: null });
+    if (next.done) this.fishOut(world, plunge.from, plunge.levelM);
+  }
+
+  /** Back on the nearest street, in the same vehicle, with a small bill. Whatever was in the bag stays there, and so do the stars. */
+  private fishOut(world: World, from: LngLat, levelM: number): void {
+    const spot = nearestDryStreet(world, from);
+    const at = spot?.at ?? from;
+    this.nudgeTo(createScooter(at, spot ? spot.bearingDeg : this.pose.bearingDeg + 180, world.ground(at[0], at[1], levelM) ?? levelM));
+    this.stamina = 1;
+    this.winded = false;
+    this.health = Math.max(Math.min(this.health, DUNKED_HURT), this.health - DUNKED_HURT);
+    this.calmS = 0;
+    const feeEur = this.car ? Math.min(this.cashEur, TOW_FEE_EUR) : 0;
+    if (this.car) batter(this.car, Math.min(SOAKED_WEAR, Math.max(0, SMOKING_WEAR - this.car.wear)));
+    this.events.push({ type: 'fishedOut', feeEur }, { type: 'moved' });
+    if (feeEur === 0) return;
+    this.cashEur -= feeEur;
+    this.events.push({ type: 'cash', totalEur: this.cashEur });
   }
 
   /** Up in the air is tracked, and coming down from high enough is paid for. */
@@ -577,6 +890,7 @@ export class Sandbox {
       // Case closed: back to patrol.
       for (const { car, pose } of cruisers) this.traffic.merge(car, pose, world);
       this.police.reset();
+      this.traffic.alongside = [];
       this.seen = false;
       return;
     }
@@ -590,6 +904,7 @@ export class Sandbox {
       }
     }
     this.seen = this.police.sees(here, this.pose.elevationM, world);
+    this.traffic.alongside = this.police.foot.officers;
     const shots = this.police.step(dt, { pose: this.pose, topSpeedMs: this.topSpeed(), stars, viewBearing, onFoot: this.onFoot, seen: this.seen, lastSeen: this.wanted.lastSeen }, world);
     for (const shot of shots) this.shotAt(shot, world);
   }
@@ -621,9 +936,9 @@ export class Sandbox {
     this.events.push({ type: 'busted', fineEur, lostEur, stars }, { type: 'cash', totalEur: this.cashEur });
   }
 
-  /** Down and out: whatever was in the bag is gone, the clinic sends its bill, and the police lose interest. */
+  /** Down and out: whatever was in the bag is gone, and the clinic's bill comes with the police's. It never pays to be carried out of a chase. */
   private waste(): void {
-    const feeEur = Math.min(this.cashEur, HOSPITAL_FEE_EUR);
+    const feeEur = Math.min(this.cashEur, HOSPITAL_FEE_EUR + BUST_FINE_EUR * this.wanted.stars);
     const lostEur = this.hotEur;
     this.cashEur -= feeEur;
     this.hotEur = 0;
@@ -650,7 +965,8 @@ export class Sandbox {
     const at = spot?.at ?? here;
     const elevationM = world.ground(at[0], at[1], this.pose.elevationM) ?? this.pose.elevationM;
     this.moveTo(createScooter(at, spot?.segment.bearingDeg ?? this.pose.bearingDeg, elevationM));
-    this.car = this.newCar('scooter');
+    this.car = this.ownCar('scooter');
+    this.car.wear = 0;
     this.gear = 'unarmed';
     this.aiming = false;
     this.reloadS = 0;
@@ -801,23 +1117,24 @@ export class Sandbox {
       if (isKnocked(vehicle.knock) || (!vehicle.lane && Math.abs(vehicle.pose.speedMs) > 1)) for (const other of street.slice(0, i)) bounce(body, other.body);
     });
     cruisers.forEach(({ cruiser, body }, i) => {
-      this.meet(player, body, cruiser.car, null);
+      const blowMs = this.meet(player, body, cruiser.car, null);
+      if (blowMs > 0 && shunt(cruiser, blowMs, player.massKg)) this.events.push({ type: 'stalled', at: positionOf(cruiser.pose), elevationM: cruiser.pose.elevationM, emp: false });
       for (const other of cruisers.slice(i + 1)) bounce(body, other.body);
     });
     this.runOver(world);
   }
 
-  /** The player against one vehicle: what the blow does, how it looks and what it costs. */
-  private meet(player: Body, other: Body, otherCar: Vehicle, civilian: StreetVehicle | null): void {
+  /** The player against one vehicle: what the blow does, how it looks and what it costs. @returns how hard it was, m/s; 0 for a touch */
+  private meet(player: Body, other: Body, otherCar: Vehicle, civilian: StreetVehicle | null): number {
     const met = bounce(player, other);
-    if (!met) return;
+    if (!met) return 0;
     const { closingMs, rubbingMs, ownMs, at } = met;
     const { elevationM } = this.pose;
     if (this.car && rubbingMs > SCRAPE_MS && this.scrapeS === 0) {
       this.scrapeS = SCRAPE_EVERY_S;
       this.events.push({ type: 'scrape', at, elevationM });
     }
-    if (closingMs < 3 || this.impactS > 0) return;
+    if (closingMs < 3 || this.impactS > 0) return 0;
     this.impactS = 0.3;
     const strength = clamp(closingMs / 18, 0.15, 1);
     this.events.push({ type: 'impact', with: 'vehicle', at, elevationM, strength });
@@ -825,29 +1142,40 @@ export class Sandbox {
     if (!this.car) {
       // On foot and hit by a car: that is going to hurt.
       this.hurt((closingMs - 4) * 4.5, 'crash');
-      return;
+      return closingMs;
     }
     batter(this.car, strength * strength * 0.14 * clamp(other.massKg / player.massKg, 0.35, 1.6));
     if (getVehicle(this.car.kind).open) this.hurt((strength - 0.35) * 36, 'crash');
     // Ramming is paid for by weight: the momentum the player drove into somebody else, if there is somebody in there to mind.
     const crewed = civilian ? civilian.occupied : true;
-    if (crewed && closingMs > 5 && ownMs > closingMs * 0.45) {
+    if (crewed && closingMs > 5 && ownMs > closingMs * 0.45 && this.wanted.stars < RECKLESS_STARS) {
       const blowNs = (closingMs * player.massKg * other.massKg) / (player.massKg + other.massKg);
-      this.wanted.addHeat(clamp(blowNs / RAM_STAR_NS, 0.1, 1.25) * (civilian ? 1 : 1.5), positionOf(this.pose));
+      // With the police already on their tail nobody drives clean, and a bump is not another crime.
+      this.wanted.addHeat(clamp(blowNs / RAM_STAR_NS, 0.1, 1.25) * (this.wanted.stars > 0 ? CHASE_HEAT : civilian ? 1 : 1.5), positionOf(this.pose));
     }
     if (civilian?.occupied && civilian.honkS === 0) {
       civilian.honkS = 3;
       this.events.push({ type: 'honk', distanceM: 4 });
     }
+    return closingMs;
   }
 
   /** People in front of a moving bumper go down, and the police hear about it. */
   private runOver(world: World): void {
+    if (this.car && Math.abs(this.pose.speedMs) > KNOCK_DOWN_MS) {
+      const { halfLengthM, halfWidthM } = getVehicle(this.car.kind);
+      const officer = this.police.foot.dodge(this.pose, halfLengthM, halfWidthM, world);
+      if (officer) {
+        this.events.push({ type: 'struck', at: positionOf(officer.pose), elevationM: officer.pose.elevationM, strength: 0.4 });
+        this.wanted.raise(1, positionOf(this.pose));
+      }
+    }
     if (!world.strike) return;
     if (this.car && Math.abs(this.pose.speedMs) > KNOCK_DOWN_MS) {
       for (const { at, elevationM } of world.strike(this.car.kind, this.pose)) {
         this.events.push({ type: 'struck', at, elevationM, strength: clamp(Math.abs(this.pose.speedMs) / 16, 0.2, 1) });
-        this.wanted.raise(1, positionOf(this.pose));
+        if (this.wanted.stars === 0) this.wanted.raise(1, positionOf(this.pose));
+        else if (this.wanted.stars < RECKLESS_STARS) this.wanted.addHeat(CHASE_HEAT, positionOf(this.pose));
         const kept = 1 - PERSON_KG / (PERSON_KG + getVehicle(this.car.kind).massKg);
         this.pose = { ...this.pose, speedMs: this.pose.speedMs * kept };
       }
@@ -880,6 +1208,26 @@ export class Sandbox {
       },
     };
   }
+}
+
+/** The nearest street with dry land under it, and the way along it that leads away from the water. */
+function nearestDryStreet({ roads, afloat }: World, from: LngLat): { at: LngLat; bearingDeg: number } | null {
+  for (const reach of [40, 110, ASHORE_M]) {
+    let best: { at: LngLat; segment: RoadSegment; distanceM: number } | null = null;
+    for (const segment of roads.near(from, reach)) {
+      if (segment.bridge || segment.lengthM < 6) continue;
+      for (const t of [0.25, 0.5, 0.75]) {
+        const at = along(segment, t);
+        const distanceM = metersBetween(from, at);
+        if (distanceM < Math.min(reach, best?.distanceM ?? Infinity) && !afloat?.(at, 0)) best = { at, segment, distanceM };
+      }
+    }
+    if (!best) continue;
+    const { at, segment } = best;
+    const away = Math.abs(bearingDelta(segment.bearingDeg, bearingBetween(from, at))) <= 90 || segment.oneway;
+    return { at, bearingDeg: wrapBearing(segment.bearingDeg + (away ? 0 : 180)) };
+  }
+  return null;
 }
 
 function velocityOf(pose: Readonly<GeoScooterState>, knock: { east: number; north: number }): Vector {

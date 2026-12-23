@@ -1,87 +1,32 @@
-/** "Find my street": instant matches among the city's own names, and OpenStreetMap's geocoder for exact addresses. */
+/** "Find my street": the city's own list of streets, its places, and OpenStreetMap's geocoder for what neither knows. */
 import { PORTO_BOUNDS, metersBetween } from './geoPhysics';
 import { PORTO_DESTINATIONS, PORTO_LANDMARKS, getDistrictName } from './landmarks';
 import type { NamedStreet } from './osmTiles';
+import { halvesOf, StreetFinder, type Area, type Finding, type FinderEntry, type SearchEntry, type SearchHit } from './streetFinder';
+import { simplify } from './streetWords';
 import indexUrl from './streetIndex.json?url';
-import type { LngLat, PortoPlaceId } from './types';
+import type { LngLat } from './types';
 
-export interface SearchEntry {
-  name: string;
-  at: LngLat;
-  /** Set for landmarks and fast-travel stops, which have a prepared arrival. */
-  place: PortoPlaceId | null;
-}
-
-export interface SearchHit extends SearchEntry {
-  /** Neighbourhood or postal address. */
-  detail: string;
-}
+export { simplify };
+export type { SearchEntry, SearchHit };
 
 export const SEARCH_LIMIT = 6;
 const NOMINATIM = 'https://nominatim.openstreetmap.org/search';
+/** The geocoder is run by volunteers and asks for no more than one question a second. */
+const ASK_EVERY_MS = 1_200;
 /** Hits closer together than this under one name are the same street. */
 const SAME_M = 350;
+/** Streets nobody has measured count as ordinary ones. */
+const PLAIN_SIZE = 20;
 
-const SHORT_FORMS: Readonly<Record<string, string>> = { r: 'rua', av: 'avenida', ave: 'avenida', tv: 'travessa', trav: 'travessa', lg: 'largo', pc: 'praca', pca: 'praca', prc: 'praca', al: 'alameda', dr: 'doutor', eng: 'engenheiro', sta: 'santa', sto: 'santo' };
-
-/** Lower case, no accents, no punctuation, the usual Portuguese abbreviations written out. */
-export function simplify(text: string): string {
-  return text
-    .normalize('NFD')
-    .replace(/\p{Diacritic}/gu, '')
-    .toLowerCase()
-    .split(/[^a-z0-9]+/)
-    .filter(Boolean)
-    .map((word) => SHORT_FORMS[word] ?? word)
-    .join(' ');
-}
-
-/** Little words people leave out: "Rua Santa Catarina" is Rua de Santa Catarina. */
-const LITTLE = /^(d[aeo]s?|e|n[ao]s?)$/;
-const CENTRE: LngLat = [-8.6109, 41.1478];
-
-/** The street in "Rua das Flores 123, 2º": what the local names can match. */
-function streetWords(query: string): string[] {
-  return simplify(query.split(',')[0]!)
-    .split(' ')
-    .filter((word, i) => word !== '' && !LITTLE.test(word) && (i === 0 || !/^\d+$/.test(word)));
-}
-
-/** A name's words are worked out once: the whole index is read again at every letter typed. */
-const WORDS = new WeakMap<SearchEntry, readonly string[]>();
-
-function wordsOf(entry: SearchEntry): readonly string[] {
-  let words = WORDS.get(entry);
-  if (!words) {
-    words = simplify(entry.name)
-      .split(' ')
-      .filter((word) => !LITTLE.test(word));
-    WORDS.set(entry, words);
-  }
-  return words;
-}
-
-/** Best matches first: every word typed must start a word of the name. */
+/** Best matches first, among names with nothing known about them but where they are. */
 export function searchLocal(query: string, entries: Iterable<SearchEntry>, limit = SEARCH_LIMIT): SearchHit[] {
-  const wanted = streetWords(query);
-  if (wanted.join('').length < 2) return [];
-  const phrase = wanted.join(' ');
-  const scored: { entry: SearchEntry; score: number }[] = [];
-  for (const entry of entries) {
-    const words = wordsOf(entry);
-    if (!wanted.every((word) => words.some((w) => w.startsWith(word)))) continue;
-    const name = words.join(' ');
-    const score = (name === phrase ? 100 : name.startsWith(phrase) ? 40 : name.includes(` ${phrase}`) ? 30 : 0) + (entry.place ? 25 : 0) - words.length - Math.min(9, metersBetween(entry.at, CENTRE) / 1000);
-    scored.push({ entry, score });
-  }
-  scored.sort((a, b) => b.score - a.score || a.entry.name.localeCompare(b.entry.name, 'pt'));
-  // "Ru" is two thirds of the city: only the rows that will be shown are worked out in full.
-  return dedupeHits(
-    (function* rows(): Generator<SearchHit> {
-      for (const { entry } of scored) yield { ...entry, detail: getDistrictName(...entry.at) };
-    })(),
-    limit,
-  );
+  const list = [...entries].map((entry): FinderEntry => bareEntry(entry));
+  return dedupeHits(new StreetFinder(list, [], []).find(query, Infinity).hits, limit);
+}
+
+function bareEntry({ name, at, place }: SearchEntry): FinderEntry {
+  return { name, at, place, detail: getDistrictName(...at), street: place === null, town: -1, areas: [], size: PLAIN_SIZE, others: [], doors: [] };
 }
 
 /**
@@ -139,13 +84,47 @@ export function parseAddresses(json: unknown): SearchHit[] {
   });
 }
 
-/** Ask OpenStreetMap's Nominatim, once, for an exact address. Rejects when offline or aborted. */
+/** Ask OpenStreetMap's Nominatim, once, for an exact address. Rejects when offline or aborted. See `Geocoder` for the manners. */
 export async function searchAddresses(query: string, signal: AbortSignal, fetcher: typeof fetch = fetch): Promise<SearchHit[]> {
   const { west, east, south, north } = PORTO_BOUNDS;
   const params = new URLSearchParams({ format: 'json', viewbox: `${west},${north},${east},${south}`, bounded: '1', limit: String(SEARCH_LIMIT), q: query });
   const response = await fetcher(`${NOMINATIM}?${params}`, { signal });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   return parseAddresses(await response.json());
+}
+
+/**
+ * The geocoder with manners: asked only when the player asks, once per question, never twice within a second.
+ * https://operations.osmfoundation.org/policies/nominatim/
+ */
+export class Geocoder {
+  private readonly answers = new Map<string, Promise<SearchHit[]>>();
+  private nextAt = 0;
+
+  constructor(
+    private readonly fetcher: typeof fetch = (...args) => fetch(...args),
+    private readonly now: () => number = () => Date.now(),
+    private readonly wait: (ms: number) => Promise<void> = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  ) {}
+
+  ask(query: string, signal: AbortSignal): Promise<SearchHit[]> {
+    const key = simplify(query);
+    const known = this.answers.get(key);
+    if (known) return known;
+    const answer = this.request(query, signal);
+    this.answers.set(key, answer);
+    // A failure is not an answer: the next try asks again.
+    answer.catch(() => this.answers.delete(key));
+    return answer;
+  }
+
+  private async request(query: string, signal: AbortSignal): Promise<SearchHit[]> {
+    const pause = this.nextAt - this.now();
+    this.nextAt = Math.max(this.now(), this.nextAt) + ASK_EVERY_MS;
+    if (pause > 0) await this.wait(pause);
+    signal.throwIfAborted();
+    return searchAddresses(query, signal, this.fetcher);
+  }
 }
 
 /** The landmarks and fast-travel stops, always known. */
@@ -155,10 +134,48 @@ export function streetEntries(streets: Iterable<NamedStreet>): SearchEntry[] {
   return Array.from(streets, ({ name, path }) => ({ name, at: path[Math.floor(path.length / 2)]!, place: null }));
 }
 
+/** `[name, lng, lat, town, area, nearer area, size, other areas, other names, doors]`, empty lists at the end left out. */
+type StreetRow = [name: string, lng: number, lat: number, town: number, area: number, near: number, size: number, within?: number[], others?: string[], doors?: number[]];
+
+export interface StreetIndexData {
+  towns: string[];
+  areas: [name: string, town: number, lng: number, lat: number, reachM: number][];
+  streets: StreetRow[];
+}
+
+/** People say Gaia. */
+export function shortTown(town: string): string {
+  return town === 'Vila Nova de Gaia' ? 'Gaia' : town;
+}
+
+/** Everything that can be looked for: streets, neighbourhoods and the places with a prepared arrival. */
+export function buildFinder({ towns, areas, streets }: StreetIndexData): StreetFinder {
+  const known = areas.map(([name, town, lng, lat, reachM]): Area => ({ name, town, at: [lng, lat], reachM }));
+  const entries = streets.map(([name, lng, lat, town, area, near, size, within = [], others = [], doors = []]): FinderEntry => {
+    const parts = [known[near]?.name, known[area]?.name, shortTown(towns[town]!)].filter((part, i, all): part is string => part !== undefined && all.indexOf(part) === i);
+    return { name, at: [lng, lat], place: null, detail: parts.join(', '), street: true, town, areas: [area, near, ...within].filter((i) => i >= 0), size, others, doors };
+  });
+  const parts = known.map(({ name, town, at, reachM }, i): FinderEntry => ({ name, at, place: null, detail: `Neighbourhood in ${shortTown(towns[town]!)}`, street: false, town, areas: [i], size: 12, others: halvesOf(name, reachM).slice(0, 1), doors: [] }));
+  const places = PLACE_ENTRIES.map((entry): FinderEntry => ({ ...bareEntry(entry), size: 40 }));
+  return new StreetFinder([...places, ...entries, ...parts], towns, known);
+}
+
+/** A postcode with at most a town after it: no street was named. */
+const BARE_POSTCODE = /^\d{4}\s*-\s*\d{3}(?:[\s,]+(?:porto|(?:vila nova de )?gaia|matosinhos|maia|gondomar|valongo))?$/i;
+
+/** The streets of a finding, and places that are the same spot under the same name only once. */
+export function findStreets(finder: StreetFinder, query: string): Finding {
+  // The list has no postcodes. Better to say so, and offer to ask, than to guess from the town's name.
+  if (BARE_POSTCODE.test(query.trim())) return { hits: [], namesakes: 0 };
+  const { hits, namesakes } = finder.find(query, SEARCH_LIMIT);
+  const kept: SearchHit[] = [];
+  for (const hit of hits) if (hit.street || !kept.some((other) => simplify(other.name) === simplify(hit.name) && metersBetween(other.at, hit.at) < SAME_M)) kept.push(hit);
+  return { hits: kept, namesakes };
+}
+
 /** Every named street of Greater Porto, prepared by `scripts/build-street-index.mjs`. */
-export async function loadStreetIndex(): Promise<SearchEntry[]> {
+export async function loadStreetIndex(): Promise<StreetFinder> {
   const response = await fetch(indexUrl);
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  const rows = (await response.json()) as [name: string, lng: number, lat: number][];
-  return rows.map(([name, lng, lat]) => ({ name, at: [lng, lat], place: null }));
+  return buildFinder((await response.json()) as StreetIndexData);
 }

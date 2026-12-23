@@ -1,10 +1,35 @@
 import { useEffect, useId, useRef } from 'react';
-import { X } from 'lucide-react';
-import type { Look } from './types';
+import { Shield, X } from 'lucide-react';
+import { OUTFIT_PRICES, VEST_ARMOR, VEST_EUR } from './economy';
+import type { Look, OutfitId } from './types';
 import { DISGUISE_SIGHT_M, HEADGEAR, OUTFITS, TOP_COLORS, getOutfit, wearOutfit } from './wardrobe';
 
-/** Outfits, colours and headgear, tried on live by the character beside the panel. */
-export function WardrobePanel({ open, look, stars, onChange, onClose }: { open: boolean; look: Look; stars: number; onChange: (look: Look) => void; onClose: () => void }) {
+const euros = (amount: number): string => `€${amount.toLocaleString('en-GB')}`;
+
+/** Outfits, colours and headgear, tried on live by the character beside the panel. Everything may be tried; what is not paid for stays here. */
+export function WardrobePanel({
+  open,
+  look,
+  stars,
+  cashEur,
+  owned,
+  armor,
+  onChange,
+  onBuy,
+  onBuyVest,
+  onClose,
+}: {
+  open: boolean;
+  look: Look;
+  stars: number;
+  cashEur: number;
+  owned: readonly OutfitId[];
+  armor: number;
+  onChange: (look: Look) => void;
+  onBuy: (id: OutfitId) => void;
+  onBuyVest: () => void;
+  onClose: () => void;
+}) {
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
 
@@ -15,7 +40,10 @@ export function WardrobePanel({ open, look, stars, onChange, onClose }: { open: 
     else if (!open && dialog.open) dialog.close();
   }, [open]);
 
-  const own = getOutfit(look.outfit).top;
+  const { name: trying, top: own } = getOutfit(look.outfit);
+  const priceEur = OUTFIT_PRICES[look.outfit];
+  const paid = owned.includes(look.outfit);
+  const selling = stars === 0;
   return (
     <dialog
       ref={ref}
@@ -27,7 +55,7 @@ export function WardrobePanel({ open, look, stars, onChange, onClose }: { open: 
       }}
       onKeyDown={(event) => {
         event.stopPropagation();
-        if (!event.repeat && event.key.toLowerCase() === 'u') onClose();
+        if (!event.repeat && (event.key.toLowerCase() === 'o' || event.key.toLowerCase() === 'u')) onClose();
       }}
       onKeyUp={(event) => event.stopPropagation()}
     >
@@ -37,12 +65,15 @@ export function WardrobePanel({ open, look, stars, onChange, onClose }: { open: 
             <h2 id={titleId} className="porto-sheet__title">
               Wardrobe
             </h2>
+            <span className="porto-sheet__cash porto-num" aria-label={`${euros(cashEur)} in the bank`}>
+              {euros(cashEur)}
+            </span>
             <button type="button" className="icon-btn" aria-label="Close wardrobe" onClick={onClose}>
               <X size={18} strokeWidth={2.2} />
             </button>
           </header>
           <div className="porto-sheet__scroll">
-            {stars > 0 && <p className="porto-wardrobe__tip">With no police within {DISGUISE_SIGHT_M} m, a new outfit sheds up to two stars.</p>}
+            {stars > 0 && <p className="porto-wardrobe__tip">With no police within {DISGUISE_SIGHT_M} m, changing into another outfit of yours sheds up to two stars.</p>}
             <div className="porto-outfits" role="radiogroup" aria-label="Outfit">
               {OUTFITS.map(({ id, name, blurb, top, trim, legs, shoes }) => (
                 <button key={id} type="button" role="radio" aria-checked={id === look.outfit} className="porto-outfit" onClick={() => onChange(wearOutfit(id))}>
@@ -55,6 +86,7 @@ export function WardrobePanel({ open, look, stars, onChange, onClose }: { open: 
                     <strong>{name}</strong>
                     <small>{blurb}</small>
                   </span>
+                  {!owned.includes(id) && <span className="porto-outfit__price porto-num">{euros(OUTFIT_PRICES[id])}</span>}
                 </button>
               ))}
             </div>
@@ -87,7 +119,19 @@ export function WardrobePanel({ open, look, stars, onChange, onClose }: { open: 
                 </button>
               ))}
             </div>
+
+            <h3 className="porto-sheet__more">Body armour</h3>
+            <button type="button" className="porto-buy porto-buy--wide" disabled={!selling || cashEur < VEST_EUR || armor >= VEST_ARMOR} onClick={onBuyVest}>
+              <Shield size={15} strokeWidth={2.3} aria-hidden="true" />
+              <span>{armor >= VEST_ARMOR ? 'You are wearing a fresh one' : armor > 0 ? 'Replace the torn one' : 'Takes two thirds of every bullet'}</span>
+              <span className="porto-num">{euros(VEST_EUR)}</span>
+            </button>
           </div>
+          {!paid && (
+            <button type="button" className="btn btn--primary porto-wardrobe__buy" disabled={!selling || cashEur < priceEur} onClick={() => onBuy(look.outfit)}>
+              {!selling ? 'No shopping with the police outside' : cashEur < priceEur ? `${trying}: ${euros(priceEur - cashEur)} short` : `Buy ${trying} for ${euros(priceEur)}`}
+            </button>
+          )}
         </div>
       )}
     </dialog>

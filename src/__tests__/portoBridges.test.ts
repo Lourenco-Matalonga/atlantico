@@ -1,6 +1,6 @@
 /** Every Douro bridge, driven end to end over ground built the way the game builds it: no ledge, no step, no way underneath. */
-import { describe, expect, it } from 'vitest';
-import { ABUTMENT_ZONE_M, BRIDGES, abutmentPin, deckCeiling, deckFloor, deckHeight, keepOffDeck, keepOnDeck, levelAtAbutments, rideSurface, type BridgeDeck } from '../games/porto/bridges';
+import { describe, expect, it, vi } from 'vitest';
+import { ABUTMENT_ZONE_M, BRIDGES, abutmentPin, alongDeck, deckCeiling, deckFloor, deckHeight, keepOffDeck, keepOnDeck, levelAtAbutments, rideSurface, type BridgeDeck } from '../games/porto/bridges';
 import { DEM_TILE_PX, DemLoader, demPixelToLngLat, lngLatToDemPixel } from '../games/porto/demLoader';
 import { METERS_PER_DEG_LAT, METERS_PER_DEG_LNG, bearingBetween, createScooter, kmh, metersBetween, stepScooter, travel, type GroundSampler, type Obstacles } from '../games/porto/geoPhysics';
 import { gradeGround, gradeStreets } from '../games/porto/grading';
@@ -10,6 +10,9 @@ import type { Street } from '../games/porto/roads';
 import { ROAD_LIFT_M } from '../games/porto/surfaceMap';
 import type { LngLat } from '../games/porto/types';
 import { getVehicle } from '../games/porto/vehicles';
+
+// Whole minutes of city life are simulated here: on a busy machine that takes longer than the usual five seconds.
+vi.setConfig({ testTimeout: 60_000 });
 
 /** How far past each abutment the walk goes. */
 const APPROACH_M = 150;
@@ -388,5 +391,33 @@ describe('the railings of a deck, from outside', () => {
     }
     // What the railings are for: without them the deck picks the car up off the ground beside it, through the ironwork.
     expect(lifted).toBeGreaterThan(0.1);
+  });
+});
+
+describe('the lane that goes down beside the Ponte do Infante', () => {
+  // Passeio das Fontainhas: it leaves the square in front of the bridge and dives past its flank to the riverside.
+  const top: LngLat = [-8.602332, 41.143057];
+  const flank: LngLat = [-8.602252, 41.142891];
+
+  it('is not mistaken for part of the bridge, as a slip lane on the deck would be', () => {
+    expect(alongDeck(top, flank, () => 64)).toBeNull();
+    const { from, to } = BRIDGES.find(({ name }) => name === 'Ponte do Infante')!.decks[0]!;
+    expect(alongDeck(from, to, () => 64)).not.toBeNull();
+  });
+
+  it('comes down from the height of the deck as a ramp, where the bank beneath it falls like a cliff', () => {
+    // The hill under it as the elevation model has it, every 6 m from the square down.
+    const hill = [65, 65, 64.3, 64.1, 63.4, 58.6, 49.4, 39.8, 32.6, 29.7, 26.6, 23.5, 20.9, 18.8, 17.3, 16.4, 16];
+    const bank = (x: number): number => {
+      const i = Math.min(hill.length - 2, Math.max(0, Math.floor(x / 6)));
+      return hill[i]! + (hill[i + 1]! - hill[i]!) * Math.min(1, Math.max(0, x / 6 - i));
+    };
+    const natural: Ground = { at: bank, normal: () => [0, 1, 0] };
+    const lane = { points: [[0, 0], [160, 0]] as [number, number][], kind: 'minor' as const, halfM: 3.1, sidewalkM: 1, oneway: false, cobbled: false };
+    const [profile] = gradeStreets([lane], natural, { x0: -500, z0: -500, x1: 700, z1: 500 }, ([x]) => (x <= 7 ? { levelM: 65, hold: 1 } : null));
+    const { points, levels } = profile!;
+    expect(levels[0]).toBeCloseTo(65, 3);
+    const steepest = Math.max(...points.slice(1).map(([x], i) => Math.abs(levels[i + 1]! - levels[i]!) / (x - points[i]![0])));
+    expect(steepest).toBeLessThan(0.6);
   });
 });

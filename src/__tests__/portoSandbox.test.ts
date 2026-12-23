@@ -1,12 +1,12 @@
 import { Mesh } from 'three';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { droneMoved } from '../games/porto/cameraRig';
 import { CharacterMesh } from '../games/porto/characterMesh';
 import { GEAR, fireShot, getGear, nextGear } from '../games/porto/combat';
 import { createScooter, metersBetween, offsetMeters, travel } from '../games/porto/geoPhysics';
 import { BODY, FALL, STANDING, stepLength, strideOver, tumblePose, walkPose } from '../games/porto/gait';
 import { HEISTS, HEIST_COOLDOWN_S, HEIST_SECONDS, HeistDesk, VAN_PAYOUT_EUR, VAN_SECONDS, VAN_STARS, VAULT_REACH_M, getHeist } from '../games/porto/heists';
-import { BUST_FINE_EUR, BUST_SECONDS, ESCAPE_SECONDS, MAX_STARS, PoliceForce, Wanted, cruisersFor, hitCruiser, searchSeconds, type Quarry, type Sighting } from '../games/porto/police';
+import { BUST_FINE_EUR, BUST_SECONDS, CALL_SECONDS, ESCAPE_SECONDS, GRAB_SECONDS, HIDING_RATE, MAX_STARS, PoliceForce, SEARCH_RADIUS_M, Wanted, cruisersFor, hitCruiser, searchSeconds, type Quarry, type Sighting } from '../games/porto/police';
 import { KERB_M, Pedestrians } from '../games/porto/pedestrians';
 import { RoadNetwork } from '../games/porto/roads';
 import { Sandbox, type SandboxEvent, type SandboxInput } from '../games/porto/sandbox';
@@ -16,6 +16,9 @@ import type { LngLat, VehicleId } from '../games/porto/types';
 import { clearOfVehicle, findContact, getVehicle, reachableVehicle, stepOut, type Vehicle } from '../games/porto/vehicles';
 import { DEFAULT_LOOK, OUTFITS, disguiseRelief, wearOutfit } from '../games/porto/wardrobe';
 import { positionOf, type World } from '../games/porto/world';
+
+// Whole minutes of city life are simulated here: on a busy machine that takes longer than the usual five seconds.
+vi.setConfig({ testTimeout: 60_000 });
 
 const HOME: LngLat = [-8.62, 41.15];
 const DT = 1 / 60;
@@ -265,7 +268,7 @@ describe('heists', () => {
     expect(game.heists.active).toBeNull();
     expect(game.wanted.stars).toBe(0);
     game.toggleVehicle(world);
-    expect(game.hud().rob).toEqual({ name: bank.name, amountEur: 15_000, progress: 0, silent: false, needs: null });
+    expect(game.hud().rob).toEqual({ name: bank.name, amountEur: 15_000, progress: 0, silent: false, van: false, needs: null });
     game.rob();
     // The alarm goes the moment the drill bites.
     expect(game.wanted.stars).toBe(3);
@@ -452,24 +455,65 @@ describe('police', () => {
 
   const sighting = (more: Partial<Sighting>): Sighting => ({ nearestM: 50, arrestM: 50, seen: true, speedMs: 20, onFoot: false, at: HOME, ...more });
 
+  /** Wanted, and seen a moment ago: the police know who they are looking for and where. */
+  const spotted = (stars: number): Wanted => {
+    const wanted = new Wanted();
+    wanted.raise(stars, HOME);
+    wanted.step(0.1, sighting({ at: HOME }));
+    return wanted;
+  };
+
   it('gives up once nobody has seen the player for long enough, longer for every star, and starts over at a glimpse', () => {
     expect([1, 2, 3, 5].map(searchSeconds)).toEqual([ESCAPE_SECONDS, ESCAPE_SECONDS + 3, ESCAPE_SECONDS + 6, ESCAPE_SECONDS + 12]);
-    const wanted = new Wanted();
-    wanted.raise(3, HOME);
-    const hidden = sighting({ seen: false, at: travel(HOME, 0, 90) });
+    const wanted = spotted(3);
+    const away = travel(HOME, 0, 240);
+    const hidden = sighting({ seen: false, at: away });
     expect(wanted.step(searchSeconds(3) * 0.9, hidden)).toBeNull();
     expect(wanted.escape).toBeCloseTo(0.9);
     expect(wanted.sighted).toBe(false);
     // They are still looking where they saw the player last, in a circle that has closed in.
     expect(wanted.lastSeen).toEqual(HOME);
     expect(wanted.searchRadiusM).toBeLessThan(60);
-    wanted.step(0.1, sighting({ at: travel(HOME, 0, 90) }));
+    wanted.step(0.1, sighting({ at: away }));
     expect(wanted.escape).toBe(0);
     expect(wanted.sighted).toBe(true);
-    expect(wanted.lastSeen).toEqual(travel(HOME, 0, 90));
+    expect(wanted.lastSeen).toEqual(away);
     // Seen from further off than anybody can make a face out is not seen.
-    expect(wanted.step(searchSeconds(3), sighting({ nearestM: 201 }))).toBe('escaped');
+    expect(wanted.step(searchSeconds(3), sighting({ nearestM: 201, at: travel(HOME, 0, 480) }))).toBe('escaped');
     expect(wanted.stars).toBe(0);
+  });
+
+  it('is lost by leaving the circle, four times sooner than by sitting still inside it', () => {
+    const [gone, hiding] = [spotted(2), spotted(2)];
+    const steps = searchSeconds(2) * 10;
+    for (let i = 0; i <= steps; i += 1) {
+      gone.step(0.1, sighting({ seen: false, at: travel(HOME, 0, SEARCH_RADIUS_M + 40) }));
+      hiding.step(0.1, sighting({ seen: false, at: travel(HOME, 0, 20), speedMs: 0 }));
+    }
+    expect(gone.stars).toBe(0);
+    expect(hiding.stars).toBe(2);
+    expect(hiding.escape).toBeCloseTo(HIDING_RATE, 1);
+  });
+
+  it('cannot be lost before anybody has come to look', () => {
+    const wanted = new Wanted();
+    wanted.raise(1, HOME);
+    const gone = sighting({ seen: false, nearestM: 150, sceneM: 150, at: travel(HOME, 0, 400) });
+    for (let t = 0; t < CALL_SECONDS - 1; t += 0.5) wanted.step(0.5, gone);
+    expect(wanted.called).toBe(true);
+    expect(wanted.escape).toBe(0);
+    // Somebody reaches the scene and finds nobody there: now the search is on.
+    wanted.step(0.5, { ...gone, sceneM: 20 });
+    expect(wanted.called).toBe(false);
+    wanted.step(5, gone);
+    expect(wanted.escape).toBeGreaterThan(0.4);
+  });
+
+  it('is over fast once an officer on foot has a hand on the player', () => {
+    const wanted = spotted(1);
+    expect(wanted.step(GRAB_SECONDS * 0.8, sighting({ onFoot: true, speedMs: 6, grabbed: true }))).toBeNull();
+    expect(wanted.pinned).toBeGreaterThan(0.7);
+    expect(wanted.step(GRAB_SECONDS * 0.3, sighting({ onFoot: true, speedMs: 6, grabbed: true }))).toBe('busted');
   });
 
   it('needs a slow player and a working cruiser close by, on the same level, to make an arrest', () => {

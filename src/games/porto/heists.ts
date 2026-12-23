@@ -31,7 +31,8 @@ export const VAN_RANGE_M = 6;
 export const HEIST_SECONDS = 5;
 export const HEIST_SILENT_SECONDS = 2.6;
 export const VAN_SECONDS = 2.2;
-export const HEIST_COOLDOWN_S = 45;
+/** An emptied vault is worth coming back to after this long; the other four are not empty yet. */
+export const HEIST_COOLDOWN_S = 240;
 /** An EMP bolt that lands this close to a vault knocks its alarm out, for this long. */
 export const ALARM_REACH_M = 14;
 export const ALARM_SILENCE_S = 40;

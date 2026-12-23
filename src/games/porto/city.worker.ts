@@ -15,6 +15,9 @@ import { findJunctions } from './streetSurface';
 /** A footpath this wide is a street without cars, where people stroll. */
 const PROMENADE_M = 5;
 
+/** A request nobody answers is a failed one: given up, and asked again by the stream. */
+const GIVE_UP_MS = 25_000;
+
 const tiles = new Map<string, PreparedTile>();
 const rawStreets = new Map<string, CityTile['streets']>();
 const profiles = new Map<string, Profile[]>();
@@ -30,15 +33,15 @@ type Handlers = { [K in JobName]: (ask: CityJobs[K]['ask']) => Promise<[CityJobs
 
 const handlers: Handlers = {
   async tile({ id, url }) {
-    const response = await fetch(url);
-    // Open sea and empty country have no tile at all.
-    if (!response.ok && response.status !== 404 && response.status !== 204) throw new Error(`HTTP ${response.status} for map tile ${keyOf(id)}`);
-    const city = decodeTile(response.ok ? await response.arrayBuffer() : new ArrayBuffer(0), id);
+    const response = await fetch(url, { signal: AbortSignal.timeout(GIVE_UP_MS) });
+    // Even open sea has a tile here. One that is missing is a map that failed, and must never pass for a Porto without streets.
+    if (!response.ok) throw new Error(`HTTP ${response.status} for map tile ${keyOf(id)}`);
+    const city = decodeTile(await response.arrayBuffer(), id);
     const tile = prepareTile(toLocalTile(id, city));
     tiles.set(keyOf(id), tile);
     rawStreets.set(keyOf(id), city.streets);
     const walks: Street[] = city.paths.filter(({ widthM }) => widthM >= PROMENADE_M).map(({ path, widthM }) => ({ path, widthM, kind: 'minor', oneway: false, bridge: false, speedMs: 1.3 }));
-    return [{ streets: city.streets, walks, names: city.names, water: city.water.filter(({ open }) => open).map(({ rings }) => rings), signals: tile.signalled.map((junction) => describeSignal(tile, junction)) }, []];
+    return [{ streets: city.streets, walks, names: city.names, water: city.water.map(({ rings }) => rings), signals: tile.signalled.map((junction) => describeSignal(tile, junction)) }, []];
   },
   grade({ id, heights }) {
     const tile = tileFor(id);
@@ -74,6 +77,7 @@ const handlers: Handlers = {
   },
   drop({ id }) {
     tiles.delete(keyOf(id));
+    rawStreets.delete(keyOf(id));
     profiles.delete(keyOf(id));
     return [null, []];
   },

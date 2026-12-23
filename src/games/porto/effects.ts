@@ -1,10 +1,11 @@
-/** Tracers, sparks, smoke, muzzle flashes, the rubber left on the road and the marks on the ground where there is a vault to open. */
+/** Tracers, sparks, smoke, muzzle flashes, the rubber left on the road, the marks where there is a vault to open and the way to a job. */
 import * as THREE from 'three';
 import { halo } from './decals';
 import { METERS_PER_DEG_LAT, METERS_PER_DEG_LNG } from './geoPhysics';
 import { HEISTS, type HeistTarget } from './heists';
 import { patched } from './pbrMaterials';
 import type { GearId, HeistId, LngLat } from './types';
+import type { TrailMark } from './wayfinding';
 
 const MAX_SPARKS = 260;
 const MAX_TRACERS = 28;
@@ -13,12 +14,14 @@ const SPARK_GRAVITY = 14;
 /** A muzzle flash lights the street for this long. */
 const FLASH_S = 0.07;
 
-export type SmokeStyle = 'tyre' | 'engine' | 'dust';
+export type SmokeStyle = 'tyre' | 'engine' | 'dust' | 'spray' | 'foam';
 
 /** How each kind of smoke leaves, hangs and thins. Sizes in metres, across. */
-const SMOKE: Record<SmokeStyle, { color: string; count: number; life: number; from: number; to: number; rise: number; drift: number; alpha: number }> = {
+const SMOKE: Record<SmokeStyle, { color: string; count: number; life: number; from: number; to: number; rise: number; drift: number; alpha: number; /** Share of gravity it feels. */ weight?: number; /** Metres around the origin it starts from. */ spread?: number }> = {
   tyre: { color: '#d9d6d0', count: 1, life: 1.5, from: 0.55, to: 2.6, rise: 0.7, drift: 0.8, alpha: 0.42 },
   engine: { color: '#2b2a29', count: 1, life: 2.3, from: 0.5, to: 2.4, rise: 1.9, drift: 0.5, alpha: 0.6 },
+  spray: { color: '#dfeaed', count: 16, life: 1, from: 0.3, to: 1.7, rise: 5.6, drift: 3.6, alpha: 0.34, weight: 0.85, spread: 0.9 },
+  foam: { color: '#d3e2e5', count: 4, life: 2.2, from: 0.5, to: 2, rise: 0.05, drift: 2.2, alpha: 0.3, spread: 0.8 },
   dust: { color: '#b3a590', count: 4, life: 1.15, from: 0.5, to: 1.9, rise: 0.5, drift: 1.4, alpha: 0.38 },
 };
 
@@ -35,6 +38,8 @@ interface SparkLook {
   drag?: number;
   /** Flat and tumbling rather than drawn out along its path. */
   flake?: boolean;
+  /** Lit by the day rather than glowing by itself. Flakes always are. */
+  lit?: boolean;
   /** Metres around the origin it starts from. */
   spread?: number;
 }
@@ -44,7 +49,7 @@ const SPARKS: Record<SparkStyle, SparkLook> = {
   scrape: { colors: ['#ffe2a0', '#ffb04a', '#fff6dc'], count: 5, speed: 6, life: 0.32, size: 0.06 },
   bark: { colors: ['#6e5a43', '#8a755b', '#4c3d2d'], count: 14, speed: 4.6, life: 0.8, size: 0.1, flake: true },
   leaves: { colors: ['#5d7a33', '#7c9440', '#476127', '#a08a3a'], count: 34, speed: 1.6, life: 2.6, size: 0.15, weight: 0.12, drag: 1.6, flake: true, spread: 1.9 },
-  splash: { colors: ['#c8dfe4', '#eef8fa', '#9cc0c9'], count: 20, speed: 5.5, life: 0.7, size: 0.11 },
+  splash: { colors: ['#c8dfe4', '#eef8fa', '#9cc0c9'], count: 34, speed: 6, life: 0.85, size: 0.034, lit: true },
   dust: { colors: ['#b9ad9b', '#cfc4b2', '#a1968a'], count: 9, speed: 2.4, life: 0.7, size: 0.09, weight: 0.4, drag: 2.5, flake: true },
   stone: { colors: ['#e9dcc4', '#ffd9a0', '#c9b99c'], count: 8, speed: 5, life: 0.4, size: 0.1 },
   emp: { colors: ['#6ff0ff', '#3f9bff', '#ffd76a'], count: 26, speed: 9, life: 0.75, size: 0.13 },
@@ -80,6 +85,7 @@ interface Puff {
   to: number;
   alpha: number;
   spin: number;
+  weight: number;
 }
 
 interface Tracer {
@@ -113,6 +119,8 @@ export class Effects {
   private readonly muzzleGlow: THREE.Sprite;
   private flashS = 0;
   private flashPower = 0;
+  /** The way to the job in hand. */
+  readonly wayfinder = new Wayfinder();
   /** Which way the camera faces, so smoke can face it. */
   readonly face = new THREE.Quaternion();
   private readonly dummy = new THREE.Object3D();
@@ -143,7 +151,7 @@ export class Effects {
     }
     this.muzzleGlow = new THREE.Sprite(new THREE.SpriteMaterial({ map: halo(0.25), color: '#ffd9a0', transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false }));
     this.muzzleGlow.scale.setScalar(0.34);
-    this.group.add(this.muzzle, this.muzzleGlow);
+    this.group.add(this.muzzle, this.muzzleGlow, this.wayfinder.group);
   }
 
   get isIdle(): boolean {
@@ -167,13 +175,13 @@ export class Effects {
   /** Smoke from tyres, a dying engine, or the dust a bullet knocks out of a wall. @param strength 0..1 */
   smoke(style: SmokeStyle, at: LngLat, elevationM: number, strength = 1): void {
     this.reanchor(at);
-    const { color, count, life, from, to, rise, drift, alpha } = SMOKE[style];
+    const { color, count, life, from, to, rise, drift, alpha, weight = 0, spread = 0.2 } = SMOKE[style];
     const origin = this.local(at, elevationM);
     for (let i = 0; i < count && this.puffs.length < MAX_PUFFS; i += 1) {
       const angle = Math.random() * Math.PI * 2;
       const shade = (0.82 + Math.random() * 0.3) * (0.25 + 0.75 * this.daylight);
       this.puffs.push({
-        position: origin.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.4, Math.random() * 0.15, (Math.random() - 0.5) * 0.4)),
+        position: origin.clone().add(new THREE.Vector3((Math.random() - 0.5) * spread * 2, Math.random() * 0.15, (Math.random() - 0.5) * spread * 2)),
         velocity: new THREE.Vector3(Math.cos(angle) * drift * Math.random(), rise * (0.6 + Math.random() * 0.7), Math.sin(angle) * drift * Math.random()),
         color: new THREE.Color(color).multiplyScalar(shade),
         age: 0,
@@ -182,6 +190,7 @@ export class Effects {
         to: to * (0.7 + Math.random() * 0.6) * (0.6 + 0.4 * strength),
         alpha: alpha * (0.45 + 0.55 * strength),
         spin: Math.random() * Math.PI * 2,
+        weight,
       });
     }
   }
@@ -199,7 +208,7 @@ export class Effects {
 
   burst(style: SparkStyle, at: LngLat, elevationM: number, strength = 1): void {
     this.reanchor(at);
-    const { colors, count, speed, life, size, weight = 1, drag = 0, flake = false, spread = 0 } = SPARKS[style];
+    const { colors, count, speed, life, size, weight = 1, drag = 0, flake = false, lit = flake, spread = 0 } = SPARKS[style];
     const origin = this.local(at, elevationM);
     for (let i = 0; i < Math.ceil(count * strength) && this.sparks.length < MAX_SPARKS; i += 1) {
       const angle = Math.random() * Math.PI * 2;
@@ -208,7 +217,7 @@ export class Effects {
       this.sparks.push({
         position: origin.clone().add(new THREE.Vector3((Math.random() - 0.5) * spread * 2, (Math.random() - 0.5) * spread, (Math.random() - 0.5) * spread * 2)),
         velocity: new THREE.Vector3(Math.cos(angle), up, Math.sin(angle)).multiplyScalar(pace),
-        color: new THREE.Color(colors[i % colors.length]).multiplyScalar(flake ? this.daylight : 1),
+        color: new THREE.Color(colors[i % colors.length]).multiplyScalar(lit ? this.daylight : 1),
         age: 0,
         life: life * (0.6 + Math.random() * 0.6),
         size: size * (0.7 + Math.random() * 0.7),
@@ -230,6 +239,7 @@ export class Effects {
 
   update(dt: number): void {
     const { dummy } = this;
+    this.wayfinder.update(dt, (at, elevationM) => this.local(at, elevationM));
     for (let i = this.sparks.length - 1; i >= 0; i -= 1) {
       const spark = this.sparks[i]!;
       spark.age += dt;
@@ -283,6 +293,7 @@ export class Effects {
         this.puffs.splice(i, 1);
         continue;
       }
+      puff.velocity.y -= SPARK_GRAVITY * puff.weight * dt;
       puff.velocity.multiplyScalar(Math.exp(-1.1 * dt));
       puff.position.addScaledVector(puff.velocity, dt);
     }
@@ -332,6 +343,89 @@ function flush(mesh: THREE.InstancedMesh, count: number): void {
   mesh.count = count;
   mesh.instanceMatrix.needsUpdate = true;
   if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+}
+
+/** Where the job is, and the marks on the road that lead there. */
+export interface Guide {
+  target: { at: LngLat; elevationM: number; distanceM: number } | null;
+  trail: readonly (TrailMark & { elevationM: number })[];
+}
+
+const NO_GUIDE: Guide = { target: null, trail: [] };
+const MAX_CHEVRONS = 12;
+const COLUMN_M = 22;
+/** The column gives way to whoever arrives, and never stands between the camera and them. */
+const COLUMN_NEAR_M = 14;
+
+/** A pool of light to stop in with a thin column over it, seen from streets away, and chevrons painted on the road on the way there. */
+export class Wayfinder {
+  readonly group = new THREE.Group();
+  guide: Guide = NO_GUIDE;
+  private readonly column: THREE.Mesh<THREE.CylinderGeometry, THREE.MeshBasicMaterial>;
+  private readonly ring: THREE.Mesh<THREE.RingGeometry, THREE.MeshBasicMaterial>;
+  private readonly marks: THREE.InstancedMesh<THREE.ShapeGeometry, THREE.MeshBasicMaterial>;
+  private readonly dummy = new THREE.Object3D();
+  private readonly tint = new THREE.Color();
+  private time = 0;
+
+  constructor() {
+    const color = '#ffc85c';
+    const shaft = new THREE.CylinderGeometry(0.85, 0.85, COLUMN_M, 28, 1, true).translate(0, COLUMN_M / 2, 0);
+    // Solid at the foot, gone at the top.
+    const heights = shaft.getAttribute('position');
+    const fade = new Float32Array(heights.count * 4);
+    for (let i = 0; i < heights.count; i += 1) fade.set([1, 1, 1, heights.getY(i) > COLUMN_M / 2 ? 0 : 1], i * 4);
+    shaft.setAttribute('color', new THREE.BufferAttribute(fade, 4));
+    this.column = new THREE.Mesh(shaft, new THREE.MeshBasicMaterial({ color, vertexColors: true, transparent: true, depthWrite: false, side: THREE.DoubleSide, toneMapped: false }));
+    const flat = { transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -12, toneMapped: false } as const;
+    this.ring = new THREE.Mesh(new THREE.RingGeometry(2.5, 2.9, 56).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color, ...flat }));
+    const chevron = new THREE.Shape([
+      [0, 0.95],
+      [1.05, 0],
+      [1.05, -0.5],
+      [0, 0.42],
+      [-1.05, -0.5],
+      [-1.05, 0],
+    ].map(([x, y]) => new THREE.Vector2(x, y)));
+    this.marks = new THREE.InstancedMesh(new THREE.ShapeGeometry(chevron).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: '#ffffff', opacity: 0.62, ...flat }), MAX_CHEVRONS);
+    this.marks.setColorAt(0, this.tint);
+    this.marks.frustumCulled = false;
+    this.marks.count = 0;
+    for (const mesh of [this.column, this.ring, this.marks]) {
+      mesh.renderOrder = 2;
+      this.group.add(mesh);
+    }
+    this.column.visible = this.ring.visible = false;
+  }
+
+  update(dt: number, place: (at: LngLat, elevationM: number) => THREE.Vector3): void {
+    this.time += dt;
+    const { target, trail } = this.guide;
+    const { column, ring, marks, dummy, tint } = this;
+    column.visible = ring.visible = target !== null;
+    if (target) {
+      const breath = 0.85 + 0.15 * Math.sin(this.time * 2.4);
+      ring.position.copy(place(target.at, target.elevationM + 0.07));
+      ring.material.opacity = 0.85 * breath;
+      column.position.copy(place(target.at, target.elevationM));
+      column.material.opacity = 0.5 * breath * Math.min(1, Math.max(0, (target.distanceM - COLUMN_NEAR_M) / 25));
+      // Two streets away a thin column would be a hair.
+      const wide = 1 + Math.min(3, target.distanceM / 160);
+      column.scale.set(wide, 1, wide);
+    }
+    const count = Math.min(MAX_CHEVRONS, trail.length);
+    for (let i = 0; i < count; i += 1) {
+      const { at, elevationM, bearingDeg, aheadM } = trail[i]!;
+      dummy.position.copy(place(at, elevationM + 0.06));
+      dummy.rotation.y = (-bearingDeg * Math.PI) / 180;
+      dummy.updateMatrix();
+      marks.setMatrixAt(i, dummy.matrix);
+      // A pulse of light runs along them, the way to go.
+      const wave = 0.72 + 0.28 * Math.max(0, Math.sin(this.time * 4 - aheadM * 0.11));
+      marks.setColorAt(i, tint.set('#ffc85c').multiplyScalar(wave));
+    }
+    flush(marks, count);
+  }
 }
 
 /** What a vault's mark on the ground says about it. */

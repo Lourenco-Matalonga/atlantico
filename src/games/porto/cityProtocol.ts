@@ -26,7 +26,7 @@ export interface TileSummary {
   /** Streets given over to people on foot. */
   walks: Street[];
   names: NamedStreet[];
-  /** Rivers and the sea. */
+  /** Rivers, lakes and the sea. */
   water: LngLat[][][];
   signals: SignalJunction[];
 }

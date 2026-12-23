@@ -121,6 +121,9 @@ export const PORTO_DESTINATIONS: readonly PortoPlace<PortoDestinationId>[] = [
   },
 ];
 
+/** Where everybody starts: at the wheel on the riverside avenue, in the right-hand lane, with the great bridge ahead. */
+export const START: { at: LngLat; bearingDeg: number; elevationM: number } = { at: [-8.6067, 41.14153], bearingDeg: 250, elevationM: 5.05 };
+
 /** Passing this close to a landmark counts as finding it. */
 export const DISCOVERY_RADIUS_M = 65;
 
