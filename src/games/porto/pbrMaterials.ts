@@ -536,24 +536,9 @@ export class CityMaterials {
             bool walk = kind == ${glsl(SURFACE.sidewalk)};
             Ground stone = G_CALCADA(vSpot.xz);
             stone.color *= 0.86;
-            // Basalt set into the limestone: a border line along the kerb, diamonds down the middle of a wide walk.
+            // Basalt set into the limestone: a border line along the kerb.
             float line = walk ? smoothstep(0.05, 0.03, abs(vSurface.x - 0.62)) : 0.0;
-            float diamond = 0.0;
-            if (!walk) {
-              // Whole diamonds of basalt, a pace and a half apart. Each is there or not by where its middle lies, so
-              // the edge of the square never cuts one; and far off it fades into its share of the paving.
-              vec2 off = vSpot.xz - (floor(vSpot.xz / 1.6) + 0.5) * 1.6;
-              vec2 px = dFdx(vSpot.xz);
-              vec2 py = dFdy(vSpot.xz);
-              float det = px.x * py.y - px.y * py.x;
-              vec2 ds = vec2(dFdx(vSurface.x), dFdy(vSurface.x));
-              vec2 grad = abs(det) > 1e-10 ? clamp(vec2(ds.x * py.y - ds.y * px.y, ds.y * px.x - ds.x * py.x) / det, -1.0, 1.0) : vec2(0.0);
-              float whole = smoothstep(1.25, 1.5, vSurface.x - dot(grad, off));
-              float blur = 0.7 * (abs(px.x) + abs(px.y) + abs(py.x) + abs(py.y));
-              float fill = 1.0 - smoothstep(0.3 - blur, 0.3 + blur, abs(off.x) + abs(off.y));
-              diamond = whole * mix(fill, 0.07, smoothstep(0.3, 0.9, blur / 0.3));
-            }
-            stone.color *= mix(vec3(1.0), vec3(0.3, 0.31, 0.33), max(line, diamond * 0.8));
+            stone.color *= mix(vec3(1.0), vec3(0.3, 0.31, 0.33), line);
             Ground slab = G_SLABS(vSpot.xz);
             top = blend(slab, stone, walk ? cobbled : smoothstep(0.3, 0.7, vSurface.z));
             top.color *= 0.76 + 0.36 * large;
