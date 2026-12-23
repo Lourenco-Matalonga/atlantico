@@ -164,7 +164,7 @@ describe.each(SIDES)('rail and lip direction %i: the %s', (dir) => {
   it('winds up the rail at the base and slings the surfer back up the wall', () => {
     const falling = { heading: dir * (Math.PI / 2 - 0.9), speed: 1.25 * nazare22.peelSpeed, dropDepth: 0.75 };
     const base = onTheFace('nazare22', dir, 34, 0.78, falling);
-    const { trace, events } = run(base, () => ({ trim: -0.8, steer: dir }), 2.0);
+    const { trace, events } = run(base, () => ({ trim: -0.8, steer: dir }), 2.3);
     const wound = trace.reduce((best, s) => (s.turnLoad > best.turnLoad ? s : best));
     expect(wound.turnLoad).toBeGreaterThan(0.45);
     expect(Math.max(...trace.map((s) => Math.abs(s.carveG)))).toBeGreaterThan(2);
@@ -221,7 +221,8 @@ describe.each(SIDES)('rail and lip direction %i: the %s', (dir) => {
   it('pops an air off the lip on Shift, stomps aligned landings, and wipes out on bad sideways landings', () => {
     for (const preset of SWELL_ORDER) {
       const speed = 1.12 * SWELL_CONFIGS[preset].peelSpeed;
-      const ramp = onTheFace(preset, dir, 38, 0.18, { heading: dir * (Math.PI / 2 + 0.72), speed, climbedFrom: 0.6 });
+      // Where the lip is just starting to feather: that is the ramp.
+      const ramp = onTheFace(preset, dir, 28, 0.18, { heading: dir * (Math.PI / 2 + 0.72), speed, climbedFrom: 0.6 });
       const { trace, events, state } = run(
         ramp,
         (s) => (s.lipPlay === 'air' ? { steer: -dir * 0.25 } : { steer: dir * 0.4, pump: true }),
@@ -243,10 +244,16 @@ describe.each(SIDES)('rail and lip direction %i: the %s', (dir) => {
     }
 
     // Steering nose-upward into the wall on a huge air landing causes a real landing wipeout.
-    const bigRamp = onTheFace('nazare22', dir, 38, 0.16, { heading: dir * (Math.PI / 2 + 0.8), speed: 21, climbedFrom: 0.7 });
+    const bigRamp = onTheFace('nazare22', dir, 28, 0.16, { heading: dir * (Math.PI / 2 + 0.8), speed: 21, climbedFrom: 0.7 });
     const bad = run(bigRamp, (s) => (s.lipPlay === 'air' ? { steer: dir } : { steer: dir * 0.5, pump: true }), 4, ended);
     expect(bad.state.phase).toBe('wipeout');
     expect(bad.state.wipeoutCause).toBe('landing');
+
+    // Out on the open shoulder there is no lip to leave from, and the game says so instead of flying anyway.
+    const shoulder = onTheFace('nazare22', dir, 44, 0.18, { heading: dir * (Math.PI / 2 + 0.72), speed: 20, climbedFrom: 0.6 });
+    const none = run(shoulder, () => ({ steer: dir * 0.4, pump: true }), 1.5);
+    expect(count(none.events, 'air')).toBe(0);
+    expect(none.events).toContainEqual(expect.objectContaining({ type: 'miss', move: 'air', reason: 'soft' }));
   });
 });
 

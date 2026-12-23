@@ -31,6 +31,10 @@ export class PaperRenderer {
     this.camera = camera;
   }
 
+  getContext(): { isContextLost(): boolean } {
+    return { isContextLost: () => false };
+  }
+
   dispose(): void {}
   forceContextLoss(): void {}
 }

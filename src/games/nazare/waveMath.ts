@@ -57,9 +57,14 @@ export const LIP_LANDING = 0.64;
 export const PEAK_ROUND = 24;
 /** Seconds from the start of the tow until the peak throws. */
 export const PEAK_BREAKS_AT = 6.8;
-/** Both walls surge and stall to the same rhythm, so a left is exactly as hard as a right. */
+/**
+ * Both walls surge and stall to the same rhythm, so a left is exactly as hard as a right. A slower swing
+ * runs underneath it: the sandbank is never the same shape twice, and no fixed pace keeps up with all of it.
+ */
 const SECTION_RATE = 0.42;
 const SURGE = 0.3;
+const BANK_RATE = 0.23;
+const BANK = 0.35;
 
 export function clamp(value: number, lo: number, hi: number): number {
   return Math.min(Math.max(value, lo), hi);
@@ -81,7 +86,7 @@ function bell(value: number): number {
 // ---------------------------------------------------------- one wave of the set
 
 /** The textbook wave: every number at its mean. Wave seed 0. */
-const TEXTBOOK: WaveCharacter = { seed: 0, height: 1, hollow: 1, slab: 0, bowl: 0, bowlAt: 0.5, bowlSpan: 60, wind: 1, phase: 0 };
+const TEXTBOOK: WaveCharacter = { seed: 0, height: 1, hollow: 1, slab: 0, bowl: 0, bowlAt: 0.5, bowlSpan: 60, wind: 1, phase: 0, bank: 0 };
 
 /** Integer hash to 0..1: the same on every machine, unlike anything built on Math.sin. */
 function dice(seed: number, roll: number): number {
@@ -111,6 +116,7 @@ export function waveCharacter(seed: number): WaveCharacter {
     bowlSpan: mix(45, 80, dice(seed, 5)),
     wind: mix(0.7, 1.35, dice(seed, 6)),
     phase: mix(-0.6, 0.6, dice(seed, 7)),
+    bank: mix(-Math.PI, Math.PI, dice(seed, 8)),
   };
   return lastCharacter;
 }
@@ -155,7 +161,8 @@ function waveSwellSize(q: number): number {
   const collapse = mix(0.5, 1, smoothstep(-36, 5, q));
   // The second canyon swell converges here and stacks the peak up.
   const converge = 1 + 0.16 * bell((q - 26) / 62);
-  const shoulder = mix(1, 0.34, smoothstep(55, 280, q));
+  // Ahead of the pocket the wall leans back and goes fat: there is no slope out there to drive a board.
+  const shoulder = mix(1, 0.34, smoothstep(40, 170, q));
   return collapse * converge * shoulder;
 }
 
@@ -187,8 +194,8 @@ function waveChannel(p: WaveParams, x: number): number {
 }
 
 /** [GPU] */
-function waveWidth(p: WaveParams, q: number): number {
-  return p.width * (1 + 0.4 * smoothstep(45, 240, q) + 0.15 * (1 - smoothstep(-40, 0, q)));
+export function waveWidth(p: WaveParams, q: number): number {
+  return p.width * (1 + 0.5 * smoothstep(40, 170, q) + 0.15 * (1 - smoothstep(-40, 0, q)));
 }
 
 /** [GPU] The peak runs ahead over the canyon and both shoulders bend back out to sea. */
@@ -291,6 +298,26 @@ function lipHeightAt(p: WaveParams, x: number, s: number): number {
   return land + (top - land) * (arch + 0.1 * out * (1 - out));
 }
 
+/** [GPU] How big the splash is where the lip has landed, 0..1: knee deep at the mouth of the tube, a rolling heap where it has been landing for a while. */
+export function splashSize(p: WaveParams, x: number): number {
+  const q = wavePocket(p, x);
+  const hollow = waveHollow(p, x);
+  const landed = smoothstep(0.86, 1, lipThrow(p, x)) * (1 - smoothstep(0.38 * hollow, 0.7 * hollow, q));
+  return landed * (0.16 + 0.84 * (1 - smoothstep(-26, -9, q))) * smoothstep(-46, -28, q);
+}
+
+/** [GPU] Distance of the splash from the crest line; `v` runs -1 (its wall side) .. 1 (the side facing the beach). */
+export function splashOut(p: WaveParams, x: number, v: number): number {
+  const width = waveWidth(p, wavePocket(p, x));
+  // Nearly all of it is thrown forward: inside the tube there is only what runs back up the wall.
+  return lipOut(p, x, 1) + width * (0.02 + v * mix(0.05, 0.05 + 0.3 * splashSize(p, x), smoothstep(-0.1, 0.4, v)));
+}
+
+/** [GPU] The most the splash ever stands above the water, metres. */
+export function splashHeight(p: WaveParams, x: number, v: number): number {
+  return p.amp * 0.3 * splashSize(p, x) * Math.max(1 - v * v, 0);
+}
+
 // ------------------------------------------------------------------ parameters
 
 interface Calibration {
@@ -320,8 +347,11 @@ const CALIBRATION: Record<SwellPreset, Calibration> = {
 
 /** How far either wall has peeled from the peak. Negative until the peak throws. */
 function peeled(t: number, swell: SwellConfig, seed: number): number {
-  const { phase } = waveCharacter(seed);
-  return swell.peelSpeed * (t - PEAK_BREAKS_AT + SURGE * (Math.sin(SECTION_RATE * t + phase) - Math.sin(phase)));
+  const { phase, bank } = waveCharacter(seed);
+  return (
+    swell.peelSpeed *
+    (t - PEAK_BREAKS_AT + SURGE * (Math.sin(SECTION_RATE * t + phase) - Math.sin(phase)) + BANK * (Math.sin(BANK_RATE * t + bank) - Math.sin(BANK_RATE * PEAK_BREAKS_AT + bank)))
+  );
 }
 
 /** Breaking point of the right-hand wall. Sections run fast, then stall and throw. */
@@ -336,7 +366,8 @@ export function breakLeftX(t: number, swell: SwellConfig, seed = 0): number {
 
 /** Speed at which each wall runs away from the peak. */
 export function breakingSpeed(t: number, swell: SwellConfig, seed = 0): number {
-  return swell.peelSpeed * (1 + SURGE * SECTION_RATE * Math.cos(SECTION_RATE * t + waveCharacter(seed).phase));
+  const { phase, bank } = waveCharacter(seed);
+  return swell.peelSpeed * (1 + SURGE * SECTION_RATE * Math.cos(SECTION_RATE * t + phase) + BANK * BANK_RATE * Math.cos(BANK_RATE * t + bank));
 }
 
 let lastParams: { t: number; id: SwellPreset; seed: number; params: WaveParams } | null = null;
@@ -357,13 +388,15 @@ function freezeWave(t: number, swell: SwellConfig, seed: number): WaveParams {
   const grow = mix(0.62, 1, smoothstep(0, PEAK_BREAKS_AT, t)) * wave.height;
   // Sections breathe: they stretch out fast and open, then stall, stand up and throw.
   const breath = 1 - 0.2 * Math.cos(SECTION_RATE * t + wave.phase);
+  // The peak crumbles before it throws, so nobody comes off the rope and falls through a lip that is already out.
+  const ripe = mix(0.3, 1, smoothstep(PEAK_BREAKS_AT - 1.5, PEAK_BREAKS_AT + 2.2, t));
   return {
     amp: amp * grow,
     width: swell.faceWidth,
     power: swell.power,
     breakRightX: breakRightX(t, swell, seed),
     breakLeftX: breakLeftX(t, swell, seed),
-    hollow: swell.hollow * wave.hollow * breath,
+    hollow: swell.hollow * wave.hollow * breath * ripe,
     slab: wave.slab,
     bowl: wave.bowl,
     bowlAt: wave.bowlAt * swell.rideLength,

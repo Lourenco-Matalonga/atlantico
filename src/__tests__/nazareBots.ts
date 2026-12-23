@@ -66,6 +66,8 @@ export function charger(dir: Dir, wantBarrelSec = 1.6): Bot {
   let banked = false;
   return (s) => {
     if (s.bestSingleBarrel >= wantBarrelSec) banked = true;
+    // The section behind is coming faster than they are: no more playing about.
+    const chased = s.warning === 'foam' || s.warning === 'foamLow';
     const bend = Math.atan2(waveCrestZ(s.x + dir) - waveCrestZ(s.x - dir), 2);
     const climb = climbOf(s.heading, dir);
     if (s.phase === 'drop') {
@@ -81,16 +83,16 @@ export function charger(dir: Dir, wantBarrelSec = 1.6): Bot {
     let pump = false;
     if (s.inBarrel) {
       pump = true; // Grab rail for low tuck + reduced drag
-      if (s.barrelRun > wantBarrelSec || s.wave.pocket < 4.5 || s.foamExposure > 0.05) {
+      if (chased || s.barrelRun > wantBarrelSec || s.wave.pocket < 4.5 || s.foamExposure > 0.05) {
         trim = 1; // Project cleanly out the exit
       } else if (s.wave.barrelDepth < 0.88 && s.wave.pocket > 5.5) {
         trim = -1; // Stall deeper into the hollow bore
       } else {
         trim = 0.1;
       }
-    } else if (!banked && s.rideTime > 1.2 && s.wave.pocket > 7 && s.wave.pocket < 75) {
+    } else if (!banked && !chased && s.rideTime > 1.2 && s.wave.pocket > 7 && s.wave.pocket < 75) {
       trim = -1; // Stall back into the hollow barrel pocket
-    } else if (s.wave.pocket < 10) {
+    } else if (chased || s.wave.pocket < 10) {
       trim = 1; // Drive clear of the whitewater
     } else {
       trim = 0.45; // Cruise cleanly down the wall to the shoulder

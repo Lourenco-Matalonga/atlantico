@@ -1,7 +1,7 @@
 /**
  * Bodies made of soft tubes. A `SoftTube` is a sleeve of skin round a bent bone using
  * parallel-transport framing so seams NEVER twist or corkscrew across the torso or limbs.
- * Also the parts that never bend: neoprene-hooded head, gloved hand and surf boot.
+ * Also the parts that never bend: helmeted head, gloved hand and surf boot.
  */
 import * as THREE from 'three';
 import { fuse, painted, type Place } from './meshKit';
@@ -335,11 +335,63 @@ export function moved(geometry: THREE.BufferGeometry, place: Place): THREE.Buffe
 export const SKIN = '#ba8562';
 const BROW = '#2a1d14';
 
+const HOOD = '#14181d';
+const TRIM = '#20262d';
+
+/** Radii of the helmet shell: across, up, along. */
+const SHELL = [0.119, 0.13, 0.138] as const;
+
+/** How far down the shell comes on this side of the head, radians from the crown: clear of the brow, over the ears, low at the nape. */
+function shellEdge(round: number): number {
+  const front = Math.cos(round);
+  return 1.86 - 0.62 * Math.max(front, 0) ** 1.5 + 0.14 * Math.max(-front, 0);
+}
+
+/** `round` 0 = the face, π/2 = the wearer's left ear; `down` 0 = the crown, 1 = the rim. */
+function onShell(round: number, down: number, swell = 1): THREE.Vector3 {
+  const a = down * shellEdge(round);
+  const out = Math.sin(a);
+  // Fuller at the back than at the brow, as a skull is.
+  const back = 1 + 0.07 * Math.max(-Math.cos(round), 0) * out;
+  return new THREE.Vector3(Math.sin(round) * out * SHELL[0], Math.cos(a) * SHELL[1], Math.cos(round) * out * SHELL[2] * back).multiplyScalar(swell);
+}
+
+/** The hard shell with its racing stripe over the top, front to back. */
+function shellGeometry(shell: string, stripe: string): THREE.BufferGeometry {
+  const around = 40;
+  const rows = 14;
+  const dome = new THREE.PlaneGeometry(1, 1, around, rows);
+  const pos = dome.getAttribute('position');
+  for (let i = 0; i < pos.count; i += 1) {
+    const at = onShell((pos.getX(i) + 0.5) * Math.PI * 2, 0.5 - pos.getY(i));
+    pos.setXYZ(i, at.x, at.y, at.z);
+  }
+  dome.computeVertexNormals();
+  const solid = painted(dome, shell);
+  // Faceted normals along the seam and at the pole would catch the light: a shell knows its own normals.
+  const at = solid.getAttribute('position');
+  const normal = solid.getAttribute('normal');
+  const color = solid.getAttribute('color');
+  const n = new THREE.Vector3();
+  const tint = new THREE.Color(stripe);
+  for (let i = 0; i < at.count; i += 1) {
+    n.set(at.getX(i) / SHELL[0] ** 2, at.getY(i) / SHELL[1] ** 2, at.getZ(i) / SHELL[2] ** 2).normalize();
+    normal.setXYZ(i, n.x, n.y, n.z);
+  }
+  for (let i = 0; i < at.count; i += 3) {
+    const middle = Math.abs(at.getX(i) + at.getX(i + 1) + at.getX(i + 2)) / 3;
+    if (middle > 0.027) continue;
+    for (let k = i; k < i + 3; k += 1) color.setXYZ(k, tint.r, tint.g, tint.b);
+  }
+  return solid;
+}
+
 /**
- * Authentic 5/4mm winter neoprene wetsuit hood (or matte marine helmet for the jet-ski driver).
+ * A big-wave helmet over a winter hood: hard two-tone shell, dark rim, ear pads and vents, with the face
+ * and the strap below it. Even as a dozen pixels it is a person with a helmet on, not a ball.
  * Origin at the base of the skull, +y up, +z out of the face.
  */
-export function headGeometry(hood: string, seamTrim: string): THREE.BufferGeometry {
+export function headGeometry(shell: string, stripe: string): THREE.BufferGeometry {
   const skull = new THREE.SphereGeometry(1, 24, 20);
   const pos = skull.getAttribute('position');
   for (let i = 0; i < pos.count; i += 1) {
@@ -355,42 +407,53 @@ export function headGeometry(hood: string, seamTrim: string): THREE.BufferGeomet
   }
   skull.computeVertexNormals();
 
-  // Snug-fitting neoprene hood wrapping cranium, ears, nape, and jawline with a clean face opening.
-  const hoodShell = new THREE.SphereGeometry(1, 26, 20);
-  const hPos = hoodShell.getAttribute('position');
-  for (let i = 0; i < hPos.count; i += 1) {
-    const x = hPos.getX(i);
-    const y = hPos.getY(i);
-    const z = hPos.getZ(i);
-    // Pull the front opening back slightly so the face sits crisply inside the neoprene seal.
-    const faceOpening = z > 0.52 && y > -0.45 && y < 0.56 && Math.abs(x) < 0.62 ? 0.72 : 1.0;
-    const nape = z < -0.2 ? 1.06 : 1.0;
-    const sx = x * 0.104 * (1 - 0.16 * Math.max(-y, 0));
-    const sy = y * 0.135;
-    const sz = z * 0.118 * nape * faceOpening;
-    hPos.setXYZ(i, sx, sy, sz);
+  // Neoprene from the crown down to the collar, open at the face.
+  const hood = new THREE.SphereGeometry(1, 26, 20);
+  const cloth = hood.getAttribute('position');
+  for (let i = 0; i < cloth.count; i += 1) {
+    const x = cloth.getX(i);
+    const y = cloth.getY(i);
+    const z = cloth.getZ(i);
+    const face = z > 0.52 && y > -0.45 && y < 0.56 && Math.abs(x) < 0.62 ? 0.72 : 1;
+    cloth.setXYZ(i, x * 0.101 * (1 - 0.2 * Math.max(-y, 0)), y * 0.13, z * 0.114 * (z < -0.2 ? 1.04 : 1) * face);
   }
-  hoodShell.computeVertexNormals();
+  hood.computeVertexNormals();
+
+  const helmet: Place = { at: [0, 0.128, -0.004], turn: [-0.06, 0, 0] };
+  const rim = new THREE.CatmullRomCurve3(Array.from({ length: 28 }, (_, i) => onShell((i / 28) * Math.PI * 2, 1, 1.004)), true);
+  const vent = (round: number, down: number): THREE.BufferGeometry => {
+    const at = onShell(round, down, 0.992);
+    const slot = new THREE.Object3D();
+    slot.position.copy(at);
+    slot.lookAt(at.clone().multiplyScalar(2));
+    slot.scale.set(0.8, 1.7, 0.35);
+    slot.updateMatrix();
+    return new THREE.SphereGeometry(0.0115, 10, 8).applyMatrix4(slot.matrix);
+  };
+  const over = [
+    shellGeometry(shell, stripe),
+    painted(new THREE.TubeGeometry(rim, 64, 0.0075, 7, true), TRIM),
+    ...[0.62, 1.12, 2.1, 2.55].flatMap((round) => [painted(vent(round, 0.52), TRIM), painted(vent(-round, 0.52), TRIM)]),
+    ...[-1, 1].map((s) => painted(new THREE.CylinderGeometry(0.03, 0.034, 0.016, 18), TRIM, { at: [s * 0.111, -0.022, 0], turn: [0, 0, (s * Math.PI) / 2] })),
+    // A stub of a peak, enough to give the head a front.
+    painted(new THREE.SphereGeometry(0.112, 20, 5, Math.PI * 0.2, Math.PI * 0.6, 1.02, 0.24), TRIM, { at: [0, -0.02, 0.022], scale: [0.92, 1, 1.24] }),
+  ].map((part) => moved(part, helmet));
 
   return fuse([
     painted(skull, SKIN, { at: [0, 0.11, 0.014] }),
-    // Facial features inside the hood opening.
     painted(new THREE.ConeGeometry(0.015, 0.044, 8), SKIN, { at: [0, 0.103, 0.117], turn: [-0.35, 0, 0], scale: [0.85, 1, 1] }),
     painted(new THREE.SphereGeometry(0.018, 10, 8), '#9b5c4c', { at: [0, 0.058, 0.106], scale: [1.2, 0.38, 0.45] }),
     ...[-1, 1].flatMap((s) => [
       painted(new THREE.SphereGeometry(0.011, 10, 8), '#ebe6de', { at: [s * 0.032, 0.114, 0.099] }),
       painted(new THREE.SphereGeometry(0.0068, 8, 6), '#1b140f', { at: [s * 0.032, 0.114, 0.107] }),
       painted(new THREE.CapsuleGeometry(0.0046, 0.028, 3, 6), BROW, { at: [s * 0.033, 0.133, 0.106], turn: [0, 0, Math.PI / 2 - s * 0.12] }),
+      // Straps from in front of the ears to under the chin.
+      painted(new THREE.CapsuleGeometry(0.006, 0.09, 3, 6), TRIM, { at: [s * 0.068, 0.035, 0.05], turn: [0.35, 0, s * -0.5] }),
     ]),
-    // Neoprene hood body + subtle visor brow + sealed face gasket + chin/neck gusset.
-    painted(hoodShell, hood, { at: [0, 0.116, -0.004] }),
-    // Soft neoprene face-seal ring framing the face.
-    painted(new THREE.TorusGeometry(0.078, 0.011, 8, 28), seamTrim, { at: [0, 0.104, 0.072], scale: [0.92, 1.15, 0.7] }),
-    // Subtle small water-shedding neoprene brow lip (not a bicycle helmet visor).
-    painted(new THREE.SphereGeometry(0.098, 18, 8, Math.PI * 0.15, Math.PI * 0.7, 0.9, 0.55), hood, { at: [0, 0.145, 0.03], turn: [0.22, 0, 0], scale: [0.96, 0.52, 1.05] }),
-    // Chin strap / thick neoprene neck gasket merging into collar.
-    painted(new THREE.CylinderGeometry(0.068, 0.078, 0.135, 18), hood, { at: [0, -0.01, -0.008] }),
-    painted(new THREE.TorusGeometry(0.072, 0.012, 8, 22), seamTrim, { at: [0, 0.038, 0.016], turn: [Math.PI / 2 - 0.18, 0, 0], scale: [1.0, 1.05, 0.8] }),
+    painted(hood, HOOD, { at: [0, 0.112, -0.004] }),
+    painted(new THREE.TorusGeometry(0.078, 0.01, 8, 28), HOOD, { at: [0, 0.1, 0.07], scale: [0.92, 1.12, 0.7] }),
+    painted(new THREE.CylinderGeometry(0.066, 0.078, 0.135, 18), HOOD, { at: [0, -0.01, -0.008] }),
+    ...over,
   ]);
 }
 

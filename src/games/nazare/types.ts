@@ -60,6 +60,8 @@ export interface WaveCharacter {
   readonly wind: number;
   /** Shifts the rhythm of the sections, radians. */
   readonly phase: number;
+  /** Where along the slow swing of the sandbank this wave comes in, radians: faster early on, or faster late. */
+  readonly bank: number;
 }
 
 /** The wave frozen at one instant. The same numbers feed `waveMath.ts` and the GPU. */
@@ -141,16 +143,19 @@ export interface SurfInput {
 export type WipeoutCause = 'whitewater' | 'closeout' | 'lip' | 'falls' | 'pearl' | 'landing';
 /**
  * What is about to go wrong, early enough to do something about it:
- * `crest` running out of face without turning, `foam` the whitewater is catching up, `low` out on
- * the flats and losing speed, `lip` standing where the lip lands, `roof` too tall for this tube,
- * `nose` the nose is going under, `land` coming down out of the air with it still pointing up.
+ * `crest` running out of face without turning, `foam` the whitewater is catching up, `foamLow` the same
+ * and the board is pointing down the wave or already at the bottom of it, `low` running down onto the
+ * flats, `far` so far ahead that the wave is going to leave them behind, `lip` standing where the lip
+ * lands, `roof` too tall for this tube, `nose` the nose is going under, `land` coming down out of the
+ * air with it still pointing up.
  */
-export type SurfWarning = 'crest' | 'foam' | 'low' | 'lip' | 'roof' | 'nose' | 'land';
+export type SurfWarning = 'crest' | 'foam' | 'foamLow' | 'low' | 'far' | 'lip' | 'roof' | 'nose' | 'land';
 /** Moves that pay less every time they are repeated on the same wave. */
 export type SurfMove = 'bottomTurn' | 'snap' | 'carve' | 'cutback' | 'roundhouse' | 'floater' | 'air' | 'barrel';
 /** What was missing when somebody asked for a move at the lip and did not get it. */
-export type MissReason = 'slow' | 'flat' | 'soft';
-export type RideExit = 'shoulder' | 'kickout';
+export type MissReason = 'slow' | 'flat' | 'soft' | 'deep';
+/** `shoulder` = all the way to the channel, `kickout` = over the back once there, `faded` = left behind by the wave. */
+export type RideExit = 'shoulder' | 'kickout' | 'faded';
 
 /** Off the water: skimming along the top of a throwing section, or flying clear of it. */
 export type LipPlay = 'none' | 'floater' | 'air';
@@ -334,7 +339,7 @@ export interface NazareHudSnapshot {
 }
 
 /** The one thing worth doing differently next time. */
-export type RideLesson = 'steer' | 'low' | 'slow' | 'crest' | 'lip' | 'deep' | 'nose' | 'landing';
+export type RideLesson = 'steer' | 'low' | 'slow' | 'crest' | 'lip' | 'deep' | 'nose' | 'landing' | 'far';
 
 export interface RideSummary {
   outcome: 'wipeout' | 'complete';

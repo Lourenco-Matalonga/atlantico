@@ -57,7 +57,7 @@ describe('variety', () => {
     expect(freshness({ air: 5 }, 'snap')).toBe(1);
 
     // On the water: somebody who only ever pops airs.
-    const airs = [1, 2, 3, 4, 5, 6].map((seed) =>
+    const airs = Array.from({ length: 14 }, (_, i) => i + 1).map((seed) =>
       ride('classic15', seed, human(1, attempt('air'), REGULAR, seed)).events.flatMap((e) => (e.type === 'air' ? [e.bonus / (400 + 280 * e.seconds)] : [])),
     );
     const busy = airs.filter((a) => a.length >= 4);

@@ -1,15 +1,15 @@
 /** What the game says has to be true, doable, and about the controls the player is actually holding. */
 import { describe, expect, it } from 'vitest';
 import { advice, controlsHelp, cueFor, firstSteps, headline, missed } from '../games/nazare/coaching';
+import { scoreRide } from '../games/nazare/scorecard';
 import type { RideLesson, RideSummary, SurfWarning, WaveSide, WipeoutCause } from '../games/nazare/types';
-import { obey, type Glance } from './nazarePlayers';
 
-const WARNINGS: SurfWarning[] = ['crest', 'foam', 'low', 'lip', 'roof', 'nose', 'land'];
+const WARNINGS: SurfWarning[] = ['crest', 'foam', 'foamLow', 'low', 'far', 'lip', 'roof', 'nose', 'land'];
 const CAUSES: WipeoutCause[] = ['whitewater', 'closeout', 'lip', 'falls', 'pearl', 'landing'];
-const LESSONS: (RideLesson | null)[] = ['steer', 'low', 'slow', 'crest', 'lip', 'deep', 'nose', 'landing', null];
+const LESSONS: (RideLesson | null)[] = ['steer', 'low', 'slow', 'crest', 'lip', 'deep', 'nose', 'landing', 'far', null];
 const SIDES: WaveSide[] = ['left', 'right'];
 
-const KEYBOARD = /\b(hold|press|let go of) (W|Shift)\b/;
+const KEYBOARD = /\b(hold|press|let go of) (W|S|Shift)\b/;
 const THUMBS = /stick|Pump|Tuck In/;
 
 const summary = (over: Partial<RideSummary>): RideSummary => ({
@@ -18,13 +18,29 @@ const summary = (over: Partial<RideSummary>): RideSummary => ({
 });
 
 describe('warnings', () => {
-  it.each(WARNINGS)('"%s" points the way that gets you out of it', (warning) => {
-    const glance: Glance = { u: 0.5, climb: 0, warning } as Glance;
-    const answer = obey(glance)!;
-    for (const side of SIDES) {
-      const { turn } = cueFor(warning, side, false);
-      if (turn === null) expect(answer.w || answer.shift || warning === 'nose').toBeTruthy();
-      else expect(answer.side).toBe(turn === side ? 1 : -1);
+  /** What gets a surfer out of each one: which way to turn, where the weight goes, and whether to tuck. */
+  const WAY_OUT: Record<SurfWarning, { turn: 'up' | 'down' | null; lean: -1 | 0 | 1; tuck: boolean }> = {
+    crest: { turn: 'down', lean: 0, tuck: false },
+    low: { turn: 'up', lean: 0, tuck: false },
+    far: { turn: null, lean: -1, tuck: false },
+    foam: { turn: null, lean: 1, tuck: false },
+    foamLow: { turn: 'up', lean: 1, tuck: false },
+    lip: { turn: 'up', lean: 0, tuck: false },
+    roof: { turn: null, lean: 0, tuck: true },
+    nose: { turn: null, lean: 0, tuck: false },
+    land: { turn: 'down', lean: 0, tuck: false },
+  };
+
+  it.each(WARNINGS)('"%s" points the way that gets you out of it, in words, arrow and keys alike', (warning) => {
+    const { turn, lean, tuck } = WAY_OUT[warning];
+    for (const side of SIDES) for (const touch of [true, false]) {
+      const cue = cueFor(warning, side, touch);
+      expect(cue).toMatchObject({ lean, tuck, turn: turn === null ? null : (turn === 'up') === (side === 'left') ? 'left' : 'right' });
+      expect(/turn up/.test(cue.text), cue.text).toBe(turn === 'up');
+      expect(/\bdown to land|turn back down/i.test(cue.text), cue.text).toBe(turn === 'down');
+      expect(/hold W|push the stick up/.test(cue.text), cue.text).toBe(lean > 0);
+      expect(/hold S\b|pull the stick down/.test(cue.text), cue.text).toBe(lean < 0);
+      expect(/hold Shift|hold Tuck In/.test(cue.text), cue.text).toBe(tuck);
     }
   });
 
@@ -48,8 +64,8 @@ describe('scorecard', () => {
   it('has its own words for every way to fall, and none for a wave that was made', () => {
     const fell = CAUSES.map((cause) => headline(summary({ cause })));
     expect(new Set(fell).size).toBe(CAUSES.length);
-    const made = (['shoulder', 'kickout'] as const).map((exit) => headline(summary({ outcome: 'complete', cause: null, exit })));
-    expect(new Set([...fell, ...made]).size).toBe(CAUSES.length + 2);
+    const made = (['shoulder', 'kickout', 'faded'] as const).map((exit) => headline(summary({ outcome: 'complete', cause: null, exit })));
+    expect(new Set([...fell, ...made]).size).toBe(CAUSES.length + 3);
   });
 
   it('gives one different thing to try for every mistake', () => {
@@ -63,9 +79,32 @@ describe('scorecard', () => {
     expect(firstSteps('right')).toMatch(/→ up/);
   });
 
+  it('calls it a record only when there was one to beat', () => {
+    const none = { biggestWaveM: 0, bestScore: 0, longestBarrelSec: 0, wavesRidden: 0 };
+    const ride = summary({ score: 1000, peakWaveM: 20.04, bestBarrelSec: 2.13, rideSec: 12 });
+    const first = scoreRide(ride, none);
+    expect(first.card).toMatchObject({ bestScore: false, bestWave: false, bestBarrel: false });
+    expect(first.progress).toEqual({ biggestWaveM: 20, bestScore: 1000, longestBarrelSec: 2.1, wavesRidden: 1 });
+    // The same again is not a record either; a better one is, for whatever was better.
+    expect(scoreRide(ride, first.progress).card).toMatchObject({ bestScore: false, bestWave: false, bestBarrel: false });
+    expect(scoreRide({ ...ride, score: 1001 }, first.progress).card).toMatchObject({ bestScore: true, bestWave: false, bestBarrel: false });
+    expect(scoreRide({ ...ride, bestBarrelSec: 3 }, first.progress).card).toMatchObject({ bestScore: false, bestBarrel: true });
+    // A first barrel after ten rides without one: good, but nothing was beaten.
+    expect(scoreRide(ride, { ...first.progress, longestBarrelSec: 0 }).card.bestBarrel).toBe(false);
+    // Dropping in and falling straight off goes in the count and nowhere else.
+    expect(scoreRide({ ...ride, rideSec: 2, score: 5000, peakWaveM: 30, bestBarrelSec: 0 }, first.progress)).toMatchObject({
+      card: { bestScore: false, bestWave: false, bestBarrel: false },
+      progress: { ...first.progress, wavesRidden: 2 },
+    });
+  });
+
   it('says what a move at the lip was missing', () => {
-    const said = (['slow', 'flat', 'soft'] as const).map((reason) => missed({ type: 'miss', move: 'floater', reason }));
-    expect(new Set(said).size).toBe(3);
+    for (const move of ['floater', 'air'] as const) {
+      const said = (['slow', 'flat', 'soft', 'deep'] as const).map((reason) => missed({ type: 'miss', move, reason }));
+      expect(new Set(said).size).toBe(4);
+      // The same words for a jump as for a slide along the top would be wrong for one of them.
+      expect(said.join()).not.toMatch(move === 'air' ? /float/ : /\bair\b|launch/);
+    }
   });
 });
 

@@ -3,11 +3,12 @@
  * second behind the water) over many waves and both walls. One test file per swell calls this, so
  * they can run side by side.
  */
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { IDLE_INPUT, SURF_STEP, stepSurf, summarizeRide } from '../games/nazare/surfPhysics';
 import type { SurfState, SurfWarning, SwellPreset, WipeoutCause } from '../games/nazare/types';
 import { charger, take, trimTo, type Bot, type Dir } from './nazareBots';
 import {
+  LETTING,
   NEWCOMER,
   PROMPT,
   REGULAR,
@@ -19,14 +20,18 @@ import {
   hold,
   human,
   leaningOnShift,
+  letting,
   linker,
   mean,
   median,
+  metronome,
   midFace,
   obey,
+  obeyOnly,
   pumping,
   quantile,
   ride,
+  thumbed,
   type Brain,
   type HelpMove,
   type Keys,
@@ -69,6 +74,14 @@ const HELD: Record<string, Partial<Keys>> = {
   'toward + W + Shift': { side: 1, w: true, shift: true },
 };
 
+/** A few keys by name, as in `UW`: U toward the wall, D away from it, W, S, and P for Shift. */
+const chord = (name: string): Partial<Keys> => ({
+  side: name.includes('U') ? 1 : name.includes('D') ? -1 : 0,
+  w: name.includes('W'),
+  s: name.includes('S'),
+  shift: name.includes('P'),
+});
+
 const POLICIES = {
   handsOff: person(() => handsOff),
   /** Not even a wall picked: just Space when the prompt says so. */
@@ -78,18 +91,21 @@ const POLICIES = {
   midFace: person(() => midFace),
   newcomer: person(() => midFace, NEWCOMER),
   heedful: person(() => heedful, NEWCOMER),
+  /** No ideas of their own, only what the prompt says: on keys, and with a thumb. */
+  obeyOnly: person(() => obeyOnly, NEWCOMER),
+  obeyThumb: (dir, seed) => thumbed(human(dir, obeyOnly, NEWCOMER, seed), seed),
   linker: person(linker),
   expert: person(expert, VETERAN),
 } satisfies Record<string, Policy>;
 
 const flown = new Map<string, Flown[]>();
 /** Every ride of one kind of surfer on one swell: all waves, both walls. */
-function rides(name: string, policy: Policy, preset: SwellPreset, seeds = SEEDS): Flown[] {
-  const key = `${name} ${preset} ${seeds}`;
+function rides(name: string, policy: Policy, preset: SwellPreset, seeds = SEEDS, from = 1): Flown[] {
+  const key = `${name} ${preset} ${seeds} ${from}`;
   const known = flown.get(key);
   if (known) return known;
   const all: Flown[] = [];
-  for (let seed = 1; seed <= seeds; seed += 1) {
+  for (let seed = from; seed < from + seeds; seed += 1) {
     for (const dir of DIRS) {
       let warned = 0;
       const at = new Map<SurfWarning, number>();
@@ -111,8 +127,13 @@ const seconds = (all: readonly Ride[]): number[] => all.map((r) => r.seconds);
 const scores = (all: readonly Ride[]): number[] => all.map((r) => r.score);
 const made = (all: readonly Ride[]): number => mean(all.map((r) => Number(r.completed)));
 
+/** Let Vitest hear from its worker: on a busy machine some of these fly for longer than it waits. */
+const breathe = (): Promise<void> => new Promise((done) => setTimeout(done));
+
 export function fairOn(preset: SwellPreset): void {
-  describe(`on the ${preset} swell`, { timeout: 60_000 }, () => {
+  afterEach(breathe);
+
+  describe(`on the ${preset} swell`, { timeout: 180_000 }, () => {
     it('gives somebody who lets go on the prompt and then touches nothing a real ride, but never the wave', () => {
       for (const all of [by('handsOff', preset), by('spaceOnly', preset)]) {
         expect(Math.min(...seconds(all))).toBeGreaterThan(6);
@@ -129,8 +150,9 @@ export function fairOn(preset: SwellPreset): void {
     });
 
     it('does not nosedive anybody for keeping the drop-in key down', () => {
+      // Weight forward the whole way is a straight line to the flats, and the bigger the wave the sooner it gets there.
       const all = by('wHeld', preset);
-      expect(Math.min(...seconds(all))).toBeGreaterThan(6);
+      expect(Math.min(...seconds(all))).toBeGreaterThan({ classic15: 7.5, nazare22: 6.5, giant30: 5.5 }[preset]);
       expect(all.some((r) => r.end === 'pearl')).toBe(false);
     });
 
@@ -142,8 +164,37 @@ export function fairOn(preset: SwellPreset): void {
         // Harder is not the same as random: a bad one is still most of a typical one.
         expect(quantile(all, 0.1), name).toBeGreaterThan(0.6 * Math.min(median(all), 15));
       }
-      // Reading the warnings is worth something.
+      // Reading the warnings as well is worth something, in time and in points.
       expect(median(seconds(by('heedful', preset)))).toBeGreaterThan(1.05 * median(seconds(by('newcomer', preset))));
+      expect(mean(scores(by('heedful', preset)))).toBeGreaterThan(1.15 * mean(scores(by('newcomer', preset))));
+    });
+
+    it('carries somebody who only does what the prompts say much further than somebody who does not, on keys or by thumb', () => {
+      const floor = { classic15: 30, nazare22: 20, giant30: 15 }[preset];
+      for (const name of ['obeyOnly', 'obeyThumb'] as const) {
+        const all = by(name, preset);
+        expect(median(seconds(all)), name).toBeGreaterThan(floor);
+        expect(median(seconds(all)), name).toBeGreaterThan(2 * median(seconds(by('handsOff', preset))));
+        expect(mean(scores(all)), name).toBeGreaterThan(3 * mean(scores(by('handsOff', preset))));
+        // Better, too, than ideas of their own and an eye for the wave, but no attention paid to the prompts.
+        expect(median(seconds(all)), name).toBeGreaterThan(1.05 * median(seconds(by('newcomer', preset))));
+        // It is still only the start of surfing.
+        expect(mean(scores(all)), name).toBeLessThan(0.8 * mean(scores(by('linker', preset))));
+      }
+      for (const delay of [0.15, 0.35, 0.45]) {
+        const all = rides(`obeyOnly ${delay}`, person(() => obeyOnly, { ...NEWCOMER, delay }), preset, 6);
+        expect(median(seconds(all)), `${delay}`).toBeGreaterThan(0.75 * floor);
+      }
+    });
+
+    it('is a proper ride whenever they let go of the rope', () => {
+      const floor = { classic15: 15, nazare22: 15, giant30: 9 }[preset];
+      for (const when of LETTING) {
+        for (const [name, brain] of [['newcomer', midFace], ['obeyOnly', obeyOnly]] as const) {
+          const all = rides(`${name} ${when}`, (dir, seed) => letting(when, human(dir, brain, NEWCOMER, seed)), preset, 8);
+          expect(median(seconds(all)), `${name} ${when}`).toBeGreaterThan(floor);
+        }
+      }
     });
 
     it('never lets a held key, or two, surf the wave', () => {
@@ -157,14 +208,56 @@ export function fairOn(preset: SwellPreset): void {
       }
     });
 
-    it('nor a stick parked anywhere', () => {
-      for (const x of [0.12, 0.2, 0.3, 0.45, 0.7]) {
-        for (const y of [0, 0.5]) {
-          const parked: Policy = (dir) => (s) => (s.phase === 'tow' ? { steer: dir, release: s.towSweetSpot > PROMPT } : { steer: x * dir, trim: y });
-          const all = rides(`stick ${x},${y}`, parked, preset, 2);
-          expect(made(all), `${x},${y}`).toBe(0);
-          expect(mean(scores(all)), `${x},${y}`).toBeLessThan(0.75 * mean(scores(by('linker', preset))));
+    it('nor a stick parked anywhere', async () => {
+      const linking = mean(scores(by('linker', preset)));
+      for (const x of [0, 0.12, 0.2, 0.3, 0.33, 0.45, 0.6, 0.8]) {
+        await breathe();
+        for (const y of [-0.5, 0, 0.5, 0.75, 1]) {
+          for (const pump of [false, true]) {
+            const name = `stick ${x},${y}${pump ? ' + Shift' : ''}`;
+            const parked: Policy = (dir, seed) =>
+              letting(LETTING[seed % 4]!, (s) => (s.phase === 'tow' ? { steer: dir, release: s.towSweetSpot > PROMPT } : { steer: x * dir, trim: y, pump }));
+            const all = rides(name, parked, preset, 2, x === 0.33 || x === 0.3 ? 1 : 3);
+            expect(made(all), name).toBe(0);
+            expect(mean(scores(all)), name).toBeLessThan(0.5 * linking);
+          }
         }
+      }
+    });
+
+    /**
+     * The compact version of a sweep of some 3000 blind weaves per swell (every pair of keys, periods from
+     * 0.2 to 5 s, six duty cycles, with and without jitter). These are the families that once worked:
+     * W tapped against the climb, and Shift or W pushed into a slow weave from rail to rail.
+     */
+    it('nor two sets of keys tapped to a beat with the eyes shut', async () => {
+      const linking = mean(scores(by('linker', preset)));
+      const beats: readonly (readonly [string, string, number, number])[] = [
+        ...(['W/UW', '/UW', 'W/U', '/U', 'W/UWP'] as const).flatMap((pair) =>
+          [0.3, 0.45, 0.6, 0.8, 1.2].flatMap((period) => [0.3, 0.5, 0.65].map((duty) => [...(pair.split('/') as [string, string]), period, duty] as const)),
+        ),
+        ...(['D/U', 'D/UP', 'DP/UW', 'DW/UP', 'DW/UWP', 'D/UW'] as const).flatMap((pair) =>
+          [1, 1.3, 1.5, 2, 2.5, 3].flatMap((period) => [0.38, 0.45].map((duty) => [...(pair.split('/') as [string, string]), period, duty] as const)),
+        ),
+      ];
+      const tapped: { name: string; all: Flown[] }[] = [];
+      for (const [a, b, period, duty] of beats) {
+        if (tapped.length % 20 === 0) await breathe();
+        const name = `${a || 'nothing'}/${b} every ${period} s, ${duty}`;
+        const all = rides(name, (dir, seed) => metronome(dir, chord(a), chord(b), period, duty, 0.03, seed), preset, 2, 31);
+        // Now and then a beat happens to fit a wave. It must not fit most of them.
+        expect(made(all), name).toBeLessThanOrEqual(0.5);
+        expect(mean(scores(all)), name).toBeLessThan(linking);
+        tapped.push({ name, all });
+      }
+      expect(mean(tapped.map(({ all }) => made(all)))).toBeLessThan(0.02);
+      // The best of them, on waves they were not picked for.
+      const best = [...tapped].sort((a, b) => mean(scores(b.all)) - mean(scores(a.all))).slice(0, 4);
+      for (const { name } of best) {
+        const [a, b, period, duty] = beats[tapped.findIndex((beat) => beat.name === name)]!;
+        const all = rides(`${name} again`, (dir, seed) => metronome(dir, chord(a), chord(b), period, duty, 0.03, seed), preset, 6, 101);
+        expect(made(all), name).toBeLessThan(0.2);
+        expect(mean(scores(all)), name).toBeLessThan(0.8 * linking);
       }
     });
 
@@ -184,14 +277,27 @@ export function fairOn(preset: SwellPreset): void {
       expect(tubes(best_)).toBeGreaterThan(2 * tubes(linking));
     });
 
+    it('and pays for it whether the hands are quick or slow', async () => {
+      // Near a third of a second the best turns come too late to be the best, and on the small wave there is little left
+      // of the expert's lead (a fifth, over many waves). It must still be a lead.
+      for (const [delay, step] of [[0.15, 1.1], [0.22, 1.1], [0.3, 1]] as const) {
+        await breathe();
+        // Twenty waves: one ride differs from the next by half its score, so fewer would test the luck of the draw.
+        const at = (name: string, brain: () => Brain, hands = REGULAR): number => mean(scores(rides(`${name} at ${delay}`, person(brain, { ...hands, delay }), preset, 20)));
+        const ladder = [mean(scores(by('handsOff', preset))), at('newcomer', () => midFace, NEWCOMER), at('linker', linker), at('expert', expert, VETERAN)];
+        for (let i = 1; i < ladder.length; i += 1) expect(ladder[i]!, `${delay} s: ${ladder.map(Math.round).join(' < ')}`).toBeGreaterThan(step * ladder[i - 1]!);
+      }
+    });
+
     it('pays for pumping in time with the turns, and not for leaning on Shift', () => {
-      const score = (name: string, brain: () => Brain): number => mean(scores(rides(name, person(brain), preset)));
-      const plain = score('plain links', linker);
-      expect(score('pumped links', () => pumping(linker()))).toBeGreaterThan(1.1 * plain);
+      const score = (name: string, brain: () => Brain): number => mean(scores(rides(name, person(brain), preset, 16)));
+      // Whole rides of linked turns are won and lost on more than the pump, so the plain up-and-down surfer is the fairer test of it.
+      const plain = score('plain mid-face', () => midFace);
+      expect(score('pumped mid-face', () => pumping(midFace))).toBeGreaterThan(1.2 * plain);
       for (const [name, brain] of [['linker', linker], ['mid-face', () => midFace]] as const) {
         const without = score(`plain ${name}`, brain);
         for (const rate of [0, 4]) {
-          expect(score(`${name} on Shift ${rate}`, () => leaningOnShift(brain(), rate)), `${name} ${rate}`).toBeLessThan(1.6 * without);
+          expect(score(`${name} on Shift ${rate}`, () => leaningOnShift(brain(), rate)), `${name} ${rate}`).toBeLessThan(1.25 * without);
           expect(score(`${name} on Shift ${rate}`, () => leaningOnShift(brain(), rate)), `${name} ${rate}`).toBeLessThan(0.8 * mean(scores(by('expert', preset))));
         }
       }
@@ -215,9 +321,9 @@ export function fairOn(preset: SwellPreset): void {
 
     it('says what is coming at least a second before it comes', () => {
       const fitting: Record<WipeoutCause, readonly SurfWarning[]> = {
-        whitewater: ['foam', 'low'],
-        closeout: ['foam', 'lip', 'roof'],
-        lip: ['lip', 'roof', 'foam'],
+        whitewater: ['foam', 'foamLow', 'low'],
+        closeout: ['foam', 'foamLow', 'lip', 'roof'],
+        lip: ['lip', 'roof', 'foam', 'foamLow'],
         falls: ['crest'],
         pearl: ['nose'],
         landing: ['land'],
@@ -297,9 +403,11 @@ export function fairOn(preset: SwellPreset): void {
         ['trimmer', (dir: Dir) => trimTo(dir)],
       ] as const) {
         const clean = mean(scores(rides(`${name} 0`, late(bot, 0), preset, 6)));
+        // A twelfth of the pay either way is the luck of twelve waves; anything more would be paying for it.
         for (const [delay, wander] of [[0.25, 0], [0.25, 0.6]] as const) {
-          expect(mean(scores(rides(`${name} ${delay} ${wander}`, late(bot, delay, wander), preset, 6))), `${name} ${delay}±${wander}`).toBeLessThan(1.01 * clean);
+          expect(mean(scores(rides(`${name} ${delay} ${wander}`, late(bot, delay, wander), preset, 6))), `${name} ${delay}±${wander}`).toBeLessThan(1.08 * clean);
         }
+        expect(mean(scores(rides(`${name} 0.4 0`, late(bot, 0.4), preset, 6))), `${name} 0.4`).toBeLessThan(0.9 * clean);
       }
       // The same surfer with slower and shakier hands.
       const at = (delay: number, jitter: number): number =>

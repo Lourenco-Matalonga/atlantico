@@ -37,7 +37,7 @@ float waveLineX(float dir, float q) {
 float waveSwellSize(float q) {
   float collapse = mix(0.5, 1.0, smoothstep(-36.0, 5.0, q));
   float converge = 1.0 + 0.16 * bell((q - 26.0) / 62.0);
-  float shoulder = mix(1.0, 0.34, smoothstep(55.0, 280.0, q));
+  float shoulder = mix(1.0, 0.34, smoothstep(40.0, 170.0, q));
   return collapse * converge * shoulder;
 }
 
@@ -64,7 +64,7 @@ float waveChannel(float x) {
 }
 
 float waveWidth(float q) {
-  return uWidth * (1.0 + 0.4 * smoothstep(45.0, 240.0, q) + 0.15 * (1.0 - smoothstep(-40.0, 0.0, q)));
+  return uWidth * (1.0 + 0.5 * smoothstep(40.0, 170.0, q) + 0.15 * (1.0 - smoothstep(-40.0, 0.0, q)));
 }
 
 float waveCrestZ(float x) {
@@ -132,5 +132,21 @@ float lipHeightAt(float x, float s) {
   float jet = 1.0 - thrown * thrown;
   float arch = mix(jet, sqrt(max(jet, 0.0)), 0.55);
   return land + (top - land) * (arch + 0.1 * thrown * (1.0 - thrown));
+}
+
+float splashSize(float x) {
+  float q = wavePocket(x);
+  float hollow = waveHollow(x);
+  float landed = smoothstep(0.86, 1.0, lipThrow(x)) * (1.0 - smoothstep(0.38 * hollow, 0.7 * hollow, q));
+  return landed * (0.16 + 0.84 * (1.0 - smoothstep(-26.0, -9.0, q))) * smoothstep(-46.0, -28.0, q);
+}
+
+float splashOut(float x, float v) {
+  float width = waveWidth(wavePocket(x));
+  return lipOut(x, 1.0) + width * (0.02 + v * mix(0.05, 0.05 + 0.3 * splashSize(x), smoothstep(-0.1, 0.4, v)));
+}
+
+float splashHeight(float x, float v) {
+  return uAmp * 0.3 * splashSize(x) * max(1.0 - v * v, 0.0);
 }
 `;

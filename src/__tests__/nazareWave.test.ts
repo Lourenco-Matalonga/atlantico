@@ -27,6 +27,8 @@ import {
   sampleWave,
   sampleWaveAt,
   smoothstep,
+  splashHeight,
+  splashOut,
   waveCharacter,
   waveCrestZ,
   waveHeight,
@@ -134,21 +136,27 @@ describe('the A-frame', () => {
   });
 
   it('climbs smoothly from trough to crest, steepest near the top', () => {
+    // On the wall itself. Further out the shoulder is meant to lie back, which is why nobody can sit there.
+    const q = 30;
     for (const id of SWELL_ORDER) {
       const swell = SWELL_CONFIGS[id];
       for (const [dir] of SIDES) {
         let last = -Infinity;
         for (let u = 1; u >= 0.06; u -= 0.02) {
-          const s = wallPoint(swell, dir, 45, u);
+          const s = wallPoint(swell, dir, q, u);
           expect(s.height).toBeGreaterThan(last - 0.05);
           if (last > -Infinity) expect(s.height - last).toBeLessThan(swell.faceHeight * 0.09);
           last = s.height;
         }
-        expect(wallPoint(swell, dir, 45, 0.15).slope).toBeGreaterThan(0.85);
-        expect(wallPoint(swell, dir, 45, 0.15).slope).toBeGreaterThan(1.8 * wallPoint(swell, dir, 45, 0.7).slope);
+        expect(wallPoint(swell, dir, q, 0.15).slope).toBeGreaterThan(0.85);
+        expect(wallPoint(swell, dir, q, 0.15).slope).toBeGreaterThan(1.8 * wallPoint(swell, dir, q, 0.7).slope);
       }
     }
-    expect(wallPoint(giant30, 1, 45, 0.15).slope).toBeGreaterThan(wallPoint(classic15, 1, 45, 0.15).slope);
+    expect(wallPoint(giant30, 1, q, 0.15).slope).toBeGreaterThan(wallPoint(classic15, 1, q, 0.15).slope);
+    for (const id of SWELL_ORDER) {
+      const slopes = [45, 75, 105, 140].map((out) => wallPoint(SWELL_CONFIGS[id], 1, out, 0.3).slope);
+      for (let i = 1; i < slopes.length; i += 1) expect(slopes[i]!, `${id}: ${slopes.map((v) => v.toFixed(2)).join(' > ')}`).toBeLessThan(slopes[i - 1]!);
+    }
   });
 
   it('returns unit normals that agree with the gradient, with no crease at the peak', () => {
@@ -214,6 +222,8 @@ describe('GPU twin', () => {
     lipHeightAt: Fn2;
     lipOut: Fn2;
     lipThrow: Fn1;
+    splashOut: Fn2;
+    splashHeight: Fn2;
     waveCrestZ: Fn1;
     wavePocket: Fn1;
   }
@@ -240,7 +250,7 @@ describe('GPU twin', () => {
     };
     const build = new Function(
       ...Object.keys(scope),
-      `${source}; return { waveHeight, waveFoam, waveCrestZ, wavePocket, waveLineX, lipHeightAt, lipOut, lipThrow };`,
+      `${source}; return { waveHeight, waveFoam, waveCrestZ, wavePocket, waveLineX, lipHeightAt, lipOut, lipThrow, splashOut, splashHeight };`,
     ) as (...values: unknown[]) => Gpu;
     return { p, gpu: build(...Object.values(scope)) };
   }
@@ -286,6 +296,11 @@ describe('GPU twin', () => {
               const lip = sampleLip(p, x, s);
               expect(gpu.lipHeightAt(x, s)).toBeCloseTo(lip.y, 9);
               expect(gpu.waveCrestZ(x) - gpu.lipOut(x, s)).toBeCloseTo(lip.z, 9);
+            }
+            // The cameras fly over the splash and the sight tests look for it, so it has to be where it is drawn.
+            for (const v of [-0.8, 0, 0.3, 0.9]) {
+              expect(gpu.splashOut(x, v)).toBeCloseTo(splashOut(p, x, v), 9);
+              expect(gpu.splashHeight(x, v)).toBeCloseTo(splashHeight(p, x, v), 9);
             }
           }
           expect(gpu.lipThrow(waveLineX(p, dir, 120))).toBe(0);
@@ -540,7 +555,10 @@ describe('zero autopilot — real player agency & consequences', () => {
       speed: nazare22.peelSpeed,
       inBarrel: false,
     };
-    const { state } = run(underLip, trimTo(1, lipLanding(p)), 1.6, ended);
+    // Long enough for the warning to be read and acted on, and no longer. (A flat board settles a little lower than it is aimed.)
+    const staying = trimTo(1, lipLanding(p) - 0.05);
+    expect(run(underLip, staying, 1, ended).state.phase).toBe('riding');
+    const { state } = run(underLip, staying, 2, ended);
     expect(state.phase).toBe('wipeout');
     expect(state.wipeoutCause).toBe('lip');
     expect(run(underLip, () => ({ steer: 1 }), 1.6, ended).state.phase).toBe('riding');
@@ -696,14 +714,13 @@ describe.each(SIDES)('riding direction %i: the %s', (dir, side) => {
     expect(cut.events.some((e) => (e.type === 'cutback' || e.type === 'roundhouse') && e.bonus > 0)).toBe(true);
   });
 
-  it('kicks out over the shoulder', () => {
-    const p = waveParams(18, nazare22);
-    const x = waveLineX(p, dir, 110);
+  /** Climbing hard toward the crest at `x`, half a minute into the wave. */
+  const climbingAt = (x: number, t: number): SurfState => {
     const z = waveCrestZ(x) - 8;
-    const wave = sampleWaveAt(p, x, z);
-    const shoulder: SurfState = {
+    const wave = sampleWaveAt(waveParams(t, nazare22), x, z);
+    return {
       ...createSurfState('nazare22'),
-      t: 18,
+      t,
       rideTime: 10,
       phase: 'riding',
       direction: dir,
@@ -714,11 +731,37 @@ describe.each(SIDES)('riding direction %i: the %s', (dir, side) => {
       wave,
       heading: dir * (Math.PI / 2 + 0.55),
       speed: 14,
+      score: 1000,
     };
-    const { state } = run(shoulder, () => ({ steer: dir }), 6, ended);
+  };
+
+  it('kicks out over the shoulder once the wave has been ridden to the channel', () => {
+    const { channelLeftX, channelRightX } = waveParams(18, nazare22);
+    const { state } = run(climbingAt((dir < 0 ? channelLeftX : channelRightX) + 12 * dir, 18), () => ({ steer: dir }), 6, ended);
     expect(state.phase).toBe('complete');
     expect(state.exit).toBe('kickout');
+    expect(state.score).toBeGreaterThan(1000 + 2000);
     expect(summarizeRide(state)!.side).toBe(side);
+  });
+
+  it('rolls away from anybody who climbs far out on the shoulder, and does not call that making it', () => {
+    const from = { ...climbingAt(waveLineX(waveParams(18, nazare22), dir, 75), 18), heading: (dir * Math.PI) / 2 };
+    const { state } = run(from, () => ({ steer: dir }), 6, ended);
+    expect(state.phase).toBe('complete');
+    expect(state.exit).toBe('faded');
+    expect(state.score).toBeLessThan(1000 + 300);
+    expect(summarizeRide(state)).toMatchObject({ outcome: 'complete', lesson: 'far' });
+  });
+
+  it('has no power out there: whoever holds a line on the shoulder loses speed and lead, and earns next to nothing', () => {
+    const at = (q: number): SurfState => ({ ...climbingAt(waveLineX(waveParams(18, nazare22), dir, q), 18), heading: (dir * Math.PI) / 2, speed: nazare22.peelSpeed });
+    for (const line of [0.3, 0.45]) {
+      const out = run(at(70), trimTo(dir, line, { trim: 1 }), 6, ended);
+      expect(Math.min(...out.trace.map((s) => s.speed))).toBeLessThan(0.8 * nazare22.peelSpeed);
+      expect(out.state.wave.pocket).toBeLessThan(60);
+      const near = run(at(16), trimTo(dir, line, { trim: 1 }), 6, ended);
+      expect(near.state.score - 1000).toBeGreaterThan(2.5 * (out.state.score - 1000));
+    }
   });
 
   it('pays more for a grabbed rail in the tube and tucks low', () => {

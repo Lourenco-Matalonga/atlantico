@@ -26,6 +26,7 @@ import { isTouchDevice } from '../../shared/quality';
 import type { GameComponentProps } from '../../shared/types';
 import { advice, controlsHelp, cueFor, firstSteps, headline, missed, type Cue } from './coaching';
 import { NazareEngine, type NazareSession } from './NazareEngine';
+import { scoreRide, type Scorecard } from './scorecard';
 import type {
   NazareHudSnapshot,
   RideDirection,
@@ -33,6 +34,7 @@ import type {
   SurfCameraMode,
   SurfEvent,
   SwellPreset,
+  WaveSide,
   WeatherMood,
 } from './types';
 import { SWELL_CONFIGS, SWELL_ORDER } from './waveMath';
@@ -53,8 +55,6 @@ const CAMERA_LABEL: Record<SurfCameraMode, string> = { chase: 'Chase', barrel: '
 const CARD_DELAY = { wipeout: 1.35, complete: 1.1 } as const;
 /** A key pressed just as it all went wrong was meant for the ride, not for the next wave. */
 const NEXT_WAVE_AFTER = 0.6;
-/** A wave has to be ridden for this long to go in the book. */
-const RIDDEN_SEC = 5;
 /** How many waves come with the first steps on screen. */
 const COACHED_WAVES = 3;
 const MOMENT_MS = 1450;
@@ -90,13 +90,6 @@ interface Moment {
   text: string;
   bonus: number;
   tone: 'gold' | 'seafoam' | 'azure' | 'plain';
-}
-
-interface Scorecard {
-  summary: RideSummary;
-  bestScore: boolean;
-  bestWave: boolean;
-  bestBarrel: boolean;
 }
 
 function describeMoment(event: SurfEvent): Omit<Moment, 'id'> | null {
@@ -180,31 +173,10 @@ export function NazareGame(props: GameComponentProps) {
     stop({ away: false });
   }, [stop]);
 
-  /**
-   * Save the ride and make out the scorecard. Whatever was done on the wave counts, however it ended:
-   * a barrel is only ever banked by riding out of it, and a wave has to be ridden, not just dropped into.
-   */
+  /** Save the ride and make out the scorecard. */
   const finishRide = useCallback((summary: RideSummary) => {
-    const best = latest.current.progress.nazare;
-    const roundedWave = Math.round(summary.peakWaveM * 10) / 10;
-    const ridden = summary.outcome === 'complete' || summary.rideSec >= RIDDEN_SEC;
-    const roundedBarrel = Math.round(summary.bestBarrelSec * 10) / 10;
-    const result: Scorecard = {
-      summary: { ...summary, bestBarrelSec: roundedBarrel },
-      bestScore: ridden && summary.score > best.bestScore,
-      bestWave: ridden && roundedWave > best.biggestWaveM,
-      bestBarrel: roundedBarrel > best.longestBarrelSec,
-    };
-    latest.current.onUpdateProgress((prev) => ({
-      ...prev,
-      nazare: {
-        biggestWaveM: ridden ? Math.max(prev.nazare.biggestWaveM, roundedWave) : prev.nazare.biggestWaveM,
-        bestScore: ridden ? Math.max(prev.nazare.bestScore, summary.score) : prev.nazare.bestScore,
-        longestBarrelSec: Math.max(prev.nazare.longestBarrelSec, roundedBarrel),
-        wavesRidden: prev.nazare.wavesRidden + 1,
-      },
-    }));
-    setCard(result);
+    setCard(scoreRide(summary, latest.current.progress.nazare).card);
+    latest.current.onUpdateProgress((prev) => ({ ...prev, nazare: scoreRide(summary, prev.nazare).progress }));
   }, []);
 
   useEffect(() => {
@@ -544,7 +516,7 @@ export function NazareGame(props: GameComponentProps) {
         </div>
       )}
 
-      {card && showCard && <WaveCard card={card} touch={touch} onNext={nextWave} />}
+      {card && showCard && <WaveCard card={card} side={hud.direction} touch={touch} onNext={nextWave} />}
 
       {waiting && (
         <button type="button" className="nz-resume glass" onClick={carryOn}>
@@ -668,7 +640,8 @@ function LensSpray({ depth, soaked }: { depth: number; soaked: boolean }) {
   );
 }
 
-function WaveCard({ card, touch, onNext }: { card: Scorecard; touch: boolean; onNext: () => void }) {
+/** `side` is where the wall was in the picture, which is not where it was in the sea when the drone films it. */
+function WaveCard({ card, side, touch, onNext }: { card: Scorecard; side: WaveSide; touch: boolean; onNext: () => void }) {
   const { summary } = card;
   const wiped = summary.outcome === 'wipeout';
   const anyRecord = card.bestScore || card.bestWave || card.bestBarrel;
@@ -686,7 +659,7 @@ function WaveCard({ card, touch, onNext }: { card: Scorecard; touch: boolean; on
           </span>
         )}
       </header>
-      <p className="nz-card__advice">{advice(summary, touch)}</p>
+      <p className="nz-card__advice">{advice({ ...summary, side }, touch)}</p>
       <p className="nz-card__score" data-best={card.bestScore ? '' : undefined}>
         {points.format(summary.score)}
         <span>points</span>

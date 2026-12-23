@@ -7,6 +7,18 @@ import type { WaveUniforms } from './waterShader';
 import { WAVE_GLSL, WAVE_UNIFORM_GLSL } from './waveGlsl';
 import { smoothstep, waveHeight, waveCrestZ } from './waveMath';
 
+/** Whatever spray hangs between the lens and the rider lets the rider through: how much of it is left. Dozens of drops overlap there, so it has to be next to nothing. */
+export const FOCUS_GLSL = /* glsl */ `
+uniform vec4 uFocus;
+float inTheWay(vec3 mv, float depth, float radius) {
+  vec4 focus = viewMatrix * vec4(uFocus.xyz, 1.0);
+  float focusDepth = max(-focus.z, 0.4);
+  float ahead = smoothstep(-0.3, 0.6, focusDepth - depth);
+  float miss = length(mv.xy / depth - focus.xy / focusDepth) * focusDepth;
+  return mix(1.0, smoothstep(0.55, 2.1, miss - 0.6 * radius), ahead * uFocus.w);
+}
+`;
+
 /**
  * One quad per particle. A cloud is a rag of mist whose outline is whatever the noise leaves of it; a
  * drop quad holds a few separate beads, drawn as long as they travel while a shutter is open. Neither
@@ -23,13 +35,13 @@ attribute float spent;
 attribute vec4 look;
 uniform float uPixels;
 uniform float uMaxSize;
-uniform vec4 uFocus;
 uniform vec3 uSunDir;
 varying vec4 vLook;
 varying vec3 vWorld;
 varying vec3 vQuad;
 varying vec4 vShade;
 ${WAVE_GLSL}
+${FOCUS_GLSL}
 void main() {
   vLook = look;
   vWorld = centre;
@@ -44,12 +56,7 @@ void main() {
   float least = 0.75 * depth / uPixels;
   shown *= clamp(radius / least, 0.0, 1.0);
   radius = max(radius, least);
-  // Whatever hangs between the lens and the rider lets the rider through.
-  vec4 focus = viewMatrix * vec4(uFocus.xyz, 1.0);
-  float focusDepth = max(-focus.z, 0.4);
-  float ahead = smoothstep(0.3, 1.4, focusDepth - depth);
-  float miss = length(mv.xy / depth - focus.xy / focusDepth) * focusDepth;
-  shown *= mix(1.0, mix(0.1, 1.0, smoothstep(0.5, 1.7, miss - 0.6 * radius)), ahead * uFocus.w);
+  shown *= inTheWay(mv.xyz, depth, radius);
 
   vec2 flight = (viewMatrix * vec4(motion, 0.0)).xy;
   // Mist is drawn out along its flight too, if less than a drop: thrown water has a direction.
@@ -61,7 +68,18 @@ void main() {
   mv.xy += reach;
   // A flat puff would be sliced where it meets the sea: it thins out over its own last stretch instead.
   vec3 tip = centre + transpose(mat3(viewMatrix)) * vec3(reach, 0.0);
-  float dry = mix(1.0, (tip.y - waveHeight(tip.x, tip.z)) / max(radius * 0.6, 0.01), smoothstep(0.4, 1.0, radius));
+  float soft = max(radius * 0.9, 0.01);
+  float clear = (tip.y - waveHeight(tip.x, tip.z)) / soft - 0.12;
+  // The thrown lip slices them just the same, from above and from below.
+  float out_ = waveCrestZ(tip.x) - tip.z;
+  float reach_ = lipOut(tip.x, 1.0);
+  if (reach_ > 2.0 && out_ > 0.0 && out_ < reach_ + radius) {
+    float s = min(out_ / reach_, 1.0);
+    float sheet = lipHeightAt(tip.x, s);
+    float slope = (sheet - lipHeightAt(tip.x, max(s - 0.05, 0.0))) / (0.05 * reach_);
+    clear = min(clear, abs(tip.y - sheet) / (sqrt(1.0 + slope * slope) * soft) - 0.1);
+  }
+  float dry = mix(1.0, clear, smoothstep(0.3, 0.8, radius));
   vQuad.z = 1.0 + streak / max(radius, 0.001);
   vLook.x = size > 0.0 ? look.x * shown : 0.0;
   // Drops carry their quad's size along, so a big handful is many small beads and not a few big ones.
@@ -125,7 +143,7 @@ void main() {
     // Stretched to the full range, so the outline follows the noise and not the quad.
     mass = clamp((mass - 0.5) * 2.4 + 0.5, 0.0, 1.0);
     // The older it is the more of it has blown away, from the outside in and then through the middle.
-    float fray = 0.42 + 0.58 * vShade.z;
+    float fray = 0.72 + 0.28 * vShade.z;
     float cloud = 1.0 - smoothstep(0.2, 0.9, r * r + (0.5 - mass) * (1.3 + 0.9 * fray));
     cloud *= smoothstep(0.42 * fray - 0.1, 0.42 * fray + 0.22, mass + 0.3 * (1.0 - r)) * (1.0 - smoothstep(0.72, 1.0, r));
     // Thickest through the middle and thin towards the rim, as vapour is: a flat patch reads as a decal.
@@ -174,7 +192,8 @@ export class SprayPool {
   /** age, life, start size, growth, alpha, gravity, drag */
   private readonly spec: Float32Array;
   private readonly live: readonly THREE.InstancedBufferAttribute[];
-  private readonly focus = new THREE.Vector4();
+  /** Where the rider is, and how much they matter: shared with everything else that throws water about. */
+  readonly focus = new THREE.Vector4();
   private cursor = 0;
 
   /** `fine` adds a second octave to every cloud: one more texture read a pixel, for machines that can afford it. */
@@ -188,11 +207,12 @@ export class SprayPool {
     this.spec = new Float32Array(count * 7);
     const geometry = new THREE.InstancedBufferGeometry();
     geometry.instanceCount = count;
-    const corners = new Float32Array([-1, -1, 1, -1, 1, 1, -1, 1]);
+    // Nine corners, not four: where it meets the water it has to thin out along a hollow wall, not along a flat one.
+    const corners = new Float32Array([-1, -1, 0, -1, 1, -1, -1, 0, 0, 0, 1, 0, -1, 1, 0, 1, 1, 1]);
     // `position` only exists because three counts vertices with it.
-    geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(12), 3));
+    geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(27), 3));
     geometry.setAttribute('corner', new THREE.BufferAttribute(corners, 2));
-    geometry.setIndex([0, 1, 2, 0, 2, 3]);
+    geometry.setIndex([0, 1, 4, 0, 4, 3, 1, 2, 5, 1, 5, 4, 3, 4, 7, 3, 7, 6, 4, 5, 8, 4, 8, 7]);
     const dynamic = (name: string, array: Float32Array, width: number): THREE.InstancedBufferAttribute => {
       const attribute = new THREE.InstancedBufferAttribute(array, width);
       attribute.setUsage(THREE.DynamicDrawUsage);
@@ -314,10 +334,13 @@ const FAN_VERTEX = /* glsl */ `
 attribute vec4 fan;
 varying vec4 vFan;
 varying vec3 vWorld;
+${FOCUS_GLSL}
 void main() {
   vFan = fan;
   vWorld = position;
-  gl_Position = projectionMatrix * viewMatrix * vec4(position, 1.0);
+  vec4 mv = viewMatrix * vec4(position, 1.0);
+  vFan.z *= inTheWay(mv.xyz, max(-mv.z, 0.4), 0.3);
+  gl_Position = projectionMatrix * mv;
 }
 `;
 const FAN_FRAGMENT = /* glsl */ `
@@ -337,8 +360,8 @@ void main() {
   float torn = mix(0.3, 0.72, smoothstep(0.0, 0.8, reach * 0.85 + age * 0.75));
   float a = smoothstep(torn, torn + 0.16, body + 0.04) * mix(0.8, 0.5, reach);
   // It has no outline: the far rim, the old end and a weak throw all come apart thread by thread.
-  float ragged = 0.42 * (hair - 0.5) + 0.3 * (bead - 0.5);
-  a *= smoothstep(0.0, 0.42, vFan.z + 0.35 * ragged) * (1.0 - smoothstep(0.4, 0.95, age + ragged)) * (1.0 - smoothstep(0.5, 0.98, reach + ragged));
+  float ragged = 0.85 * (hair - 0.5) + 0.6 * (bead - 0.5);
+  a *= smoothstep(0.0, 0.42, vFan.z + 0.35 * ragged) * smoothstep(0.0, 0.14, vFan.z) * (1.0 - smoothstep(0.3, 0.9, age + ragged)) * (1.0 - smoothstep(0.34, 0.96, reach + ragged));
   // Once it has left the rail the trailing hem is as torn as the leading one.
   a *= mix(1.0, smoothstep(0.04, 0.46, reach + 0.36 * (comb - 0.5)), smoothstep(0.03, 0.16, age));
   vec3 toPoint = vWorld - cameraPosition;
@@ -373,6 +396,9 @@ interface FanPoint extends RailThrow {
   mark: number;
 }
 
+/** No two hands' breadths of rail throw equally far: fingers in the rim, `mark` metres along the turn. */
+const fingers = (mark: number): number => 0.92 + 0.13 * Math.sin(mark * 1.9) + 0.1 * Math.sin(mark * 4.7 + 1.3) + 0.08 * Math.sin(mark * 9.1 + 0.4);
+
 /** Where water thrown at `share` of full speed has got to after `t` seconds, along one axis. */
 export function thrown(from: number, velocity: number, share: number, t: number, fall: number): number {
   const carried = (1 - Math.exp(-AIR_DRAG * t)) / AIR_DRAG;
@@ -391,7 +417,7 @@ export class RailFan {
   private sinceLast = 0;
   private mark = 0;
 
-  constructor(env: EnvUniforms) {
+  constructor(env: EnvUniforms, focus = new THREE.Vector4()) {
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute('position', new THREE.BufferAttribute(this.position, 3).setUsage(THREE.DynamicDrawUsage));
     geometry.setAttribute('fan', new THREE.BufferAttribute(this.fan, 4).setUsage(THREE.DynamicDrawUsage));
@@ -406,7 +432,7 @@ export class RailFan {
     geometry.setDrawRange(0, 0);
     this.mesh = new THREE.Mesh(
       geometry,
-      new THREE.ShaderMaterial({ vertexShader: FAN_VERTEX, fragmentShader: FAN_FRAGMENT, uniforms: { ...env }, transparent: true, depthWrite: false, side: THREE.DoubleSide }),
+      new THREE.ShaderMaterial({ vertexShader: FAN_VERTEX, fragmentShader: FAN_FRAGMENT, uniforms: { ...env, uFocus: { value: focus } }, transparent: true, depthWrite: false, side: THREE.DoubleSide }),
     );
     this.mesh.frustumCulled = false;
     this.mesh.renderOrder = 5;
@@ -434,14 +460,16 @@ export class RailFan {
     const n = this.points.length;
     for (let i = 0; i < n; i += 1) {
       const point = this.points[i]!;
-      // Fades in from the rail and out at the far end of the turn.
-      const strength = point.power * Math.min((n - 1 - i) / 4, 1);
+      // Grows out of the rail and fades at the far end of the turn: the slice that is leaving the board right
+      // now is a hard triangle until the ones behind it have opened into a fan.
+      const strength = point.power * Math.min((n - 1 - i) / 4, 1) * smoothstep(0, 0.09, point.age);
+      const far = fingers(point.mark);
       for (let j = 0; j < FAN_ROWS; j += 1) {
         const share = j / (FAN_ROWS - 1);
         const k = (i * FAN_ROWS + j) * 3;
-        const x = thrown(point.x, point.vx, share, point.age, 0);
-        const y = thrown(point.y, point.vy, share, point.age, FALL);
-        const z = thrown(point.z, point.vz, share, point.age, 0);
+        const x = thrown(point.x, point.vx, share * far, point.age, 0);
+        const y = thrown(point.y, point.vy, share * far, point.age, FALL);
+        const z = thrown(point.z, point.vz, share * far, point.age, 0);
         this.position[k] = x;
         this.position[k + 1] = y;
         this.position[k + 2] = z;

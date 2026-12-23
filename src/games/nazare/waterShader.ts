@@ -70,11 +70,13 @@ export function applyWaveParams(uniforms: WaveUniforms, p: WaveParams): void {
  */
 export const WATER_LIGHT_GLSL = /* glsl */ `
 vec3 foamLight(vec3 n, float grain) {
-  float sun = clamp(dot(n, uSunDir) * 0.75 + 0.25, 0.0, 1.0);
-  // Whitewater stays white: it only borrows half the warmth of a low sun.
-  vec3 sunTint = mix(vec3(dot(uSunColor, vec3(0.3, 0.55, 0.15))), uSunColor, 0.5);
+  // Bubbles scatter the light right through, so the far side of a heap is dimmer but never grey.
+  float sun = clamp(dot(n, uSunDir) * 0.62 + 0.38, 0.1, 1.0);
+  // Whitewater stays white: it only borrows a third of the warmth of a low sun.
+  vec3 sunTint = mix(vec3(dot(uSunColor, vec3(0.3, 0.55, 0.15))), uSunColor, 0.34);
   // From below it is lit by the bright sea it hangs over.
-  vec3 ambient = mix(uZenith, uHorizon, clamp(0.5 + 0.22 * n.y, 0.4, 0.75)) * 0.4 + 0.29;
+  vec3 dome = mix(uZenith, uHorizon, clamp(0.5 + 0.22 * n.y, 0.4, 0.75));
+  vec3 ambient = mix(vec3(dot(dome, vec3(0.3, 0.55, 0.15))), dome, 0.55) * 0.42 + 0.32;
   vec3 hollow = uMid * 0.72 + uZenith * 0.17 + 0.075;
   return mix(hollow, ambient + sunTint * 0.27 * sun, smoothstep(0.12, 0.72, grain));
 }
@@ -103,7 +105,8 @@ vec3 seaMirror(vec3 r, float rough) {
   vec3 sky = skyGradient(up);
 #endif
   vec3 sea = uDeep * 0.8 + uHorizon * 0.03;
-  return mix(sea, sky, smoothstep(-0.32, 0.06, r.y));
+  // Every facet is a crowd of smaller ones, so the edge between the two is never a line.
+  return mix(sea, sky, smoothstep(-0.4, 0.16 + 0.1 * rough, r.y));
 }
 
 /**
@@ -203,6 +206,10 @@ void main() {
   bump += chop(c4, CROSS, 0.4, 0.75) * near;
 #endif
   bump *= uRipple * mix(1.0, 0.78, wall);
+  // Seen almost along the water, the facets that lean away are hidden behind the ones that lean this way:
+  // what is left to see is far smoother than what is there.
+  float facing = dot(ng, v);
+  bump *= mix(0.3, 1.0, smoothstep(0.02, 0.42, facing));
   vec3 tx = safeUnit(vec3(ng.y, -ng.x, 0.0));
   vec3 tz = safeUnit(vec3(0.0, -ng.z, ng.y));
   vec3 n = safeUnit(ng - tx * bump.x - tz * bump.y);
@@ -232,31 +239,36 @@ void main() {
   float dregs = onFace * (0.2 + 0.38 * exp(-max(q, 0.0) / 45.0)) * smoothstep(0.3, 0.7, size);
   // The feathering edge about to throw.
   float feather = smoothstep(-7.0, -1.0, d) * (1.0 - smoothstep(0.02, 0.16, u)) * (1.0 - smoothstep(15.0, 110.0, q)) * smoothstep(0.55, 0.8, size);
-  // Whitecaps: short streaks along the crests of the chop, gathered where the gusts are. Never lace.
-  float gust = smoothstep(0.42, 0.7, c1.r);
-  float capAt = mix(0.9, 0.7, uWhitecaps);
-  float caps = smoothstep(capAt, capAt + 0.04, c2.r * 0.25 + c3.r * 0.75) * gust * (1.0 - wall) * (1.0 - smoothstep(600.0, 1500.0, dist));
+  // Whitecaps: the steepest chop on top of a swell train topples where the gusts are and leaves a tail of foam
+  // combed out downwind. The big pattern picks the places, the threads eat into them: no rows, no outline.
+  float gust = smoothstep(0.44, 0.72, 0.62 * c1.r + 0.38 * warp.r + 0.07 * sin(p1) + 0.04 * sin(p2));
+  float capAt = mix(0.86, 0.61, uWhitecaps);
+  float comb = 0.5 * fb.a + 0.5 * clamp((streak - 0.5) * 2.0 + 0.5, 0.0, 1.0);
+  float flat_ = (1.0 - wall) * (1.0 - smoothstep(600.0, 1500.0, dist));
+  float caps = smoothstep(capAt - 0.04, capAt + 0.15, 0.5 * c2.r + 0.26 * c3.r + 0.24 * fa.r + 0.12 * (comb - 0.5)) * gust * flat_;
+  // In a gale old foam lies on the sea in long thin windrows.
+  float rows = smoothstep(0.66, 1.0, vein + 0.3 * (fa.r - 0.5)) * smoothstep(0.4, 0.75, c1.r) * flat_ * uWhitecaps * uWhitecaps;
   // Shorebreak lines along Praia do Norte.
   float shoreBand = 1.0 - smoothstep(uShoreZ + 12.0, uShoreZ + 185.0, vWorld.z);
   float sbWaveA = smoothstep(0.42, 0.85, sin(vWorld.z * 0.11 + uTime * 0.55 + c1.r * 7.5 + sin(vWorld.x * 0.009) * 2.2));
   float sbWaveB = smoothstep(0.55, 0.9, sin(vWorld.z * 0.18 + uTime * 0.78 + c2.r * 6.0));
   float surf = shoreBand * clamp(sbWaveA * 0.85 + sbWaveB * 0.55, 0.0, 1.0);
 
-  float solid = smoothstep(1.02 - cover * 1.22, 1.3 - cover * 1.1, 0.62 * churn + 0.5 * web + cover * 0.22);
+  float solid = smoothstep(0.98 - cover * 1.22, 1.42 - cover * 1.06, 0.62 * churn + 0.5 * web + cover * 0.22);
   solid *= smoothstep(0.03, 0.2, cover);
   solid = max(solid, smoothstep(0.82, 1.0, cover) * 0.96);
   float thinFoam = max(wake * 0.62, max(feather * 0.85, surf));
   // On the flat, lace. On the wall the same foam is drawn out into threads by the water climbing under it.
-  float marbled = smoothstep(0.92 - thinFoam * 0.62, 1.12 - thinFoam * 0.42, mix(web, 0.62 * vein + 0.38 * fb.a, wall) + 0.18 * churn);
+  float marbled = smoothstep(0.86 - thinFoam * 0.62, 1.24 - thinFoam * 0.42, mix(web, 0.62 * vein + 0.38 * fb.a, wall) + 0.18 * churn);
   // Veins: threads of foam that break off the crest and stream down the steep wall.
   float veins = smoothstep(0.58, 0.95, vein + 0.3 * (streak - 0.5)) * onFace * smoothstep(0.35, 0.75, size)
     * (0.1 + 0.42 * exp(-max(q, 0.0) / 38.0)) * (0.4 + 0.6 * h01);
   // Where the lip comes down the trough is beaten white and stays aerated all round it.
-  float landing = bell((d - lipOut(vWorld.x, 1.0)) / (0.2 * width)) * smoothstep(0.72, 1.0, hit) * (1.0 - smoothstep(0.1 * hollow, 0.6 * hollow, q));
+  float landing = bell((d - lipOut(vWorld.x, 1.0)) / (0.2 * width)) * smoothstep(0.86, 1.0, hit) * (1.0 - smoothstep(0.58 * hollow, 0.8 * hollow, q));
   solid = max(solid, smoothstep(0.75 - 0.72 * landing, 1.1 - 0.6 * landing, web * 0.7 + churn * 0.5) * smoothstep(0.02, 0.3, landing));
   // Drawn out by the climbing water, so it reads as threads up the wall and never as floes.
   float combing = smoothstep(0.54, 0.8, streak) * dregs * (0.3 + 0.7 * smoothstep(0.3, 0.75, vein));
-  float capFoam = caps * (0.55 + 0.4 * fb.a);
+  float capFoam = max(caps * smoothstep(0.12, 0.62, comb + 0.3 * (fa.a - 0.3)) * 0.92, rows * (0.12 + 0.3 * fb.a));
   float foam = clamp(max(max(solid, capFoam), max(marbled * min(thinFoam * 1.5, 1.0), max(combing, veins))), 0.0, 1.0);
 
   vec3 color;
@@ -289,9 +301,9 @@ void main() {
     body = mix(body, uGlow * (0.42 + 0.16 * uGlowPower) + uMid * 0.42 + 0.03, aerated * 0.62);
     body *= 1.0 - 0.3 * roofed * deepIn;
 
-    float fresnel = 0.02 + 0.98 * grazing(n, v, 5.0);
     // Unresolved chop never adds up to a perfect mirror, and a concave wall mostly mirrors itself.
-    fresnel = min(fresnel, 0.6) * mix(1.0, 0.62, wall);
+    float fresnel = 0.02 + 0.98 * safePow(1.0 - clamp(0.55 * dot(n, v) + 0.45 * facing + 0.07, 0.0, 1.0), 5.0);
+    fresnel *= mix(0.95, 0.56, wall);
     float farness = smoothstep(40.0, 900.0, dist);
     vec3 mirror = seaMirror(reflect(-v, n), farness + 0.4 * uRipple);
     mirror = mix(mirror, waterBody(1.0, 0.5, 0.0, through) * mix(1.0, 0.55, deepIn), roofed * 0.9);
@@ -307,7 +319,11 @@ void main() {
       vec3 fn = safeUnit(ng - tx * rough.x - tz * rough.y);
       // Each clump is lit on the side that faces the sun.
       float relief = dot(rough, safeUnit(uSunDir.xz)) * 0.9;
-      vec3 white = foamLight(fn, 0.42 + 0.3 * web + 0.25 * churn + relief);
+      // A field of whitewater is heaps with water-grey valleys between them, not a sheet of paper.
+      float heap = smoothstep(0.36, 0.6, 0.42 * fa.r + 0.33 * c2.r + 0.25 * fb.r + 0.16 * relief);
+      float valley = (1.0 - heap) * smoothstep(0.25, 0.8, max(cover, wake));
+      vec3 white = foamLight(fn, 0.3 + 0.42 * web + 0.3 * churn + relief - 0.34 * valley);
+      white *= 1.05 - 0.2 * valley;
       // Thin foam still lets the green through.
       white = mix(white * 0.82 + uGlow * 0.08, white, max(solid, capFoam));
       white = mix(white, white * vec3(0.56, 0.74, 0.68) + uGlow * 0.06, roofed * mix(0.6, 1.0, deepIn));

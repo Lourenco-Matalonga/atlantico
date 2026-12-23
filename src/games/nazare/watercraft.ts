@@ -257,7 +257,7 @@ function driver(): THREE.BufferGeometry[] {
     frozenTube(VEST, v(-0.485, 1.13, 0), v(-0.43, 1.31, 0), v(-0.262, 1.51, 0), ahead, '#d9c22c'),
     // Subtle dark-slate harness strap across vest.
     painted(new THREE.TorusGeometry(0.172, 0.013, 6, 28), '#1c222b', { at: [-0.42, 1.31, 0], turn: [Math.PI / 2, 0.42, 0], scale: [0.84, 1.05, 1] }),
-    moved(headGeometry('#d9c22c', '#232a34'), { at: [-0.19, 1.6, 0], turn: [0, Math.PI / 2, 0] }),
+    moved(headGeometry('#e6c829', '#1c2229'), { at: [-0.19, 1.6, 0], turn: [0, Math.PI / 2, 0] }),
   ];
   for (const side of [-1, 1]) {
     const knee = v(-0.12, 0.98, side * 0.3);

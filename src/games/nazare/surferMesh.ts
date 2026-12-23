@@ -154,7 +154,6 @@ export class SurferMesh {
   private readonly eyes = { yaw: 0, pitch: 0 };
   private held = 0;
   private facing = 1;
-  private povMode = false;
 
   /** `sky` lights the rider from all round, so there is a person there against the light and not a cut-out. */
   constructor(scale: number, anisotropy = 4, sky?: SkyLight) {
@@ -176,7 +175,7 @@ export class SurferMesh {
     this.trunk = new SoftTube(TRUNK, 26, KIT.trunk, this.suit, 0.3);
     this.vest = new SoftTube(VEST, 22, KIT.vest, this.suit, 0.3);
     // A white impact helmet over the hood: the first thing the eye finds, and the face inside it.
-    this.head = made(headGeometry('#e9e5dc', '#232a34'));
+    this.head = made(headGeometry('#f3f0e8', '#e0432a'));
     // Bare hands, boots.
     const arm = (): Arm => ({ sleeve: new SoftTube(ARM, 24, KIT.arm, this.suit, 0.13), hand: made(handGeometry(SKIN, 0.36)) });
     const leg = (): Leg => ({ sleeve: new SoftTube(LEG, 30, KIT.leg, this.suit, 0.12), foot: made(footGeometry('#1b212a', '#39424f')) });
@@ -192,27 +191,6 @@ export class SurferMesh {
 
   setSky(sky: THREE.Texture): void {
     for (const material of [this.glass, this.suit, this.paint]) material.envMap = sky;
-  }
-
-  /**
-   * Barrel POV visibility: NEVER expose disembodied shoulder stubs!
-   * In `'pov'` mode, hides torso, head, legs, and front arm completely; ONLY shows the
-   * dark-charcoal gloved trailing arm/hand when actively skimming the wall or grabbing the rail.
-   */
-  showBody(shown: 'all' | 'pov', showWallArm = false): void {
-    const whole = shown === 'all';
-    this.povMode = !whole;
-    this.trunk.mesh.visible = whole;
-    this.vest.mesh.visible = whole;
-    this.head.visible = whole;
-    this.legs.front.sleeve.mesh.visible = whole;
-    this.legs.front.foot.visible = whole;
-    this.legs.back.sleeve.mesh.visible = whole;
-    this.legs.back.foot.visible = whole;
-    this.arms.front.sleeve.mesh.visible = whole;
-    this.arms.front.hand.visible = whole;
-    this.arms.back.sleeve.mesh.visible = whole || showWallArm;
-    this.arms.back.hand.visible = whole || showWallArm;
   }
 
   /** Push a hand outside a clearance capsule around the pelvis/trunk so IK never clips the hip/groin. */
@@ -343,10 +321,10 @@ export class SurferMesh {
     this.end.lerpVectors(this.waist, this.neck, 0.9);
     this.vest.set(this.root, this.waist, this.end, this.hipFront, this.shoulderFront);
 
-    this.poseArm(this.arms.front, 1, this.frontHand, ELBOW_POLE_FRONT, m, false);
-    this.poseArm(this.arms.back, -1, this.backHand, ELBOW_POLE_BACK, m, this.povMode);
+    this.poseArm(this.arms.front, 1, this.frontHand, ELBOW_POLE_FRONT, m);
+    this.poseArm(this.arms.back, -1, this.backHand, ELBOW_POLE_BACK, m);
 
-    // ---- head in winter hood
+    // ---- helmeted head
     this.head.position.copy(this.neck).addScaledVector(this.spine, 0.045);
     this.head.position.y += 0.02 * (1 - gone);
     const level = Math.cos(this.eyes.pitch);
@@ -413,13 +391,8 @@ export class SurferMesh {
     return this.pole.set(x, y, z * this.facing).normalize();
   }
 
-  private poseArm({ sleeve, hand }: Arm, side: number, wrist: THREE.Vector3, pole: V3, m: SurferMotion, anchorOffFrame: boolean): void {
+  private poseArm({ sleeve, hand }: Arm, side: number, wrist: THREE.Vector3, pole: V3, m: SurferMotion): void {
     this.root.copy(this.hip).addScaledVector(this.spine, SPINE * 0.845).addScaledVector(this.shoulderSide, 0.172 * side);
-    if (anchorOffFrame) {
-      // Anchor shoulder cleanly behind & below the chest/mouth GoPro mount so no shoulder stub ever enters POV.
-      this.root.x -= 0.18;
-      this.root.y -= 0.16;
-    }
     this.end.copy(wrist);
     bend(this.root, this.end, UPPER_ARM, FOREARM, this.mirrored(pole), this.mid);
     wrist.copy(this.end);
@@ -451,7 +424,9 @@ export class SurferMesh {
 
 // ------------------------------------------------------------------- rescue jet-ski
 
-const ROPE_LINKS = 18;
+const ROPE_LINKS = 26;
+/** Nearer than this many metres the rope gets no thicker on screen. */
+const ROPE_FAR = 8;
 
 export class JetSki {
   readonly group = new THREE.Group();
@@ -488,7 +463,7 @@ export class JetSki {
   }
 
   /** Hang the tow line cleanly from the elevated stern tow pylon (clears the rescue sled completely!). */
-  drawRope(end: THREE.Vector3, sag: number, whip: number, clock: number): void {
+  drawRope(end: THREE.Vector3, sag: number, whip: number, clock: number, lens: THREE.Vector3): void {
     this.group.updateMatrixWorld(true);
     // Elevated brushed-steel stern pylon eye (y = 1.12 sits well above the y = 0.35 sled deck).
     this.group.localToWorld(this.hitch.set(-1.54, 1.12, 0));
@@ -507,6 +482,9 @@ export class JetSki {
     for (let i = 0; i < ROPE_LINKS; i += 1) {
       point((i + 1) / ROPE_LINKS, this.to);
       this.span.subVectors(this.to, this.from);
+      // A line whipping past the lens is a blur nobody sees, not a pipe across the picture.
+      const near = Math.min(this.from.distanceTo(lens), this.to.distanceTo(lens));
+      this.stretch.x = this.stretch.z = Math.min(near / ROPE_FAR, 1) * THREE.MathUtils.smoothstep(near, 1.2, 3.2);
       this.stretch.y = this.span.length() * 1.03;
       this.turn.setFromUnitVectors(THREE.Object3D.DEFAULT_UP, this.span.normalize());
       this.middle.addVectors(this.from, this.to).multiplyScalar(0.5);

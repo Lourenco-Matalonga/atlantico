@@ -6,11 +6,12 @@ import type { RideSummary, SurfEvent, SurfWarning, WaveSide, WipeoutCause } from
 interface Words {
   lean: string;
   leanOff: string;
+  leanBack: string;
   tuck: string;
   pop: string;
 }
-const KEYS: Words = { lean: 'hold W', leanOff: 'let go of W', tuck: 'hold Shift', pop: 'press Shift' };
-const THUMBS: Words = { lean: 'push the stick up', leanOff: 'ease the stick back', tuck: 'hold Tuck In', pop: 'tap Pump' };
+const KEYS: Words = { lean: 'hold W', leanOff: 'let go of W', leanBack: 'hold S', tuck: 'hold Shift', pop: 'press Shift' };
+const THUMBS: Words = { lean: 'push the stick up', leanOff: 'ease the stick back', leanBack: 'pull the stick down', tuck: 'hold Tuck In', pop: 'tap Pump' };
 const wordsFor = (touch: boolean): Words => (touch ? THUMBS : KEYS);
 
 const other = (side: WaveSide): WaveSide => (side === 'left' ? 'right' : 'left');
@@ -20,6 +21,10 @@ export interface Cue {
   text: string;
   /** Which way to steer, if steering is the answer. */
   turn: WaveSide | null;
+  /** Where the weight should go, if that is part of it: 1 = forward, -1 = back. */
+  lean: -1 | 0 | 1;
+  /** Shift is the answer. */
+  tuck: boolean;
   /** Edge of the picture the trouble is coming from. */
   from: WaveSide | 'top' | 'bottom' | null;
   /** `hint` is only about the line; `danger` is a wipeout on its way. */
@@ -29,21 +34,26 @@ export interface Cue {
 /** What to do about a warning, on the wall being ridden: up the wave is toward `side`, down is away from it. */
 export function cueFor(warning: SurfWarning, side: WaveSide, touch: boolean): Cue {
   const words = wordsFor(touch);
+  const cue = (text: string, tone: Cue['tone'], more: Partial<Cue> = {}): Cue => ({ text, tone, turn: null, lean: 0, tuck: false, from: null, ...more });
   switch (warning) {
     case 'crest':
-      return { text: 'Turn back down', turn: other(side), from: null, tone: 'hint' };
+      return cue('Turn back down', 'hint', { turn: other(side) });
     case 'low':
-      return { text: 'Too low, turn up', turn: side, from: null, tone: 'hint' };
+      return cue('Getting low, turn up', 'hint', { turn: side });
+    case 'far':
+      return cue(`Too far ahead: ${words.leanBack}`, 'hint', { lean: -1 });
     case 'foam':
-      return { text: `Foam behind you: ${words.lean}`, turn: null, from: other(side), tone: 'danger' };
+      return cue(`Foam behind: ${words.lean}`, 'danger', { lean: 1, from: other(side) });
+    case 'foamLow':
+      return cue(`Foam: ${words.lean}, turn up`, 'danger', { turn: side, lean: 1, from: other(side) });
     case 'lip':
-      return { text: 'Lip coming down, turn up', turn: side, from: 'top', tone: 'danger' };
+      return cue('Lip coming down, turn up', 'danger', { turn: side, from: 'top' });
     case 'roof':
-      return { text: `Duck: ${words.tuck}`, turn: null, from: 'top', tone: 'danger' };
+      return cue(`Duck: ${words.tuck}`, 'danger', { tuck: true, from: 'top' });
     case 'nose':
-      return { text: `Nose going under: ${words.leanOff}`, turn: null, from: 'bottom', tone: 'danger' };
+      return cue(`Nose going under: ${words.leanOff}`, 'danger', { from: 'bottom' });
     case 'land':
-      return { text: 'Point it down to land', turn: other(side), from: 'bottom', tone: 'danger' };
+      return cue('Point it down to land', 'danger', { turn: other(side), from: 'bottom' });
   }
 }
 
@@ -61,6 +71,7 @@ const FELL: Record<WipeoutCause, string> = {
 
 export function headline(summary: RideSummary): string {
   if (summary.outcome === 'wipeout') return FELL[summary.cause ?? 'whitewater'];
+  if (summary.exit === 'faded') return 'The wave left you behind';
   return summary.exit === 'kickout' ? 'Kicked out over the back' : 'Made it to the channel';
 }
 
@@ -86,6 +97,8 @@ export function advice(summary: RideSummary, touch: boolean): string {
       return `Too much weight forward on a steep drop: ${words.leanOff} as soon as the nose dips.`;
     case 'landing':
       return `You came down with the nose still pointing up. Steer down the wave (${down}) before you touch down.`;
+    case 'far':
+      return `The power is close to the foam. When you get too far ahead of it, ${words.leanBack} or turn back toward it (${down}).`;
     case null:
       return summary.bestBarrelSec > 0
         ? 'Now mix it up: a new kind of turn is worth more than the same one again.'
@@ -102,7 +115,9 @@ export function missed({ move, reason }: Extract<SurfEvent, { type: 'miss' }>): 
     case 'flat':
       return `Climb steeper for ${what}`;
     case 'soft':
-      return 'No lip to float over here';
+      return move === 'air' ? 'No lip to launch from here' : 'No lip to float over here';
+    case 'deep':
+      return `The lip is already over: too late for ${what}`;
   }
 }
 
@@ -114,7 +129,7 @@ export function controlsHelp(touch: boolean): ControlsHelp {
     { keys: ['Cutback'], action: 'Far ahead of the foam? Turn away from the wave leaning back, then come round again' },
     { keys: ['Barrel'], action: `Stay halfway up, close to the foam. When the lip comes over, ${words.tuck}, then ${words.lean} to get out. It only counts if you come out` },
     { keys: ['Floater'], action: `Where the lip is throwing, ${touch ? 'push the stick up' : 'press W'} just as you reach it` },
-    { keys: ['Air'], action: `Climb fast, ${words.pop} at the lip, and steer back down before you land` },
+    { keys: ['Air'], action: `Just ahead of where the lip throws, climb fast, ${words.pop} at the top, and steer back down before you land` },
   ];
   return {
     desktop: [
@@ -135,6 +150,6 @@ export function controlsHelp(touch: boolean): ControlsHelp {
       { keys: ['⚙'], action: 'Wave size, sky and camera' },
       ...(touch ? moves : []),
     ],
-    tip: 'First wave? Stay halfway up, just ahead of the foam. Getting low, turn up. Getting high, turn down.',
+    tip: 'First wave? Do what the prompts say, when they say it. In between, stay halfway up the wave, just ahead of the foam.',
   };
 }

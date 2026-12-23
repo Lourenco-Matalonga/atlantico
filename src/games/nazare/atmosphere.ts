@@ -42,8 +42,8 @@ const LOOKS: Record<WeatherMood, MoodLook> = {
     cloudDark: '#788392',
     deep: '#0d1a1c',
     mid: '#22403c',
-    glow: '#6f9a74',
-    glowPower: 0.9,
+    glow: '#559673',
+    glowPower: 0.86,
     ripple: 0.9,
     whitecaps: 0.3,
     hemiSky: '#f5cfa6',
@@ -144,10 +144,16 @@ vec3 skyGradient(vec3 dir) {
   float up = max(dir.y, 0.0);
   float sun = max(dot(dir, uSunDir), 0.0);
   float rise = safePow(up, 0.52);
-  vec3 c = mix(uHorizon, uZenith, rise);
+  // The gold is on the sun's side. The far side of the sky is lit by what is left of the blue.
+  vec2 flatDir = dir.xz / max(length(dir.xz), 0.001);
+  float across = 0.5 - 0.5 * dot(flatDir, uSunDir.xz / max(length(uSunDir.xz), 0.001));
+  float cool = 0.85 * across * (1.0 - 0.8 * uCloud * uCloud);
+  vec3 horizon = mix(uHorizon, dot(uHorizon, vec3(0.3, 0.55, 0.15)) * vec3(0.93, 1.0, 1.2), cool);
+  vec3 haze = mix(uHaze, dot(uHaze, vec3(0.3, 0.55, 0.15)) * vec3(0.97, 1.0, 1.15), cool);
+  vec3 c = mix(horizon, uZenith, rise);
   // Between a warm horizon and a blue zenith a clear sky passes through pale green, not mauve.
   c += vec3(-0.1, 0.15, 0.02) * rise * (1.0 - rise) * (1.0 - uCloud * uCloud);
-  c = mix(uHaze, c, smoothstep(0.0, 0.16, up));
+  c = mix(haze, c, smoothstep(0.0, 0.16, up));
   float clear = 1.0 - 0.75 * uCloud * uCloud;
   c += uSunColor * (0.16 * safePow(sun, 5.0) + 0.3 * safePow(sun, 40.0)) * clear;
   return c;
@@ -173,6 +179,8 @@ vec3 applyHaze(vec3 color, vec3 toPoint) {
   float flatLen = length(flatDir);
   vec3 horiz = flatLen > 0.001 ? flatDir / flatLen : vec3(0.0, 0.0, 1.0);
   vec3 hazeColor = skyGradient(horiz);
+  // Under a closed sky a far headland dissolves into the cloud behind it, not into a paler band of its own.
+  hazeColor = mix(hazeColor, mix(uCloudDark, uCloudLight, 0.6), uCloud * uCloud * exp(-0.1 / (max(dir.y, 0.0) + 0.012)));
   color = mix(color, hazeColor, 1.0 - exp(-k * k * 1.6 - k * 0.12));
   if (uUnder < 0.001) return color;
   // Below the surface: a dark green room that brightens toward the silver ceiling, with ~6 m of sight.
@@ -205,37 +213,41 @@ void main() {
   float sun = max(dot(dir, uSunDir), 0.0);
   float up = max(dir.y, 0.0);
 
-  // Two sheets of cloud on a flat ceiling, lit from the sun side.
-  vec2 uv = dir.xz / (up + 0.13);
+  // Two sheets of cloud on a flat ceiling, lit from the sun side. The deck runs all the way down to the
+  // sea: with distance it closes up into bars, as a real one does, and sinks into the haze.
+  vec2 uv = dir.xz / (up + 0.045);
   vec2 drift = vec2(0.004, 0.0016) * uClock;
   // High cirrus first: combed ice, far above the weather.
-  vec2 comb = vec2(uv.x * 0.052 + uv.y * 0.021, uv.y * 0.19) + drift * 0.6;
+  vec2 comb = vec2(uv.x * 0.052 + uv.y * 0.021, uv.y * 0.15) + drift * 0.6;
   float ice = texture2D(uNoise, comb + texture2D(uNoise, uv * 0.03).gb * 0.12).r;
-  color = mix(color, uCloudLight, smoothstep(0.5, 0.86, ice) * 0.42 * smoothstep(0.05, 0.35, up) * (1.0 - uCloud * uCloud));
+  color = mix(color, uCloudLight, smoothstep(0.46, 0.86, ice) * 0.42 * smoothstep(0.02, 0.2, up) * (1.0 - uCloud * uCloud));
   // Cumulus: billows folded into billows, thin and torn at the rim.
   vec2 fold = (texture2D(uNoise, uv * 0.16 + drift).gb - 0.5) * 0.11;
   float a = texture2D(uNoise, uv * 0.085 + drift + fold * 0.35).r;
   float b = texture2D(uNoise, uv * 0.23 + drift * 1.7 + 0.37 + fold).r;
   float c = texture2D(uNoise, uv * 0.71 + drift * 2.6 + 0.11 + fold * 2.0).r;
   float body = a * 0.6 + b * 0.27 + c * 0.13;
-  vec2 toSun = safeUnit(uSunDir.xz) * 0.03;
-  float lit = texture2D(uNoise, uv * 0.085 + drift + toSun).r * 0.6 + texture2D(uNoise, uv * 0.23 + drift * 1.7 + 0.37 + fold + toSun * 1.6).r * 0.27 + c * 0.13;
-  float edge = mix(0.68, 0.2, uCloud);
-  float overcast = uCloud * uCloud;
-  // Toward the horizon the deck is seen edge-on through kilometres of air: it closes up and melts into the haze.
+  // What stands between this bit of cloud and the light: sunward of it overhead, on top of it far away.
   float low = 1.0 - smoothstep(0.0, 0.3, up);
-  float soft = mix(0.13, 0.34, uCloud) + 0.3 * low;
+  vec2 lift = safeUnit(uSunDir.xz) * 0.03 * (1.0 - 0.7 * low) - uv * 0.085 * 0.16 * low;
+  float lit = texture2D(uNoise, uv * 0.085 + drift + fold * 0.35 + lift).r * 0.6 + texture2D(uNoise, uv * 0.23 + drift * 1.7 + 0.37 + fold + lift * 2.4).r * 0.27 + c * 0.13;
+  // A fair-weather sky fills up toward the horizon only because more and more of it is seen edge-on.
+  float edge = mix(0.68, 0.2, uCloud) - 0.12 * low * (1.0 - uCloud);
+  float overcast = uCloud * uCloud;
+  float soft = mix(0.13, 0.34, uCloud) + 0.12 * low;
   float cover = smoothstep(edge - 0.5 * low * overcast, edge + soft, body);
-  cover = mix(cover, 1.0, low * low * overcast) * mix(smoothstep(0.0, 0.1, up), 1.0, overcast);
+  cover = mix(cover, 1.0, low * low * overcast);
   float thick = smoothstep(edge + 0.04, edge + 0.3, body);
   float shade = clamp((body - lit) * mix(4.2, 2.6, overcast) + 0.72 - 0.5 * thick, 0.0, 1.0);
   vec3 cloud = mix(uCloudDark, uCloudLight, shade * mix(1.0, 0.8, overcast));
   // Silver lining where the sun shines through the torn rim.
   cloud += uSunColor * (0.42 * safePow(sun, 10.0) + 0.1 * safePow(sun, 2.0)) * (1.0 - thick * 0.85) * (1.0 - 0.8 * overcast);
-  cloud = mix(cloud, skyGradient(vec3(dir.x, 0.0, dir.z)), low * low * 0.92);
-  color = mix(color, cloud, cover * 0.94);
+  // Kilometres of air in between: the last bars are only a shade darker than the haze they stand in.
+  float air = exp(-(0.026 + 0.075 * overcast) / (up + 0.012));
+  cloud = mix(skyGradient(vec3(dir.x, 0.0, dir.z)), cloud, air);
+  color = mix(color, cloud, cover * 0.94 * mix(smoothstep(0.0, 0.03, up), 1.0, overcast));
 
-  float disc = smoothstep(0.9993, 0.99975, sun) * (1.0 - cover * 0.85) * (1.0 - 0.95 * smoothstep(0.7, 0.95, uCloud));
+  float disc = smoothstep(0.9993, 0.99975, sun) * (1.0 - cover * 0.85) * (1.0 - smoothstep(0.6, 0.9, uCloud));
   color += uSunColor * disc * 7.0;
   if (uUnder > 0.001) color = applyHaze(color, dir * 40.0);
   gl_FragColor = vec4(color, 1.0);
