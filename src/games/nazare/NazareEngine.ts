@@ -279,12 +279,12 @@ export class NazareEngine {
     this.leftLipMesh = createBarrelLipMesh(-1, quality, this.waveUniforms, env);
     this.rightLipMesh = createBarrelLipMesh(1, quality, this.waveUniforms, env);
     this.coast = new Coastline(quality, env);
-    this.surfer = new SurferMesh(RIDER_SCALE, anisotropy);
-    this.ski = new JetSki(RIDER_SCALE);
+    this.surfer = new SurferMesh(RIDER_SCALE, anisotropy, env);
+    this.ski = new JetSki(RIDER_SCALE, env);
     this.panorama = moodPanorama(this.weather);
     this.surfer.setSky(this.panorama);
     this.ski.setSky(this.panorama);
-    this.spray = new SprayPool(Math.round(5200 * quality.particleScale), this.waveUniforms, env);
+    this.spray = new SprayPool(Math.round(5200 * quality.particleScale), this.waveUniforms, env, quality.tier !== 'low');
     this.fan = new RailFan(env);
     this.trail = new BoardTrail(env);
     this.fingerTrail = new BoardTrail(env, 0.3);
@@ -477,6 +477,7 @@ export class NazareEngine {
     this.placeSurfer(dt);
     this.placeSki(dt);
     this.emitSpray(dt);
+    this.spray.setFocus(this.rider.x, this.rider.y + 0.9, this.rider.z, ride.phase === 'wipeout' ? 0.35 : 1);
     if (dt > 0) this.spray.update(dt);
     const drawing = ride.phase === 'drop' || ride.phase === 'riding' || ride.phase === 'tow';
     const drift = SWELL_CONFIGS[this.swell].waveSpeed;
@@ -895,7 +896,7 @@ export class NazareEngine {
       this.puff(
         x + spread(0.8), tip.y + spread(0.9), tip.z + spread(0.8),
         spread(1.4) + dir, spread(1.6) - 1, -(1 + Math.random() * 5),
-        0.5 + Math.random() * 0.7, 0.5 + Math.random() * 1.2, 1.6, 0.55, Math.random() < 0.55 ? 0.95 : 0.15, 9.8, 0.4,
+        0.5 + Math.random() * 0.7, 0.5 + Math.random() * 1.2, 1.6, 0.55, Math.random() < 0.85 ? 0.95 : 0.15, 9.8, 0.4,
       );
     }
 
@@ -912,6 +913,14 @@ export class NazareEngine {
         spread(2.6) - 2 * dir, (4.2 + 7.5 * Math.random()) * burst * big, -(2 + 6 * Math.random()),
         0.85 + Math.random() * 0.95, (2.2 + Math.random() * 3.6) * big, 1.55, 0.64, Math.random() < 0.32 ? 0.9 : 0.12, 9, 0.68,
       );
+      // One burst in twelve leaves a veil hanging over the impact zone after the water has fallen back.
+      if (n % 12 === 0) {
+        this.puff(
+          x, tip.y + (2 + Math.random() * 5) * big, tip.z - Math.random() * 6,
+          spread(1.5), 0.8 + Math.random() * 1.4, (2 + Math.random() * 3) * wind,
+          2.6 + Math.random() * 2, (5 + Math.random() * 6) * big, 1.2, 0.2, 0, 0.2, 0.5,
+        );
+      }
     }
 
     // Rolling front of the avalanche.
@@ -1364,7 +1373,8 @@ export class NazareEngine {
 
   private updateLens(): void {
     const pixels = this.renderer.domElement.height;
-    this.spray.setLens(pixels / (2 * Math.tan((this.camera.fov * Math.PI) / 360)), pixels * (this.quality.tier === 'low' ? 0.24 : 0.38));
+    const short = Math.min(pixels, this.renderer.domElement.width);
+    this.spray.setLens(pixels / (2 * Math.tan((this.camera.fov * Math.PI) / 360)), short * (this.quality.tier === 'low' ? 0.19 : 0.24));
   }
 
   /** Dynamic resolution scaler with warmup grace & hysteresis recovery so desktop never stays blurry. */

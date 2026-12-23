@@ -5,9 +5,9 @@
  * chest to the wall.
  */
 import * as THREE from 'three';
-import { ARM, LEG, SoftTube, TRUNK, VEST, aim, footGeometry, handGeometry, headGeometry } from './figure';
+import { ARM, LEG, SKIN, SoftTube, TRUNK, VEST, aim, footGeometry, handGeometry, headGeometry } from './figure';
 import { KIT, createBoardTexture, createKitTexture } from './gear';
-import { disposeTree } from './meshKit';
+import { disposeTree, skyLit, type SkyLight } from './meshKit';
 import { Ragdoll, turnHead, type Gaze, type RagJoint, type RailSet } from './riderPose';
 import { boardFittings, boardShell, deckY, skiGeometry } from './watercraft';
 
@@ -156,7 +156,8 @@ export class SurferMesh {
   private facing = 1;
   private povMode = false;
 
-  constructor(scale: number, anisotropy = 4) {
+  /** `sky` lights the rider from all round, so there is a person there against the light and not a cut-out. */
+  constructor(scale: number, anisotropy = 4, sky?: SkyLight) {
     const kit = createKitTexture(anisotropy);
     const deck = createBoardTexture(anisotropy);
     this.art = [kit, deck];
@@ -164,6 +165,7 @@ export class SurferMesh {
     this.glass = new THREE.MeshPhysicalMaterial({ map: deck, roughness: 0.42, clearcoat: 0.55, clearcoatRoughness: 0.16, envMapIntensity: GLOSS });
     this.suit = new THREE.MeshStandardMaterial({ map: kit, roughness: 0.52, metalness: 0.04, envMapIntensity: GLOSS * 0.85 });
     this.paint = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.48, envMapIntensity: GLOSS * 0.85 });
+    if (sky) for (const material of [this.glass, this.suit, this.paint]) skyLit(material, sky);
     const made = (geometry: THREE.BufferGeometry, material: THREE.Material = this.paint): THREE.Mesh => {
       const mesh = new THREE.Mesh(geometry, material);
       mesh.castShadow = true;
@@ -173,11 +175,11 @@ export class SurferMesh {
     this.board.add(made(boardShell(), this.glass), made(boardFittings(FRONT_X, BACK_X)));
     this.trunk = new SoftTube(TRUNK, 26, KIT.trunk, this.suit, 0.3);
     this.vest = new SoftTube(VEST, 22, KIT.vest, this.suit, 0.3);
-    // Integrated matte-charcoal 5/4mm winter neoprene wetsuit hood.
-    this.head = made(headGeometry('#12161c', '#1e2530'));
-    // Sleek matte-charcoal 3mm neoprene winter surf gloves + boots.
-    const arm = (): Arm => ({ sleeve: new SoftTube(ARM, 24, KIT.arm, this.suit, 0.13), hand: made(handGeometry('#13171e', 0.36)) });
-    const leg = (): Leg => ({ sleeve: new SoftTube(LEG, 30, KIT.leg, this.suit, 0.12), foot: made(footGeometry('#11151b', '#262d38')) });
+    // A white impact helmet over the hood: the first thing the eye finds, and the face inside it.
+    this.head = made(headGeometry('#e9e5dc', '#232a34'));
+    // Bare hands, boots.
+    const arm = (): Arm => ({ sleeve: new SoftTube(ARM, 24, KIT.arm, this.suit, 0.13), hand: made(handGeometry(SKIN, 0.36)) });
+    const leg = (): Leg => ({ sleeve: new SoftTube(LEG, 30, KIT.leg, this.suit, 0.12), foot: made(footGeometry('#1b212a', '#39424f')) });
     this.arms = { front: arm(), back: arm() };
     this.legs = { front: leg(), back: leg() };
     this.body.add(this.trunk.mesh, this.vest.mesh, this.head);
@@ -464,8 +466,9 @@ export class JetSki {
   private readonly turn = new THREE.Quaternion();
   private readonly matrix = new THREE.Matrix4();
 
-  constructor(scale: number) {
+  constructor(scale: number, sky?: SkyLight) {
     this.paint = new THREE.MeshPhysicalMaterial({ vertexColors: true, roughness: 0.58, clearcoat: 0.16, clearcoatRoughness: 0.38, envMapIntensity: 0.48 });
+    if (sky) skyLit(this.paint, sky);
     const mesh = new THREE.Mesh(skiGeometry(), this.paint);
     mesh.castShadow = true;
     mesh.receiveShadow = true;

@@ -64,14 +64,17 @@ export function applyWaveParams(uniforms: WaveUniforms, p: WaveParams): void {
   uniforms.uTime.value = p.time;
 }
 
-/** Colour of a body of Atlantic water, shared by the ocean sheet and the lip. */
+/**
+ * How one body of Atlantic water takes the light. The ocean sheet, the lip and the rail fan all call
+ * these, so where they meet there is no seam to hide.
+ */
 export const WATER_LIGHT_GLSL = /* glsl */ `
 vec3 foamLight(vec3 n, float grain) {
   float sun = clamp(dot(n, uSunDir) * 0.75 + 0.25, 0.0, 1.0);
   // Whitewater stays white: it only borrows half the warmth of a low sun.
   vec3 sunTint = mix(vec3(dot(uSunColor, vec3(0.3, 0.55, 0.15))), uSunColor, 0.5);
   // From below it is lit by the bright sea it hangs over.
-  vec3 ambient = mix(uZenith, uHorizon, clamp(0.5 + 0.22 * n.y, 0.4, 0.75)) * 0.46 + 0.22;
+  vec3 ambient = mix(uZenith, uHorizon, clamp(0.5 + 0.22 * n.y, 0.4, 0.75)) * 0.4 + 0.29;
   vec3 hollow = uMid * 0.72 + uZenith * 0.17 + 0.075;
   return mix(hollow, ambient + sunTint * 0.27 * sun, smoothstep(0.12, 0.72, grain));
 }
@@ -81,6 +84,39 @@ float glint(vec3 n, vec3 v, float sharp) {
   float hLen = length(halfVec);
   vec3 h = hLen > 0.001 ? halfVec / hLen : vec3(0.0, 1.0, 0.0);
   return safePow(max(dot(n, h), 0.0), sharp);
+}
+
+/** How much daylight still comes through the slab a thrown lip hangs from, next to the thin top of an open wall. */
+const float LIP_ROOT_THIN = 0.3;
+
+/** 1 on the side of a sheet of water that the sun is behind, 0 on the side it shines on. */
+float backlit(vec3 n) {
+  return 1.0 - smoothstep(-0.4, 0.1, dot(n, uSunDir));
+}
+
+/** What a ray leaving the water finds: sky above the horizon, more sea below it. */
+vec3 seaMirror(vec3 r, float rough) {
+  vec3 up = safeUnit(vec3(r.x, max(r.y, 0.0) + 0.05 + 0.13 * rough, r.z));
+#ifdef CLOUD_MIRROR
+  vec3 sky = skyMirror(up);
+#else
+  vec3 sky = skyGradient(up);
+#endif
+  vec3 sea = uDeep * 0.8 + uHorizon * 0.03;
+  return mix(sea, sky, smoothstep(-0.32, 0.06, r.y));
+}
+
+/**
+ * Light coming out of the water itself, before anything is mirrored on top of it.
+ *   lift     0 = the open deep seen from above, 1 = a standing wall with its lit upper water in view
+ *   thin     0 = metres of sea behind the surface, 1 = a sheet that daylight passes through
+ *   sun      0..1 direct sun on this side of the surface
+ *   through  0..1 looking toward the sun through the water
+ */
+vec3 waterBody(float lift, float thin, float sun, float through) {
+  vec3 body = mix(uDeep, uMid, lift) * (0.7 + 0.42 * sun);
+  vec3 lit = uGlow * uGlowPower * (0.34 + 0.66 * through);
+  return mix(body, body * 0.3 + lit, thin);
 }
 `;
 
@@ -114,6 +150,15 @@ varying vec3 vWorld;
 varying vec3 vNormalW;
 ${WAVE_GLSL}
 ${WATER_LIGHT_GLSL}
+// The wind blows offshore and a little across the line. Chop crests lie along the first axis of each frame.
+const mat2 WIND = mat2(0.94, 0.342, -0.342, 0.94);
+const mat2 CROSS = mat2(0.829, -0.559, 0.559, 0.829);
+
+/** Slope of one sheet of chop, sampled in its own frame and turned back to world x and z. */
+vec2 chop(vec4 s, mat2 frame, float ratio, float gain) {
+  return ((s.gb - 0.5) * vec2(ratio, 1.0) * gain) * frame;
+}
+
 void main() {
   vec3 toPoint = vWorld - cameraPosition;
   float dist = max(length(toPoint), 0.001);
@@ -122,9 +167,6 @@ void main() {
 
   // Coordinates that ride with the water, not with the wave.
   vec2 g = vec2(vWorld.x, vWorld.z - uFlow);
-  // Three non-aligned rotated frames eliminate corduroy stripes & repeating tiles across the whole bay.
-  vec2 skew = mat2(0.82, 0.57, -0.57, 0.82) * g;
-  vec2 skew2 = mat2(0.54, -0.84, 0.84, 0.54) * g;
   float q = wavePocket(vWorld.x);
   float d = waveCrestZ(vWorld.x) - vWorld.z;
   float width = waveWidth(q);
@@ -132,147 +174,161 @@ void main() {
   float channel = waveChannel(vWorld.x);
   float size = waveSwellSize(q) * channel * (1.0 + 0.06 * waveBowl(vWorld.x));
   float hollow = waveHollow(vWorld.x);
-  float h01 = clamp((vWorld.y + 0.04 * uAmp) / max(uAmp * 1.02, 0.001), 0.0, 1.0);
+  // Height as a share of the crest standing here, which is taller than the swell where the peak converges.
+  float h01 = clamp((vWorld.y + 0.04 * uAmp) / max(uAmp * max(size, 0.3) * 0.96, 0.001), 0.0, 1.0);
   float steep = clamp(1.0 - ng.y, 0.0, 1.0);
-  float onFace = smoothstep(-0.05, 0.12, u) * (1.0 - smoothstep(0.8, 1.25, u));
+  // How much of a wall this is. Slope alone decides, so the colour never changes at a line on the water.
+  float wall = smoothstep(0.08, 0.5, steep);
+  float near = 1.0 / (1.0 + dist * dist * 0.0009);
 
-  // ---- multi-directional North Atlantic chop & domain-warped FBM swells (zero concentric striping)
-  float fine = 1.0 / (1.0 + dist * 0.012);
-  float farSoft = 1.0 / (1.0 + dist * 0.0028);
-  vec4 warpFar = texture2D(uNoise, skew2 * 0.0037 + vec2(0.002, -0.0015) * uTime);
-  vec4 s0 = texture2D(uNoise, skew * 0.0068 + (warpFar.gb - 0.5) * 0.18 + vec2(-0.003, 0.0025) * uTime);
-  vec4 s1 = texture2D(uNoise, g * 0.0137 + (warpFar.gb - 0.5) * 0.12 + vec2(0.006, 0.004) * uTime);
-  vec4 s2 = texture2D(uNoise, skew2 * 0.041 - vec2(0.011, 0.007) * uTime);
-  vec4 s3 = texture2D(uNoise, skew * vec2(0.17, 0.13) + vec2(0.021, 0.013) * uTime);
-  // Subtle crossed Gerstner-like swell normal blend in the open ocean so Heli view stays rich and organic.
-  float swellA = sin(dot(g, vec2(0.038, 0.052)) + uTime * 0.65 + warpFar.r * 5.0);
-  float swellB = sin(dot(g, vec2(-0.047, 0.031)) + uTime * 0.52 + s0.r * 4.5);
-  vec2 openSwell = (vec2(0.038, 0.052) * swellA + vec2(-0.047, 0.031) * swellB) * 1.15 * farSoft * (1.0 - onFace * 0.75);
-  vec2 bump = openSwell + (s0.gb - 0.5) * 0.36 * farSoft + (s1.gb - 0.5) * 0.42 * farSoft + (s2.gb - 0.5) * 0.46 * farSoft + (s3.gb - 0.5) * 0.52 * fine;
-#ifdef RICH_WATER
-  float close = 1.0 / (1.0 + dist * dist * 0.0011);
-  vec4 s4 = texture2D(uNoise, g.yx * vec2(0.52, 0.43) - vec2(0.045, 0.03) * uTime);
-  vec4 s5 = texture2D(uNoise, g * vec2(1.13, 0.94) + vec2(0.08, -0.06) * uTime + s3.rg * 0.05);
-  vec4 s6 = texture2D(uNoise, g.yx * vec2(2.9, 2.3) + vec2(0.16, 0.11) * uTime + s4.rg * 0.06);
-  float gust = 0.35 + 1.1 * smoothstep(0.32, 0.68, s2.r);
-  bump += ((s4.gb - 0.5) * 0.7 + (s5.gb - 0.5) * 0.62 * gust) * close;
-  bump += (s6.gb - 0.5) * 0.42 * gust / (1.0 + dist * dist * 0.012);
-#else
-  vec4 s4 = s3;
+  // ---- the surface: swell trains marching in with the set, then sheets of wind chop, each finer and steeper
+  vec4 warp = texture2D(uNoise, g * 0.0021 + vec2(0.0009, -0.0006) * uTime);
+  // A gentle wander only: pushed further, the chop is dragged round every bump of the warp into a whirlpool.
+  vec2 wob = (warp.gb - 0.5) * 1.2;
+  vec2 w = WIND * g + wob;
+  vec2 w2 = CROSS * g - wob * 0.6;
+  vec4 c1 = texture2D(uNoise, w * vec2(0.0034, 0.0125) + vec2(0.0, -0.038) * uTime);
+  vec4 c2 = texture2D(uNoise, w2 * vec2(0.013, 0.049) + vec2(0.004, -0.09) * uTime);
+  vec4 c3 = texture2D(uNoise, w * vec2(0.055, 0.19) + vec2(-0.01, -0.21) * uTime + c2.gb * 0.02);
+  float p1 = dot(g, vec2(0.012, 0.058)) + 0.55 * uTime + 1.6 * warp.r;
+  float p2 = dot(g, vec2(-0.027, 0.079)) + 0.71 * uTime - 1.1 * warp.r + 1.7;
+  // A train too fine for the pixel grid fades out instead of shimmering on the horizon.
+  vec2 swell = vec2(0.012, 0.058) * cos(p1) * 1.15 * (1.0 - smoothstep(0.5, 1.8, fwidth(p1)))
+    + vec2(-0.027, 0.079) * cos(p2) * 0.6 * (1.0 - smoothstep(0.5, 1.8, fwidth(p2)));
+  // Long chop is nearly flat; the steepness is all in the short stuff, as it is at sea. The two long sheets
+  // only tilt across their crests: a bump that tilted every way would mirror the sky in rings, like a whirlpool.
+  vec2 bump = swell * (1.0 - 0.7 * wall) + chop(c1, WIND, 0.1, 0.17) + chop(c2, CROSS, 0.18, 0.38) + chop(c3, WIND, 0.29, 0.9);
+#if WATER_TIER >= 2
+  vec4 c4 = texture2D(uNoise, w2 * vec2(0.31, 0.78) + vec2(0.05, -0.33) * uTime + c3.gb * 0.03);
+  bump += chop(c4, CROSS, 0.4, 0.75) * near;
 #endif
-  bump *= uRipple * mix(1.0, 0.62, onFace);
-  // Subtle wind-drawn gravity ribs up the steep face only.
-  float ribAt = g.y * 0.92 + (s1.r - 0.5) * 18.0 + (s2.r - 0.5) * 6.0;
-  float ribFade = onFace * smoothstep(0.12, 0.4, steep) * (1.0 - smoothstep(28.0, 190.0, dist)) * (0.32 + 0.68 * uRipple);
-  bump.y += (cos(ribAt) * 0.58 + cos(ribAt * 2.3 + s1.r * 9.0) * 0.42) * 0.2 * ribFade * smoothstep(0.22, 0.75, s2.a + s1.r * 0.6);
+  bump *= uRipple * mix(1.0, 0.78, wall);
+  vec3 tx = safeUnit(vec3(ng.y, -ng.x, 0.0));
   vec3 tz = safeUnit(vec3(0.0, -ng.z, ng.y));
-  vec3 n = safeUnit(ng + vec3(1.0, 0.0, 0.0) * bump.x + tz * bump.y);
-  n = safeUnit(n + v * max(0.0, 0.06 - dot(n, v)));
+  vec3 n = safeUnit(ng - tx * bump.x - tz * bump.y);
 
-  // ---- cold winter North Atlantic water body
-  float facing = clamp(dot(n, v), 0.0, 1.0);
-  float fresnel = 0.02 + 0.98 * grazing(n, v, 5.0);
-  fresnel = min(fresnel, 0.56) * mix(1.0, 0.6, onFace * smoothstep(0.1, 0.5, steep));
-  vec3 r = reflect(-v, n);
-  r.y = abs(r.y) + 0.14 + 0.08 * uRipple;
-  vec3 sky = skyMirror(safeUnit(r)) * 0.86;
-  sky = mix(sky, uZenith * 0.96, 0.44);
-  // Cold Atlantic reflection tint (muted slate-blue/grey-green, never tropical cyan).
-  sky *= vec3(0.78, 0.89, 0.94);
-  // Under the lip there is no sky, only filtered cold sea-glass light coming through the arch.
+  // ---- whitewater, laid out first: both sides of the surface need it
   float hit = lipThrow(vWorld.x);
-  float ceiling = lipLanding() * hit;
-  float roofed = smoothstep(0.3, 0.85, hit) * smoothstep(0.0, 0.1, u) * (1.0 - smoothstep(ceiling - 0.14, ceiling + 0.03, u)) * smoothstep(-16.0, -4.0, q);
-  float deepIn = 1.0 - smoothstep(-6.0, 0.75 * hollow, q);
-  sky = mix(sky, (uGlow * uGlowPower * 0.46 + uMid * 0.72) * mix(1.0, 0.5, deepIn), roofed * 0.86);
-
-  // Deep slate-indigo in the open Atlantic and canyon trough; cold gunmetal-teal climbing the wall.
-  float front = smoothstep(-7.0, 3.0, d);
-  float trough = smoothstep(0.5, 0.95, u) * (1.0 - smoothstep(1.5, 3.2, u)) * smoothstep(0.35, 0.8, size);
-  vec3 abyss = mix(uDeep * vec3(0.92, 0.96, 1.12), uDeep * vec3(0.72, 0.76, 1.04), trough);
-  vec3 body = mix(abyss, uMid, smoothstep(0.02, 0.65, h01) * mix(0.38, 0.86, front) + 0.14 * s0.r);
-  float streak = texture2D(uNoise, vec2(g.x * 0.055, g.y * 0.0085)).r * 0.6 + texture2D(uNoise, vec2(g.x * 0.17 + 0.3, g.y * 0.021)).r * 0.4;
-  body *= mix(1.0, 0.62 + 0.78 * streak, onFace);
-
-  // Cold sea-glass olive-jade crest translucency backlit by the low winter sun.
-  float fvLen = length(v.xz);
-  vec2 flatView = fvLen > 0.001 ? -v.xz / fvLen : vec2(0.0, 1.0);
-  float through = max(dot(flatView, safeUnit(uSunDir.xz)), 0.0);
-  float thin = smoothstep(0.4, 1.0, h01);
-  float lens = thin * smoothstep(0.1, 0.44, steep) * step(-2.0, d) * smoothstep(0.35, 0.8, size);
-  float ripple = clamp(0.5 + 0.9 * bump.y + 0.7 * bump.x, 0.0, 1.0);
-  float scatter = lens * (0.3 + 0.88 * through * through) * (0.2 + 0.95 * streak + 0.32 * s4.r) * (0.45 + 1.05 * ripple);
-  vec3 glow = uGlow * uGlowPower * scatter;
-  glow += (uGlow * 0.45 + uSunColor * vec3(0.055, 0.072, 0.024)) * smoothstep(0.84, 1.0, h01) * lens * through;
-  glow += uGlow * 0.08 * onFace * h01 * (0.4 + facing);
-
-  vec3 color = body * (0.55 + 0.5 * max(dot(n, uSunDir), 0.0) * (1.0 - 0.8 * roofed)) + glow * (1.0 - 0.6 * fresnel) * mix(1.0, 0.8, roofed);
-  color = mix(color, sky, fresnel);
-
-  float open = 1.0 - 0.85 * uCloud * uCloud;
-  float sparkle = glint(n, v, 420.0) * 2.6 + glint(n, v, 60.0) * 0.16;
-  // Glitter: stray facets of the chop catch the sun for an instant.
-  float facet = texture2D(uNoise, skew * 0.71 + vec2(0.05, -0.04) * uTime).r * (0.3 + 0.7 * s3.r) * (0.45 + 1.1 * texture2D(uNoise, skew * 0.021).r);
-  sparkle += smoothstep(0.36, 0.6, facet) * glint(n, v, 26.0) * 0.8 / (1.0 + dist * dist * 0.0012);
-  color += uSunColor * sparkle * open * (1.0 - 0.85 * roofed);
-
-  // ---- foam
   float cover = waveFoam(vWorld.x, vWorld.z);
-  float churn = clamp(0.5 + 0.8 * (texture2D(uNoise, g * 0.041 + vec2(0.05, 0.03) * uTime).r - 0.5) + 0.75 * (texture2D(uNoise, skew * 0.0091).r - 0.5), 0.0, 1.0);
-  float lace = texture2D(uNoise, g * 0.052 + bump * 0.02).a;
-  float laceFine = texture2D(uNoise, skew * 0.165 - bump * 0.02).a;
-  float web = lace * 0.55 + laceFine * 0.45;
-#ifdef RICH_WATER
+  vec4 fa = texture2D(uNoise, g * 0.052 + bump * 0.02 + c2.gb * 0.012);
+  vec4 fb = texture2D(uNoise, (CROSS * g) * 0.165 - bump * 0.02);
+  // Old foam drawn up the wall: long threads that belong to the water and stretch as it stands up.
+  vec4 st = texture2D(uNoise, vec2(g.x * 0.071 + (c1.r - 0.5) * 0.25, g.y * 0.0085 + c2.r * 0.02));
+  float streak = st.r;
+  float vein = st.a;
+  float web = fa.a * 0.55 + fb.a * 0.45;
+#if WATER_TIER >= 2
+  vec4 st2 = texture2D(uNoise, vec2(g.x * 0.23 + 0.37 + (c2.r - 0.5) * 0.2, g.y * 0.027));
+  streak = streak * 0.62 + st2.r * 0.38;
+  vein = vein * 0.6 + st2.a * 0.4;
   // Bubbles inside the lace, so foam still has a grain a metre from the lens.
-  float froth = texture2D(uNoise, g * 0.61 + bump * 0.03).a;
-  web = mix(web, web * (0.6 + 0.75 * froth), close);
+  web = mix(web, web * (0.6 + 0.75 * texture2D(uNoise, g * 0.61 + bump * 0.03).a), near);
 #endif
+  float churn = clamp(0.5 + 0.8 * (fa.r - 0.5) + 0.75 * (c1.r - 0.5), 0.0, 1.0);
+  float onFace = smoothstep(-0.05, 0.12, u) * (1.0 - smoothstep(0.8, 1.25, u)) * wall;
 
   // Everything the breaker has already run over stays marbled behind it.
   float wake = smoothstep(-6.0, 30.0, -q - max(-d, 0.0) * 0.8) * (1.0 - smoothstep(-20.0, 8.0, d)) * exp(min(d, 0.0) / 150.0) * smoothstep(0.3, 0.6, channel);
-  // Old foam sucked up the wall, combed into streaks.
-  float combed = texture2D(uNoise, vec2(g.x * 0.078 + 0.21, g.y * 0.0065)).r * 0.65 + 0.35 * texture2D(uNoise, vec2(g.x * 0.26, g.y * 0.034)).r;
-  float dregs = onFace * (0.26 + 0.4 * exp(-max(q, 0.0) / 45.0)) * smoothstep(0.3, 0.7, size);
+  float dregs = onFace * (0.2 + 0.38 * exp(-max(q, 0.0) / 45.0)) * smoothstep(0.3, 0.7, size);
   // The feathering edge about to throw.
   float feather = smoothstep(-7.0, -1.0, d) * (1.0 - smoothstep(0.02, 0.16, u)) * (1.0 - smoothstep(15.0, 110.0, q)) * smoothstep(0.55, 0.8, size);
-  float caps = uWhitecaps * smoothstep(0.64, 0.82, s0.r * 0.45 + s1.r * 0.55) * (1.0 - onFace) * 0.72;
-  // Multi-band organic breaking shorebreak lines along Praia do Norte beach.
+  // Whitecaps: short streaks along the crests of the chop, gathered where the gusts are. Never lace.
+  float gust = smoothstep(0.42, 0.7, c1.r);
+  float capAt = mix(0.9, 0.7, uWhitecaps);
+  float caps = smoothstep(capAt, capAt + 0.04, c2.r * 0.25 + c3.r * 0.75) * gust * (1.0 - wall) * (1.0 - smoothstep(600.0, 1500.0, dist));
+  // Shorebreak lines along Praia do Norte.
   float shoreBand = 1.0 - smoothstep(uShoreZ + 12.0, uShoreZ + 185.0, vWorld.z);
-  float sbWaveA = smoothstep(0.42, 0.85, sin(vWorld.z * 0.11 + uTime * 0.55 + s0.r * 7.5 + sin(vWorld.x * 0.009) * 2.2));
-  float sbWaveB = smoothstep(0.55, 0.9, sin(vWorld.z * 0.18 + uTime * 0.78 + s1.r * 6.0));
+  float sbWaveA = smoothstep(0.42, 0.85, sin(vWorld.z * 0.11 + uTime * 0.55 + c1.r * 7.5 + sin(vWorld.x * 0.009) * 2.2));
+  float sbWaveB = smoothstep(0.55, 0.9, sin(vWorld.z * 0.18 + uTime * 0.78 + c2.r * 6.0));
   float surf = shoreBand * clamp(sbWaveA * 0.85 + sbWaveB * 0.55, 0.0, 1.0);
 
   float solid = smoothstep(1.02 - cover * 1.22, 1.3 - cover * 1.1, 0.62 * churn + 0.5 * web + cover * 0.22);
   solid *= smoothstep(0.03, 0.2, cover);
   solid = max(solid, smoothstep(0.82, 1.0, cover) * 0.96);
-  float thinFoam = max(wake * 0.62, max(feather * 0.85, max(caps, surf)));
-  float marbled = smoothstep(0.92 - thinFoam * 0.62, 1.12 - thinFoam * 0.42, web + 0.18 * churn);
+  float thinFoam = max(wake * 0.62, max(feather * 0.85, surf));
+  // On the flat, lace. On the wall the same foam is drawn out into threads by the water climbing under it.
+  float marbled = smoothstep(0.92 - thinFoam * 0.62, 1.12 - thinFoam * 0.42, mix(web, 0.62 * vein + 0.38 * fb.a, wall) + 0.18 * churn);
   // Veins: threads of foam that break off the crest and stream down the steep wall.
-  vec2 stream = vec2(g.x * 0.085 + (s1.r - 0.5) * 0.22, g.y * 0.0085 + s2.r * 0.02);
-  float vein = texture2D(uNoise, stream).a * 0.6 + texture2D(uNoise, stream * vec2(2.7, 1.9) + 0.37).a * 0.4;
-  float veins = smoothstep(0.55, 0.95, vein + 0.3 * (streak - 0.5)) * onFace * smoothstep(0.12, 0.45, steep) * smoothstep(0.35, 0.75, size)
-    * (0.12 + 0.5 * exp(-max(q, 0.0) / 38.0)) * (0.4 + 0.6 * h01);
+  float veins = smoothstep(0.58, 0.95, vein + 0.3 * (streak - 0.5)) * onFace * smoothstep(0.35, 0.75, size)
+    * (0.1 + 0.42 * exp(-max(q, 0.0) / 38.0)) * (0.4 + 0.6 * h01);
   // Where the lip comes down the trough is beaten white and stays aerated all round it.
   float landing = bell((d - lipOut(vWorld.x, 1.0)) / (0.2 * width)) * smoothstep(0.72, 1.0, hit) * (1.0 - smoothstep(0.1 * hollow, 0.6 * hollow, q));
   solid = max(solid, smoothstep(0.75 - 0.72 * landing, 1.1 - 0.6 * landing, web * 0.7 + churn * 0.5) * smoothstep(0.02, 0.3, landing));
-  float combing = smoothstep(0.52, 0.78, combed) * dregs * (0.35 + 0.65 * smoothstep(0.3, 0.75, web));
-  float foam = clamp(max(solid, max(marbled * min(thinFoam * 1.5, 1.0), max(combing, veins))), 0.0, 1.0);
+  // Drawn out by the climbing water, so it reads as threads up the wall and never as floes.
+  float combing = smoothstep(0.54, 0.8, streak) * dregs * (0.3 + 0.7 * smoothstep(0.3, 0.75, vein));
+  float capFoam = caps * (0.55 + 0.4 * fb.a);
+  float foam = clamp(max(max(solid, capFoam), max(marbled * min(thinFoam * 1.5, 1.0), max(combing, veins))), 0.0, 1.0);
 
-  if (foam > 0.003) {
-    vec2 rough = (texture2D(uNoise, g * 0.09).gb - 0.5) * 1.5 + (s3.gb - 0.5) * 1.1 * fine;
-    vec3 fn = safeUnit(ng + vec3(rough.x, 0.0, 0.0) + tz * rough.y);
-    vec2 toLight = safeUnit(uSunDir.xz) * 0.013;
-    float relief = (texture2D(uNoise, g * 0.052).a - texture2D(uNoise, g * 0.052 + toLight).a) * 0.55 + (texture2D(uNoise, g * 0.041 + vec2(0.05, 0.03) * uTime).r - texture2D(uNoise, g * 0.041 + vec2(0.05, 0.03) * uTime + toLight).r) * 1.3;
-    vec3 white = foamLight(fn, 0.42 + 0.3 * web + 0.25 * churn + relief);
-    // Thin foam still lets the green through.
-    white = mix(white * 0.82 + uGlow * 0.08, white, solid);
-    white = mix(white, white * vec3(0.5, 0.74, 0.7) + uGlow * 0.06, roofed * mix(0.6, 1.0, deepIn));
-    color = mix(color, white, foam);
+  vec3 color;
+  if (gl_FrontFacing) {
+    n = safeUnit(n + v * max(0.0, 0.06 - dot(n, v)));
+
+    // Under the lip there is no sky, only the light that comes through the roof.
+    float ceiling = lipLanding() * hit;
+    float thrown = smoothstep(0.3, 0.85, hit);
+    float roofed = thrown * smoothstep(-0.02, 0.05, u) * (1.0 - smoothstep(ceiling - 0.14, ceiling + 0.03, u)) * smoothstep(-16.0, -4.0, q);
+    float deepIn = 1.0 - smoothstep(-6.0, 0.75 * hollow, q);
+
+    // ---- the water itself: one function of slope, height and light for flats, wall and crest alike
+    float fvLen = length(v.xz);
+    vec2 flatView = fvLen > 0.001 ? -v.xz / fvLen : vec2(0.0, 1.0);
+    float through = max(dot(flatView, safeUnit(uSunDir.xz)), 0.0);
+    float lift = clamp(0.2 + 0.5 * h01 + 0.8 * steep, 0.0, 1.0);
+    // Only the top of the wall is a thin sheet, and it only shows on the side the sun is behind: the broad
+    // back of the swell is metres of water, and so is the slab a thrown lip hangs from.
+    float thin = smoothstep(0.62, 1.0, h01);
+    thin = thin * thin * smoothstep(0.3, 0.75, size) * backlit(ng) * mix(0.6, LIP_ROOT_THIN, thrown) * (0.35 + 0.65 * through);
+    // From overhead the eye goes down into the deep, not through the wedge to the lit side.
+    thin *= 1.0 - 0.75 * smoothstep(0.25, 0.75, v.y);
+    float sunLit = max(dot(n, uSunDir), 0.0) * (1.0 - 0.8 * roofed);
+    vec3 body = waterBody(lift, thin * (0.55 + 0.6 * streak), sunLit, through);
+    // Sand and bubbles churned into the wall show as paler and darker threads up it.
+    body *= mix(1.0, 0.74 + 0.5 * streak, wall);
+    // Behind the avalanche the sea stays milky with air for a long time.
+    float aerated = clamp(max(wake * 0.75, cover) * (0.45 + 0.7 * churn), 0.0, 1.0);
+    body = mix(body, uGlow * (0.42 + 0.16 * uGlowPower) + uMid * 0.42 + 0.03, aerated * 0.62);
+    body *= 1.0 - 0.3 * roofed * deepIn;
+
+    float fresnel = 0.02 + 0.98 * grazing(n, v, 5.0);
+    // Unresolved chop never adds up to a perfect mirror, and a concave wall mostly mirrors itself.
+    fresnel = min(fresnel, 0.6) * mix(1.0, 0.62, wall);
+    float farness = smoothstep(40.0, 900.0, dist);
+    vec3 mirror = seaMirror(reflect(-v, n), farness + 0.4 * uRipple);
+    mirror = mix(mirror, waterBody(1.0, 0.5, 0.0, through) * mix(1.0, 0.55, deepIn), roofed * 0.9);
+    color = mix(body, mirror, fresnel);
+
+    // Sun on the chop: a tight sparkle near the lens that widens into a road of light toward the horizon.
+    float open = (1.0 - 0.85 * uCloud * uCloud) * (1.0 - 0.9 * roofed);
+    float sparkle = glint(n, v, mix(360.0, 34.0, farness)) * mix(2.2, 0.42, farness) + glint(n, v, 22.0) * 0.07;
+    color += mix(uSunColor, vec3(dot(uSunColor, vec3(0.3, 0.55, 0.15))), 0.3) * sparkle * open;
+
+    if (foam > 0.003) {
+      vec2 rough = (fa.gb - 0.5) * 1.5 + (fb.gb - 0.5) * 1.1;
+      vec3 fn = safeUnit(ng - tx * rough.x - tz * rough.y);
+      // Each clump is lit on the side that faces the sun.
+      float relief = dot(rough, safeUnit(uSunDir.xz)) * 0.9;
+      vec3 white = foamLight(fn, 0.42 + 0.3 * web + 0.25 * churn + relief);
+      // Thin foam still lets the green through.
+      white = mix(white * 0.82 + uGlow * 0.08, white, max(solid, capFoam));
+      white = mix(white, white * vec3(0.56, 0.74, 0.68) + uGlow * 0.06, roofed * mix(0.6, 1.0, deepIn));
+      color = mix(color, white, foam);
+    }
+
+    // ---- contact shadow under the board
+    vec2 toRider = vWorld.xz - uRider.xz;
+    color *= 1.0 - uRider.w * 0.55 * exp(-dot(toRider, toRider) * 0.55);
+  } else {
+    // ---- from below: a window of sky straight up, the dim mirror of the deep all round it
+    vec3 upRay = -v;
+    float window = smoothstep(0.6, 0.8, clamp(dot(upRay, n), 0.0, 1.0));
+    vec3 sky = skyGradient(safeUnit(vec3(upRay.x + n.x * 0.7, abs(upRay.y) + 0.4, upRay.z + n.z * 0.7))) * vec3(0.7, 0.94, 0.88);
+    sky += uSunColor * 0.5 * glint(n, upRay, 14.0) * (1.0 - 0.85 * uCloud * uCloud);
+    color = mix(uDeep * 0.95 + uMid * 0.3, sky, window);
+    // Foam overhead is a lamp: daylight scattered down through a ceiling of bubbles.
+    float lamp = smoothstep(0.12, 0.7, max(cover, 0.75 * wake) * (0.55 + 0.9 * churn));
+    vec3 milk = (uGlow * uGlowPower * 0.75 + mix(uZenith, uHorizon, 0.5) * 0.5 + 0.1) * (0.5 + 0.7 * web * churn + 0.3 * fa.r);
+    color = mix(color, milk, lamp * 0.9);
   }
-
-  // ---- contact shadow under the board
-  vec2 toRider = vWorld.xz - uRider.xz;
-  color *= 1.0 - uRider.w * 0.55 * exp(-dot(toRider, toRider) * 0.55);
 
   color = applyHaze(color, toPoint);
   gl_FragColor = vec4(color, 1.0);
@@ -352,9 +408,16 @@ function oceanGeometry(segments: number): THREE.BufferGeometry {
 
 export const SHORE_Z = -560;
 
-/** Close-up water detail costs four more texture reads per pixel: weak GPUs go without. */
+const WATER_TIER: Record<ResolvedQuality['tier'], number> = { low: 0, medium: 1, high: 2 };
+
+/**
+ * Texture reads per pixel of open water: 7 on low, 8 on medium, 12 on high. The finest chop, the second
+ * thread sheet and the bubble grain are for desktops; only the low tier mirrors a sky without clouds.
+ */
 export function waterDefines(quality: ResolvedQuality): Record<string, number> {
-  return quality.tier === 'low' ? {} : { RICH_WATER: 1 };
+  const defines: Record<string, number> = { WATER_TIER: WATER_TIER[quality.tier] };
+  if (quality.tier !== 'low') defines.CLOUD_MIRROR = 1;
+  return defines;
 }
 
 export class OceanMesh {

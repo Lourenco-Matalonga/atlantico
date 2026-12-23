@@ -1,4 +1,4 @@
-/** Painted kit: matte 5/4mm winter wetsuit, stealth inflation vest, pro carbon/bone tow board, sky IBL. */
+/** Painted kit: 5/4mm winter wetsuit, signal-red tow jersey over the inflation vest, tow board, sky IBL. */
 import * as THREE from 'three';
 import { createRandom } from './noiseTexture';
 
@@ -23,13 +23,18 @@ function paintedCanvas(width: number, height: number, paint: (c: CanvasRendering
   return texture;
 }
 
-const NEOPRENE = '#12161c';
-const PANEL = '#191f28';
-const SLATE = '#222a35';
-const SEAM = 'rgba(58, 70, 86, 0.55)';
+const NEOPRENE = '#171c24';
+const PANEL = '#252d39';
+const SLATE = '#323c4a';
+const SEAM = 'rgba(92, 108, 128, 0.6)';
+/** The colour a spotter on the cliff picks the rider out by: the jersey, the rails and the hull. */
+const SIGNAL = '#e4501e';
+const SIGNAL_SHADE = '#b5360f';
+const BIB = '#ece7dc';
 
 /**
- * Authentic North Atlantic 5/4mm matte-charcoal winter wetsuit & low-profile stealth inflation vest.
+ * A North Atlantic winter wetsuit with a short-sleeved signal jersey over the inflation vest, the way
+ * tow teams wear them so the ski can find its rider in the foam.
  * Middle of each tile is the front; edges meet cleanly down the back centerline.
  */
 export function createKitTexture(anisotropy: number): THREE.CanvasTexture {
@@ -72,13 +77,13 @@ export function createKitTexture(anisotropy: number): THREE.CanvasTexture {
             seam([[x + s * 22, half], [x + s * 23, half * 0.74], [x + s * 16, half * 0.48], [x + s * 16, half * 0.12]]);
           }
         }
-        // Dark matte textured Supratex knee pad.
-        c.fillStyle = '#0b0e13';
+        // Ribbed knee pad, a shade paler than the suit so a bent leg reads as one.
+        c.fillStyle = '#2b3440';
         c.beginPath();
         c.ellipse(half / 2, half * 0.505, 58, 54, 0, 0, Math.PI * 2);
         c.fill();
         for (let k = -4; k <= 4; k += 1) {
-          seam([[half / 2 - 44, half * 0.505 + k * 11], [half / 2 + 44, half * 0.505 + k * 11]], 'rgba(42, 50, 62, 0.6)', 2.5);
+          seam([[half / 2 - 44, half * 0.505 + k * 11], [half / 2 + 44, half * 0.505 + k * 11]], 'rgba(16, 20, 26, 0.7)', 2.5);
         }
         // Glued ankle cuff seal.
         c.fillStyle = '#0a0d12';
@@ -89,14 +94,15 @@ export function createKitTexture(anisotropy: number): THREE.CanvasTexture {
       inTile(half, 0, () => {
         c.fillStyle = NEOPRENE;
         c.fillRect(0, 0, half, half);
-        c.fillStyle = PANEL;
+        // The jersey's short sleeve over the shoulder, hemmed in white.
+        c.fillStyle = SIGNAL;
         c.beginPath();
         c.moveTo(0, half);
         c.lineTo(0, half * 0.6);
         c.quadraticCurveTo(half / 2, half * 0.48, half, half * 0.6);
         c.lineTo(half, half);
         c.fill();
-        seam([[0, half * 0.6], [half * 0.25, half * 0.54], [half * 0.5, half * 0.525], [half * 0.75, half * 0.54], [half, half * 0.6]]);
+        seam([[0, half * 0.6], [half * 0.25, half * 0.54], [half * 0.5, half * 0.525], [half * 0.75, half * 0.54], [half, half * 0.6]], BIB, 9);
         for (const x of [half * 0.24, half * 0.76]) seam([[x, half * 0.52], [x - 6, half * 0.06]]);
         // Subtle dark-slate liquid-seam band at upper forearm.
         c.fillStyle = SLATE;
@@ -117,42 +123,39 @@ export function createKitTexture(anisotropy: number): THREE.CanvasTexture {
         seam([[0, half * 0.2], [half, half * 0.2]]);
       });
 
-      // Stealth big-wave inflation vest: matte charcoal/dark-slate segmented foam & CO2 harness.
+      // Tow jersey over the inflation vest: signal red, white side panels, the vest's baffles showing through.
       inTile(half, half, () => {
         const grad = c.createLinearGradient(0, 0, 0, half);
-        grad.addColorStop(0, '#1c222c');
-        grad.addColorStop(1, '#12161d');
+        grad.addColorStop(0, SIGNAL);
+        grad.addColorStop(1, SIGNAL_SHADE);
         c.fillStyle = grad;
         c.fillRect(0, 0, half, half);
-        // Low-profile segmented impact/CO2 baffles.
+        // The baffles of the vest underneath, pressed into the lycra.
         for (let k = 1; k < 8; k += 1) {
           const y = (half * k) / 8;
-          c.fillStyle = 'rgba(6, 9, 13, 0.75)';
-          c.fillRect(0, y, half, 5);
-          c.fillStyle = 'rgba(72, 86, 106, 0.25)';
-          c.fillRect(0, y + 5, half, 2);
+          c.fillStyle = 'rgba(70, 14, 2, 0.4)';
+          c.fillRect(0, y, half, 4);
+          c.fillStyle = 'rgba(255, 196, 150, 0.22)';
+          c.fillRect(0, y + 4, half, 2);
         }
-        // Matte black side compression straps.
+        // White panels down either flank, where an arm does not hide them.
         for (const x of [half * 0.25, half * 0.75]) {
-          c.fillStyle = '#0d1015';
-          c.fillRect(x - 20, 0, 40, half);
-          for (const y of [half * 0.34, half * 0.62, half * 0.84]) {
-            c.fillStyle = '#2b3340';
-            c.fillRect(x - 22, y, 44, 10);
-          }
+          c.fillStyle = BIB;
+          c.fillRect(x - 24, 0, 48, half);
+          c.fillStyle = 'rgba(30, 36, 46, 0.5)';
+          c.fillRect(x - 26, 0, 3, half);
+          c.fillRect(x + 23, 0, 3, half);
         }
-        // Center chest zip & subtle steel-grey teeth.
-        c.fillStyle = '#0b0e12';
-        c.fillRect(half / 2 - 7, 0, 14, half);
-        c.fillStyle = '#4e5866';
-        for (let y = 0; y < half; y += 10) c.fillRect(half / 2 - 2.5, y, 5, 3.5);
-        // Small understated dark-crimson CO2 cartridge pull-tab on lower front right.
-        c.fillStyle = '#7e2226';
-        c.fillRect(half * 0.37, half * 0.68, 22, 10);
-        // Clean collar & waist binding + back spine reinforcement.
-        c.fillStyle = '#0c0f14';
-        c.fillRect(0, half * 0.08, 18, half * 0.84);
-        c.fillRect(half - 18, half * 0.08, 18, half * 0.84);
+        // A white band across the chest and shoulders.
+        c.fillStyle = BIB;
+        c.fillRect(0, half * 0.2, half, half * 0.085);
+        // The CO2 pull, where the right hand finds it.
+        c.fillStyle = '#f2c530';
+        c.fillRect(half * 0.36, half * 0.64, 26, 13);
+        // Dark binding at the collar and hem, and the vest's spine showing down the back.
+        c.fillStyle = '#12161d';
+        c.fillRect(0, half * 0.08, 14, half * 0.84);
+        c.fillRect(half - 14, half * 0.08, 14, half * 0.84);
         c.fillRect(0, 0, half, 12);
         c.fillRect(0, half - 14, half, 14);
       });
@@ -169,8 +172,8 @@ export function createKitTexture(anisotropy: number): THREE.CanvasTexture {
 }
 
 /**
- * Authentic Nazaré pro tow-in board finish: matte bone off-white fiberglass + dark carbon-graphite
- * stringer, rail reinforcement patches, and subtle wax grain. No neon paint or billboard text.
+ * A tow board's finish: bone deck with signal rails and nose, a signal hull that flashes when the board
+ * banks, carbon over the lead-weighted tail, and wax grain where the feet go. No lettering.
  */
 export function createBoardTexture(anisotropy: number): THREE.CanvasTexture {
   const w = 1024;
@@ -193,8 +196,14 @@ export function createBoardTexture(anisotropy: number): THREE.CanvasTexture {
         c.rect(0, y, w, tall);
         c.clip();
 
-        c.fillStyle = deck ? bone : hullWhite;
+        c.fillStyle = deck ? bone : SIGNAL;
         c.fillRect(0, y, w, tall);
+        if (!deck) {
+          // Two pale pinlines the length of the hull.
+          c.fillStyle = hullWhite;
+          c.fillRect(w * 0.18, y + tall * 0.3, w * 0.75, 5);
+          c.fillRect(w * 0.18, y + tall * 0.7 - 5, w * 0.75, 5);
+        }
 
         // Dark carbon-graphite tail reinforcement patch (authentic heavy leaded tow board).
         c.fillStyle = carbon;
@@ -209,14 +218,19 @@ export function createBoardTexture(anisotropy: number): THREE.CanvasTexture {
           c.stroke();
         }
 
-        // Sleek carbon rail trim bands along outer edges of the board.
-        c.fillStyle = graphite;
-        c.fillRect(0, y, w, 16);
-        c.fillRect(0, y + tall - 16, w, 16);
+        // Signal rails, with a graphite pinline inside them on the deck.
+        c.fillStyle = SIGNAL;
+        c.fillRect(w * 0.18, y, w, 30);
+        c.fillRect(w * 0.18, y + tall - 30, w, 30);
+        if (deck) {
+          c.fillStyle = graphite;
+          c.fillRect(w * 0.18, y + 30, w, 4);
+          c.fillRect(w * 0.18, y + tall - 34, w, 4);
+        }
 
-        // Subtle dark carbon nose tip reinforcement.
-        c.fillStyle = carbon;
-        c.fillRect(w * 0.93, y, w * 0.07, tall);
+        // The nose dipped in the same colour.
+        c.fillStyle = SIGNAL;
+        c.fillRect(w * 0.88, y, w * 0.12, tall);
 
         // Crisp hairline carbon centerline stringer.
         c.fillStyle = 'rgba(26, 31, 38, 0.85)';

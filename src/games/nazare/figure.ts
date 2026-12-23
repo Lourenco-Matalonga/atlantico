@@ -332,7 +332,7 @@ export function moved(geometry: THREE.BufferGeometry, place: Place): THREE.Buffe
   return geometry.applyMatrix4(m);
 }
 
-const SKIN = '#ba8562';
+export const SKIN = '#ba8562';
 const BROW = '#2a1d14';
 
 /**

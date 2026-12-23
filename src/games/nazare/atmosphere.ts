@@ -40,9 +40,9 @@ const LOOKS: Record<WeatherMood, MoodLook> = {
     cloud: 0.36,
     cloudLight: '#f8d8b0',
     cloudDark: '#788392',
-    deep: '#04101c',
-    mid: '#0c333f',
-    glow: '#2d746a',
+    deep: '#0d1a1c',
+    mid: '#22403c',
+    glow: '#6f9a74',
     glowPower: 0.9,
     ripple: 0.9,
     whitecaps: 0.3,
@@ -60,12 +60,12 @@ const LOOKS: Record<WeatherMood, MoodLook> = {
     haze: '#758590',
     hazeDensity: 0.00115,
     cloud: 0.98,
-    cloudLight: '#a0adb4',
-    cloudDark: '#2b3640',
-    deep: '#050e17',
-    mid: '#112c36',
-    glow: '#265c56',
-    glowPower: 0.72,
+    cloudLight: '#9aa7ae',
+    cloudDark: '#3d4852',
+    deep: '#0f191c',
+    mid: '#2a403f',
+    glow: '#6f8f7c',
+    glowPower: 0.62,
     ripple: 1.4,
     whitecaps: 1,
     hemiSky: '#b2c0c8',
@@ -84,10 +84,10 @@ const LOOKS: Record<WeatherMood, MoodLook> = {
     cloud: 0.26,
     cloudLight: '#f2f6f9',
     cloudDark: '#8ba2b4',
-    deep: '#041222',
-    mid: '#0b3847',
-    glow: '#2a7a72',
-    glowPower: 0.84,
+    deep: '#0a1c26',
+    mid: '#1f4648',
+    glow: '#62a08a',
+    glowPower: 0.86,
     ripple: 0.52,
     whitecaps: 0.08,
     hemiSky: '#cce3f2',
@@ -175,27 +175,15 @@ vec3 applyHaze(vec3 color, vec3 toPoint) {
   vec3 hazeColor = skyGradient(horiz);
   color = mix(color, hazeColor, 1.0 - exp(-k * k * 1.6 - k * 0.12));
   if (uUnder < 0.001) return color;
-  // Seamless chaotic North Atlantic underwater turbulence wash (zero atan seam!).
-  vec3 abyss = vec3(0.012, 0.042, 0.062);
-  vec3 surfaceLit = mix(uMid * 0.7, uGlow * 0.52, 0.45);
-  vec3 murk = mix(abyss, surfaceLit, smoothstep(-0.65, 0.8, dir.y));
-  // Chaotic multi-plane swirling bubble clouds & aerated hold-down turbulence.
-  vec2 swirlA = dir.xy * 1.15 + vec2(0.24 * uClock, -0.31 * uClock);
-  vec2 swirlB = dir.zy * 1.45 + vec2(-0.29 * uClock, 0.22 * uClock);
-  vec4 turbA = texture2D(uNoise, swirlA);
-  vec4 turbB = texture2D(uNoise, swirlB + turbA.gb * 0.16);
-  float churn = clamp(0.55 * turbA.r + 0.45 * turbB.r, 0.0, 1.0);
-  float bubbles = smoothstep(0.46, 0.86, 0.52 * turbA.a + 0.48 * turbB.a + 0.24 * (churn - 0.5));
-  // Seamless overhead broken-surface caustic light shafts.
+  // Below the surface: a dark green room that brightens toward the silver ceiling, with ~6 m of sight.
+  vec3 abyss = uDeep * 0.55 + vec3(0.004, 0.012, 0.014);
+  vec3 lit = uMid * 0.85 + uGlow * uGlowPower * 0.3;
+  vec3 murk = mix(abyss, lit, smoothstep(-0.6, 0.85, dir.y));
+  // Shafts of daylight wander down through the broken ceiling.
   vec2 skyProj = dir.xz / (max(dir.y, 0.0) + 0.34);
   float shaft = texture2D(uNoise, skyProj * 0.28 + vec2(0.08, -0.11) * uClock).r * texture2D(uNoise, skyProj * 0.62 - vec2(0.14, 0.09) * uClock).r;
-  float overhead = smoothstep(0.0, 0.72, dir.y);
-  murk += uGlow * 0.34 * smoothstep(0.16, 0.52, shaft) * overhead;
-  // Aerated turbulent whitewater froth swirling violently past the lens.
-  vec3 washTint = mix(vec3(0.16, 0.28, 0.29), vec3(0.48, 0.58, 0.59), overhead * 0.6 + churn * 0.4);
-  murk = mix(murk, washTint, bubbles * (0.28 + 0.44 * smoothstep(-0.3, 0.6, dir.y)));
-  murk *= 0.72 + 0.45 * churn;
-  return mix(color, murk, uUnder * (1.0 - exp(-dist * 0.22)));
+  murk += uGlow * uGlowPower * 0.3 * smoothstep(0.16, 0.5, shaft) * smoothstep(0.0, 0.72, dir.y);
+  return mix(color, murk, uUnder * (1.0 - exp(-dist * 0.17)));
 }
 `;
 
@@ -233,12 +221,18 @@ void main() {
   vec2 toSun = safeUnit(uSunDir.xz) * 0.03;
   float lit = texture2D(uNoise, uv * 0.085 + drift + toSun).r * 0.6 + texture2D(uNoise, uv * 0.23 + drift * 1.7 + 0.37 + fold + toSun * 1.6).r * 0.27 + c * 0.13;
   float edge = mix(0.68, 0.2, uCloud);
-  float cover = smoothstep(edge, edge + mix(0.13, 0.26, uCloud), body) * smoothstep(0.012, 0.12, up);
+  float overcast = uCloud * uCloud;
+  // Toward the horizon the deck is seen edge-on through kilometres of air: it closes up and melts into the haze.
+  float low = 1.0 - smoothstep(0.0, 0.3, up);
+  float soft = mix(0.13, 0.34, uCloud) + 0.3 * low;
+  float cover = smoothstep(edge - 0.5 * low * overcast, edge + soft, body);
+  cover = mix(cover, 1.0, low * low * overcast) * mix(smoothstep(0.0, 0.1, up), 1.0, overcast);
   float thick = smoothstep(edge + 0.04, edge + 0.3, body);
-  float shade = clamp((body - lit) * 4.2 + 0.72 - 0.5 * thick, 0.0, 1.0);
-  vec3 cloud = mix(uCloudDark, uCloudLight, shade * mix(1.0, 0.72, uCloud * uCloud));
+  float shade = clamp((body - lit) * mix(4.2, 2.6, overcast) + 0.72 - 0.5 * thick, 0.0, 1.0);
+  vec3 cloud = mix(uCloudDark, uCloudLight, shade * mix(1.0, 0.8, overcast));
   // Silver lining where the sun shines through the torn rim.
-  cloud += uSunColor * (0.42 * safePow(sun, 10.0) + 0.1 * safePow(sun, 2.0)) * (1.0 - thick * 0.85) * (1.0 - 0.8 * uCloud * uCloud);
+  cloud += uSunColor * (0.42 * safePow(sun, 10.0) + 0.1 * safePow(sun, 2.0)) * (1.0 - thick * 0.85) * (1.0 - 0.8 * overcast);
+  cloud = mix(cloud, skyGradient(vec3(dir.x, 0.0, dir.z)), low * low * 0.92);
   color = mix(color, cloud, cover * 0.94);
 
   float disc = smoothstep(0.9993, 0.99975, sun) * (1.0 - cover * 0.85) * (1.0 - 0.95 * smoothstep(0.7, 0.95, uCloud));
@@ -320,9 +314,11 @@ export class Atmosphere {
     );
     this.dome.frustumCulled = false;
     this.dome.renderOrder = -10;
-    if (shadowMapSize > 0) {
+    // The shadow frustum is ten metres square round the rider: half the asked-for size is still a centimetre a texel.
+    const shadowSize = shadowMapSize >= 2048 ? 1024 : shadowMapSize >= 1024 ? 512 : 0;
+    if (shadowSize > 0) {
       this.sun.castShadow = true;
-      this.sun.shadow.mapSize.set(shadowMapSize, shadowMapSize);
+      this.sun.shadow.mapSize.set(shadowSize, shadowSize);
       const lens = this.sun.shadow.camera;
       lens.left = -5;
       lens.right = 5;

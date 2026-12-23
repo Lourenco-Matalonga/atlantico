@@ -277,16 +277,18 @@ void main() {
   float turn = floor(uClock * burst.x + burst.y);
   float wild = fract(sin(turn * 12.9898 + burst.y * 78.233) * 43758.5453);
   float up = mix(life, 1.0 - (1.0 - life) * (1.0 - life) - 0.55 * life * life * life, burst.w);
-  float size = puff.w * mix(0.85 + 0.4 * life, (0.45 + 1.05 * sqrt(life)) * (0.65 + 0.6 * wild), burst.w);
+  float size = puff.w * mix(0.85 + 0.4 * life, (0.55 + 0.75 * sqrt(life)) * (0.65 + 0.6 * wild), burst.w);
   vec3 p = puff.xyz;
   p.x += burst.w * (wild - 0.5) * puff.w * 1.4;
-  p.y += burst.z * up * mix(1.0, 0.55 + 0.75 * wild, burst.w);
+  // A veil drifts up whole. A burst stays rooted on the rock that threw it: only its top climbs and falls.
+  p.y += burst.z * up * mix(1.0, 0.12, burst.w);
   // Offshore wind carries it back out to sea.
   p.z += life * puff.w * 0.42;
   vec4 center = modelMatrix * vec4(p, 1.0);
   vec3 right = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]);
   float wide = mix(2.3, 1.0, burst.w);
-  vec3 w = center.xyz + right * position.x * size * wide + vec3(0.0, position.y * size, 0.0);
+  float tall = mix(1.0, clamp((0.5 + 1.5 * up) * (0.7 + 0.6 * wild) * burst.z / max(puff.w, 1.0), 0.45, 1.15), burst.w);
+  vec3 w = center.xyz + right * position.x * size * wide + vec3(0.0, (position.y + 0.42 * burst.w) * size * tall, 0.0);
   vWorld = w;
   float fade = mix(smoothstep(0.0, 0.3, life) * (1.0 - smoothstep(0.55, 1.0, life)), smoothstep(0.0, 0.07, life) * (1.0 - life) * (1.0 - life) * 1.5, burst.w);
   vPuff = vec4(burst.y * 7.31 + wild, life, fade, burst.w);
@@ -303,14 +305,23 @@ void main() {
   float r = length(c);
   float n = texture2D(uNoise, vUv * vec2(0.4, 0.26) + vec2(vPuff.x + uClock * 0.006, vPuff.x * 1.7 - vPuff.y * 0.12)).r;
   float m = texture2D(uNoise, vUv * 0.9 + vec2(vPuff.x * 2.3, -vPuff.y * 0.35)).r;
-  float veil = (1.0 - smoothstep(0.15, 1.0, r)) * smoothstep(0.25, 0.85, n) * (0.42 + 0.3 * uCloud);
-  float blast = (1.0 - smoothstep(0.25, 1.0, r + 0.95 * (0.5 - n) + 0.4 * (0.5 - m))) * (0.55 + 0.5 * m);
-  float a = clamp(mix(veil, blast, vPuff.w) * vPuff.z, 0.0, 1.0) * (1.0 - smoothstep(0.85, 1.0, r));
+  float veil = (1.0 - smoothstep(0.15, 1.0, r + 0.7 * (0.5 - m))) * smoothstep(0.25, 0.85, n) * (0.42 + 0.3 * uCloud);
+  // A burst off rock is a fan: narrow where it leaves the stone, spread and torn where it tops out,
+  // and it comes apart in rags as it falls back rather than fading as a ball.
+  float h = vUv.y;
+  float side = abs(c.x) / mix(0.5, 0.98, sqrt(h));
+  vec2 rays = vec2(c.x / mix(0.3, 1.0, h) * 0.21 + vPuff.x, h * 0.075 - vPuff.y * 0.11 + vPuff.x * 1.7);
+  float comb = texture2D(uNoise, rays).r;
+  float body = 0.5 * comb + 0.3 * m + 0.2 * n;
+  float spent = smoothstep(0.2, 1.0, vPuff.y);
+  float blast = (1.0 - smoothstep(0.2, 1.0, side + 1.1 * (0.5 - comb))) * (1.0 - smoothstep(0.3, 0.95, h + 0.9 * (0.5 - m))) * smoothstep(0.0, 0.14, h);
+  blast *= smoothstep(0.62 * spent - 0.08, 0.62 * spent + 0.2, body + 0.22 * (1.0 - side) * (1.0 - h));
+  float a = clamp(mix(veil * (1.0 - smoothstep(0.85, 1.0, r)), blast * 0.72, vPuff.w) * vPuff.z, 0.0, 1.0);
   if (a < 0.004) discard;
   vec3 toPoint = vWorld - cameraPosition;
   float top = clamp(0.5 + c.y * 0.4 + (n - 0.5) * 0.9, 0.0, 1.0);
-  vec3 color = mix(uZenith, uHorizon, 0.62) * 0.55 + 0.19;
-  color = color * mix(0.72, 1.08, top) + uSunColor * 0.16 * top;
+  vec3 color = mix(uZenith, uHorizon, 0.62) * mix(0.55, 0.62, vPuff.w) + mix(0.19, 0.3, vPuff.w);
+  color = color * mix(0.72, 1.08, top) + uSunColor * mix(0.16, 0.24, vPuff.w) * top * (0.6 + 0.8 * body);
   gl_FragColor = vec4(applyHaze(color, toPoint), a);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
