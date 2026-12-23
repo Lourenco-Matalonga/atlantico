@@ -132,7 +132,7 @@ export function boardFittings(front: number, back: number): THREE.BufferGeometry
       const a = (Math.PI * (k + 0.5)) / links;
       const pad = Math.sin(a);
       parts.push(
-        painted(new THREE.CapsuleGeometry(0.011 + 0.006 * pad, 0.034, 3, 8), k === 4 ? '#272e38' : '#13171d', {
+        painted(new THREE.CapsuleGeometry(0.011 + 0.006 * pad, 0.034, 3, 8), k === 4 ? '#e9e4d8' : '#2d3541', {
           at: [x + 0.092 * Math.cos(a), y + 0.1 * Math.sin(a) - 0.004, 0.026 * Math.cos(a)],
           turn: [0, 0.28, a],
           scale: [0.74, 1, 2.2],
@@ -145,14 +145,15 @@ export function boardFittings(front: number, back: number): THREE.BufferGeometry
     Array.from({ length: 7 }, (_, k) => {
       const at = x + (k / 6 - 0.5) * length;
       return painted(
-        new THREE.BoxGeometry(length / 7.6, 0.01, wide * 2 * Math.min(1, planHalf(THREE.MathUtils.clamp((at - TAIL) / (NOSE - TAIL), 0, 1)) / 0.19)),
+        // Each piece overlaps the next: one pad following the rocker, with no gaps to read as piano keys.
+        new THREE.BoxGeometry(length / 5.4, 0.01, wide * 2 * Math.min(1, planHalf(THREE.MathUtils.clamp((at - TAIL) / (NOSE - TAIL), 0, 1)) / 0.19)),
         color,
         { at: [at, deckY(at) - 0.002, 0], turn: [0, 0, Math.atan((deckY(at + 0.02) - deckY(at - 0.02)) / 0.04)] },
       );
     });
   return fuse([
-    ...pad(back - 0.02, 0.42, 0.145, '#191d24'),
-    ...pad(front, 0.36, 0.145, '#191d24'),
+    ...pad(back - 0.02, 0.42, 0.145, '#222831'),
+    ...pad(front, 0.36, 0.145, '#222831'),
     // Tail kick pad.
     painted(new THREE.BoxGeometry(0.045, 0.03, 0.21), '#13171d', { at: [back - 0.25, deckY(back - 0.25) + 0.012, 0], turn: [0, 0, -0.35] }),
     ...strap(front),
@@ -246,17 +247,17 @@ function hull(): THREE.BufferGeometry[] {
 function driver(): THREE.BufferGeometry[] {
   const v = (x: number, y: number, z: number): THREE.Vector3 => new THREE.Vector3(x, y, z);
   const ahead = v(1, 0.1, 0);
-  const suit = '#12161c';
+  const suit = '#171c24';
   const hip = v(-0.5, 1.0, 0);
   const waist = v(-0.45, 1.27, 0);
   const neck = v(-0.24, 1.54, 0);
   const parts = [
     frozenTube(TRUNK, hip, waist, neck, ahead, suit),
-    // Muted dark-crimson water-safety vest (restrained, mature — never neon).
-    frozenTube(VEST, v(-0.485, 1.13, 0), v(-0.43, 1.31, 0), v(-0.262, 1.51, 0), ahead, '#6b1c22'),
+    // Water-safety yellow: the driver must be as easy to find as the rider.
+    frozenTube(VEST, v(-0.485, 1.13, 0), v(-0.43, 1.31, 0), v(-0.262, 1.51, 0), ahead, '#d9c22c'),
     // Subtle dark-slate harness strap across vest.
     painted(new THREE.TorusGeometry(0.172, 0.013, 6, 28), '#1c222b', { at: [-0.42, 1.31, 0], turn: [Math.PI / 2, 0.42, 0], scale: [0.84, 1.05, 1] }),
-    moved(headGeometry('#181d25', '#6b1c22'), { at: [-0.19, 1.6, 0], turn: [0, Math.PI / 2, 0] }),
+    moved(headGeometry('#d9c22c', '#232a34'), { at: [-0.19, 1.6, 0], turn: [0, Math.PI / 2, 0] }),
   ];
   for (const side of [-1, 1]) {
     const knee = v(-0.12, 0.98, side * 0.3);
@@ -271,7 +272,7 @@ function driver(): THREE.BufferGeometry[] {
 }
 
 export function skiGeometry(): THREE.BufferGeometry {
-  const crimson = '#7e1e24';
+  const crimson = '#b3261f';
   const matteBlack = '#13171e';
   const charcoal = '#1e242e';
   const gunmetal = '#2e3540';

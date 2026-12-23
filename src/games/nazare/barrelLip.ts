@@ -1,10 +1,10 @@
 /**
- * Seamless volumetric curling barrel lip, churning aerated foam-ball impact line,
- * and offshore crest spindrift.
+ * The thrown lip of the breaking wave, the foam it beats up where it lands, and the spindrift the
+ * offshore wind tears off the crest.
  *
- * Rendered with two-pass depthWrite=false BackSide + FrontSide layering and soft
- * height/arc feathering so the lip NEVER Z-clips into the ocean, NEVER shows a razor
- * V-seam, and NEVER terminates in a blunt white styrofoam end-cap!
+ * The lip is the same water as the ocean sheet: it is shaded by the same functions and drawn opaque in
+ * the same pass, so it rises out of the crest without a seam. Its edge is not a line but a place where
+ * the sheet comes apart, cut away by noise drawn out along the fall.
  */
 import * as THREE from 'three';
 import type { ResolvedQuality } from '../../shared/types';
@@ -37,14 +37,15 @@ void main() {
   float along = 1.0 - safePow(1.0 - position.x, 1.45);
   float x = waveLineX(uDir, mix(-30.0, 1.3 * uHollow * (1.0 + 0.3 * uBowl), along));
   float q = wavePocket(x);
+  float width = waveWidth(q);
   float thrown = lipThrow(x);
   float arc = position.y;
 
-  // Ragged leading edge: organic fingers of water reaching ahead of the curtain.
+  // A ragged leading edge: fingers of water reach ahead of the curtain, and no two the same length.
   float ragged = calm(vec2(x * 0.021, uTime * 0.02)).r;
   float finger = calm(vec2(x * 0.083 + 0.4, uTime * 0.05)).r;
   float shred = calm(vec2(x * 0.13 + 0.1, uTime * 0.09)).r;
-  float hung = 0.85 + 0.14 * ragged + 0.16 * (finger - 0.5) + 0.09 * (shred - 0.5);
+  float hung = 0.78 + 0.16 * ragged + 0.4 * (finger - 0.5) + 0.24 * (shred - 0.5);
   float landed = smoothstep(0.72, 0.97, thrown);
   float s = sin(1.5707963 * arc) * mix(hung, 1.01 + 0.03 * (finger - 0.5), landed);
   vec3 p = lipPoint(x, s);
@@ -56,29 +57,31 @@ void main() {
   fall = fallLen > 0.0001 ? fall / fallLen : vec3(0.0, 0.0, -1.0);
   vec3 out_ = safeUnit(cross(side, fall));
 
-  // Taper thickness organically to zero at BOTH the avalanche tail (q < -8) and leading mouth (thrown -> 0)
-  // so there is NEVER a blunt white styrofoam end-cap plug from any angle.
+  // A slab where it leaves the crest, drawn out to a sheet a hand thick at its edge. It thins to nothing
+  // at the mouth, where the wave has only begun to throw, and at the back, where it has already fallen in.
   float backTaper = smoothstep(-28.0, -9.0, q);
   float mouthTaper = smoothstep(0.05, 0.34, thrown);
-  float body = smoothstep(0.0, 0.38, arc) * mix(1.0, 0.56, smoothstep(0.35, 0.8, arc));
-  float nose = smoothstep(0.7, 1.0, arc);
-  float thick = uAmp * (0.052 * body + 0.034 * nose * max(1.5 * finger - 0.15 + 0.45 * (shred - 0.5), 0.14))
-    * (0.25 + 0.75 * thrown) * mouthTaper * backTaper;
-
   float lump = calm(vec2(x * 0.045, arc * 0.5 * thrown - uTime * 0.16)).r;
+  float slab = smoothstep(0.0, 0.2, arc) * mix(1.0, 0.13, smoothstep(0.2, 0.95, arc));
+  float thick = uAmp * 0.075 * slab * (0.3 + 0.7 * thrown) * mouthTaper * backTaper * (0.75 + 0.5 * lump);
+
   float round_ = 3.14159265 * position.z;
   float ca = cos(round_);
   float sa = sin(round_);
-  p += out_ * thick * (0.5 + 0.5 * ca) * (1.0 + 0.65 * (lump - 0.5) * smoothstep(0.1, 0.4, arc));
-  p += fall * thick * 0.58 * sa;
-  p.z += thick * 0.32 * nose * position.z * position.z;
+  p += out_ * thick * (0.5 + 0.5 * ca);
+  p += fall * thick * 0.5 * sa;
 
-  // Heave broken water organically; keep the root seated smoothly on the crest (no underground Z-fighting!).
+  // The edge is broken water and heaves about.
   vec4 rough = calm(vec2(x * 0.11, arc * 0.5 - uTime * 0.2));
-  p += (vec3(rough.g, rough.r, rough.b) - 0.5) * vec3(0.55, 1.15, 1.15) * uAmp * 0.07 * nose * (0.35 + 0.65 * thrown) * backTaper;
-  // Gently tuck the far back tail into the churning whitewater mound as it dissolves.
+  p += (vec3(rough.g, rough.r, rough.b) - 0.5) * vec3(0.5, 1.0, 1.0) * uAmp * 0.04 * smoothstep(0.6, 1.0, arc) * (0.35 + 0.65 * thrown) * backTaper;
+  // The far end sinks into the pile it has become.
   p.y -= (1.0 - backTaper) * 1.6 * smoothstep(0.1, 0.8, arc);
-  p.y += 0.03 * (1.0 - smoothstep(0.0, 0.14, arc));
+  // The root starts inside the crest, just behind its line, and comes up through the surface: two opaque
+  // sheets of the same water crossing, with no edge to line up.
+  float seat = 1.0 - smoothstep(0.0, 0.1, arc);
+  seat *= seat;
+  p.z += seat * 0.05 * width;
+  p.y = mix(p.y, waveHeight(p.x, p.z) - 0.15, seat);
 
   vClear = p.y - waveHeight(p.x, p.z);
   vNormalW = safeUnit(out_ * ca + fall * sa + vec3(0.0, 0.0001, 0.0));
@@ -103,119 +106,100 @@ void main() {
   float dist = max(length(toPoint), 0.001);
   vec3 v = -toPoint / dist;
   vec3 smoothN = safeUnit(vNormalW);
-  if (dot(smoothN, v) < 0.0) smoothN = -smoothN;
   float q = vLip.x;
   float arc = vLip.y;
   float thrown = vLip.z;
   float inside = smoothstep(0.4, 0.75, vLip.w);
-  float backTaper = smoothstep(-27.0, -10.0, q);
+  float landed = smoothstep(0.78, 1.0, thrown);
+  float fromTip = (1.0 - arc) * uAmp * (0.35 + 1.15 * thrown);
+  float near = 1.0 / (1.0 + dist * dist * 0.004);
 
-  // ---- falling water threads along the pitch
+  // ---- water drawn out into threads along the fall
   vec2 jet = vec2(vJet.x, vJet.y - 7.0 * uTime);
   vec4 wide = texture2D(uNoise, jet * vec2(0.046, 0.014));
   vec4 tight = texture2D(uNoise, jet * vec2(0.17, 0.045) + wide.r * 0.09);
   vec4 thread = texture2D(uNoise, jet * vec2(0.55, 0.12) + (wide.gb - 0.5) * 0.16 + 0.31);
-#ifdef RICH_WATER
+#if WATER_TIER >= 2
   vec4 hair = texture2D(uNoise, jet * vec2(1.7, 0.42) + (tight.gb - 0.5) * 0.22 + 0.73);
-  vec4 film = texture2D(uNoise, jet * vec2(3.9, 1.5) + (thread.gb - 0.5) * 0.3);
-  vec2 skinRipple = (film.gb - 0.5) * 0.85 / (1.0 + dist * dist * 0.012);
 #else
-  vec4 hair = thread;
-  vec2 skinRipple = vec2(0.0);
+  vec4 hair = thread.argb;
 #endif
-  float near = 1.0 / (1.0 + dist * dist * 0.004);
+
+  // ---- where the sheet has come apart: fingers first, then rags, then nothing
+  float rag = (0.4 * thread.r + 0.3 * tight.r + 0.3 * hair.r - 0.22) / 0.56;
+  float tear = 1.0 - smoothstep(0.0, mix(6.0, 0.9, landed), fromTip + (4.2 * (wide.r - 0.5) + 2.2 * (tight.r - 0.5)) * (1.0 - 0.8 * landed));
+  float unborn = 1.0 - smoothstep(0.08, 0.42, thrown);
+  float spent = 1.0 - smoothstep(-27.0, -11.0, q + 10.0 * (wide.r - 0.5));
+  float gone = max(tear * 0.85, max(unborn, spent));
+  float alpha = clamp((rag - gone * 1.1) / 0.08 + 1.0, 0.0, 1.0) * smoothstep(0.65, 2.4, dist);
+#ifdef LIP_COVERAGE
+  // One pixel of soft edge, resolved by the multisample mask.
+  alpha = clamp((alpha - 0.5) / max(fwidth(alpha), 0.001) + 0.5, 0.0, 1.0);
+  if (alpha < 0.03) discard;
+#else
+  if (alpha < 0.5) discard;
+  alpha = 1.0;
+#endif
+
+  // Seen through a tear, from inside the sheet, the far skin is still the same water.
+  if (dot(smoothN, v) < 0.0) smoothN = -smoothN;
   float weave = smoothstep(0.3, 0.7, 0.2 * wide.r + 0.28 * tight.r + 0.3 * thread.r + 0.22 * mix(0.5, hair.r, near));
-  vec2 bump = (wide.gb - 0.5) * 0.5 + (tight.gb - 0.5) * 0.6 + (thread.gb - 0.5) * 0.6 + (hair.gb - 0.5) * 0.75 * near + skinRipple;
-  vec3 n = safeUnit(smoothN + vec3(bump.x, bump.y * 0.3, bump.y * 0.6) * mix(0.55, 0.42, inside));
+  vec2 bump = (wide.gb - 0.5) * 0.5 + (tight.gb - 0.5) * 0.6 + (thread.gb - 0.5) * 0.6 + (hair.gb - 0.5) * 0.7 * near;
+  vec3 n = safeUnit(smoothN + vec3(bump.x, bump.y * 0.3, bump.y * 0.6) * mix(0.5, 0.4, inside) * (0.25 + 0.75 * smoothstep(0.0, 0.3, arc)));
 
-  // ---- cold North Atlantic sea-glass translucency
-  float metres = mix(3.4, 0.64, smoothstep(0.03, 0.55, arc)) + 1.5 * smoothstep(0.8, 1.0, arc);
-  metres *= 0.35 + 1.5 * weave;
-  vec3 bent = -v + n * 0.48;
-  vec3 behind = skyGradient(safeUnit(vec3(bent.x, abs(bent.y) + 0.12, bent.z)));
-  vec3 filtered = behind * exp(-metres * vec3(1.85, 0.65, 0.9) - vec3(1.05, 0.26, 0.34));
-  float sunThrough = safePow(clamp(dot(-v, uSunDir) * 0.5 + 0.5, 0.0, 1.0), 2.5);
-  vec3 jade = uGlow * uGlowPower * vec3(0.84, 0.96, 0.9);
-  filtered *= max(1.0 + 1.4 * (bump.x + bump.y), 0.0);
-  float scatter = (1.0 - exp(-metres * 1.1)) * exp(-metres * 0.42) * (0.48 + 0.92 * sunThrough);
-  vec3 dark = uDeep * 0.55 + uMid * 0.45;
-  vec3 glass = filtered * 0.48 + jade * scatter * 0.68 + dark * (1.0 - exp(-metres * 0.58)) * 0.86;
-  float seam = smoothstep(0.62, 0.95, 1.0 - weave) * smoothstep(0.12, 0.4, arc);
-  glass += (behind * vec3(0.1, 0.2, 0.17) + jade * 0.14) * seam;
+  // ---- the water in the sheet: the ocean's own colour, thinner toward the edge
+  float fvLen = length(v.xz);
+  vec2 flatView = fvLen > 0.001 ? -v.xz / fvLen : vec2(0.0, 1.0);
+  float through = max(dot(flatView, safeUnit(uSunDir.xz)), 0.0);
+  float deepIn = 1.0 - smoothstep(-6.0, 0.75 * uHollow, q);
+  float sheet = mix(LIP_ROOT_THIN, 1.0, smoothstep(0.2, 0.95, arc)) * (0.62 + 0.6 * (1.0 - weave));
+  float thin = clamp(sheet, 0.0, 1.0) * backlit(smoothN);
+  float sunLit = max(dot(n, uSunDir), 0.0) * (1.0 - inside);
+  vec3 body = waterBody(1.0, thin, sunLit, through);
+  body *= (0.74 + 0.5 * weave) * (1.0 - 0.3 * inside * deepIn);
 
-  float fresnel = mix(0.13, 0.03, inside) + 0.78 * grazing(n, v, 4.0);
-  vec3 r = reflect(-v, n);
-  vec3 mirror = skyMirror(safeUnit(vec3(r.x, abs(r.y) + 0.1, r.z)));
-  vec3 skin = mix(dark * 1.08, uMid * 0.92 + jade * 0.36, clamp(0.12 + 0.85 * scatter + 0.5 * (weave - 0.5), 0.0, 1.0));
-  skin = mix(skin, glass, 0.32) * (0.7 + 0.4 * clamp(dot(n, uSunDir), 0.0, 1.0));
-  vec3 roof = glass * mix(0.4, 1.0, smoothstep(-16.0, 12.0, q));
-  vec3 color = mix(mix(skin, mirror, fresnel * 0.7), mix(roof, mirror * vec3(0.6, 0.84, 0.84), fresnel * 0.32), inside);
-  float open = 1.0 - 0.85 * uCloud * uCloud;
-  color += uSunColor * (glint(n, v, 260.0) * 1.4 + glint(n, v, 40.0) * 0.11) * open * mix(1.0, 0.45, inside);
+  // The outside mirrors the sky like any other water. The roof of the tube has only the tube to mirror.
+  float fresnel = min(0.02 + 0.98 * grazing(n, v, 5.0), 0.6) * 0.62;
+  vec3 mirror = seaMirror(reflect(-v, n), 0.4 * uRipple);
+  mirror = mix(mirror, waterBody(1.0, 0.5, 0.0, through) * mix(1.0, 0.55, deepIn), inside * 0.9);
+  vec3 color = mix(body, mirror, fresnel);
+  float open = (1.0 - 0.85 * uCloud * uCloud) * (1.0 - 0.9 * inside);
+  color += mix(uSunColor, vec3(dot(uSunColor, vec3(0.3, 0.55, 0.15))), 0.3) * (glint(n, v, 240.0) * 1.3 + glint(n, v, 22.0) * 0.07) * open;
 
-  // ---- aerated whitewater strands & leading froth (modulated by throw so young mouth stays glass)
+  // ---- air beaten into it: threads that thicken toward the edge until the edge is all white
   float strand = 0.2 * tight.a + 0.3 * thread.a + 0.22 * thread.r + 0.28 * mix(thread.r, hair.a, near);
-  float torn = mix(1.04, 0.54, smoothstep(0.45, 1.0, arc)) + 0.1 * inside - 0.25 * (wide.r - 0.5);
+  float torn = mix(1.04, 0.54, smoothstep(0.2, 0.95, arc)) + 0.1 * inside - 0.25 * (wide.r - 0.5);
   float strands = smoothstep(torn - 0.06, torn + 0.26, strand + 0.14 * smoothstep(0.8, 1.0, arc));
-  float fromTip = (1.0 - arc) * uAmp * (0.35 + 1.15 * thrown);
-  float froth = (1.0 - smoothstep(0.25, 3.1, fromTip + 3.2 * (weave - 0.5) + 2.2 * (tight.r - 0.5))) * smoothstep(0.24, 0.72, thrown);
-  float cap = smoothstep(0.04, 0.22, vLip.w) * (1.0 - smoothstep(0.7, 0.95, vLip.w)) * smoothstep(0.32, 0.82, thrown) * backTaper;
-  froth = max(froth, cap * 0.88);
+  float froth = (1.0 - smoothstep(0.3, 4.4, fromTip + 4.0 * (weave - 0.5) + 3.0 * (tight.r - 0.5))) * smoothstep(0.24, 0.72, thrown);
   float crest = (1.0 - smoothstep(0.03, 0.3, arc)) * smoothstep(0.5, 0.72, 0.5 * tight.r + 0.5 * thread.r) * (1.0 - inside) * 0.68;
-  float broken = 1.0 - smoothstep(-18.0, 1.0, q + 9.0 * (wide.r - 0.5) + 7.0 * (thread.r - 0.5));
-  float foam = clamp(max(max(froth, broken), max(strands * 0.88, crest)), 0.0, 1.0);
+  // Outside, the curtain is white from where it lands. Inside, the roof stays green water for a few
+  // lengths behind the rider: the foam ball is further back than the lens.
+  float ragged = 9.0 * (wide.r - 0.5) + 7.0 * (thread.r - 0.5);
+  float broken = mix(1.0 - smoothstep(-14.0, 2.0, q + ragged), 1.0 - smoothstep(-25.0, -10.0, q + ragged), inside);
+  float splash = landed * (1.0 - smoothstep(0.2, 2.2, vClear + 1.2 * (tight.r - 0.5)));
+  // Where the wave has only begun to throw, the stub of lip is still green water: it thins out, it does not whiten.
+  float heavy = max(max(froth, broken), max(splash, smoothstep(0.08, 0.45, max(tear * 0.85, spent))));
+  float foam = clamp(max(heavy, max(strands * 0.88, crest)), 0.0, 1.0);
+  if (foam > 0.003) {
+    vec2 lumps = vec2(vWorld.x * 0.12 + vWorld.z * 0.09, vWorld.y * 0.085 + vWorld.z * 0.05 + uTime * 0.42);
+    vec4 clot = texture2D(uNoise, lumps);
+    float relief = mix(0.42 + 0.34 * tight.r + 0.3 * thread.r, 0.46 + 2.2 * (clot.r - 0.5) + 1.1 * (hair.r - 0.5) + 1.0 * (tight.r - 0.5), heavy);
+    vec2 heap = (clot.gb - 0.5) * 1.5 + (hair.gb - 0.5) * 0.8;
+    vec3 fluffy = safeUnit(mix(n, n * 0.45 + vec3(0.0, 0.45, 0.0), heavy) + vec3(heap.x, heap.y, 0.6 * (heap.x - heap.y)) * heavy);
+    vec3 white = foamLight(fluffy, max(relief, 0.34));
+    // Thin foam still lets the green through, and inside the tube it is lit by the tube.
+    white = mix(white * 0.82 + uGlow * 0.08, white, heavy);
+    white = mix(white, white * vec3(0.56, 0.74, 0.68) + uGlow * 0.06, inside * mix(0.6, 1.0, deepIn) * (1.0 - 0.5 * froth));
+    color = mix(color, white, foam);
+  }
 
-  vec2 lumps = vec2(vWorld.x * 0.12 + vWorld.z * 0.09, vWorld.y * 0.085 + vWorld.z * 0.05 + uTime * 0.42);
-  vec4 clot = texture2D(uNoise, lumps);
-  vec4 curds = texture2D(uNoise, lumps * vec2(3.7, 3.1) + clot.gb * 0.12);
-  float heavy = max(froth, broken);
-  float relief = mix(0.42 + 0.34 * tight.r + 0.3 * thread.r, 0.58 + 1.4 * (clot.r - 0.5) + 1.5 * (curds.r - 0.5), heavy);
-  vec2 heap = (clot.gb - 0.5) * 1.3 + (curds.gb - 0.5) * 1.0;
-  vec3 fluffy = safeUnit(mix(n, n * 0.45 + vec3(0.0, 0.45, 0.0), heavy) + vec3(heap.x, heap.y, 0.6 * (heap.x - heap.y)) * heavy);
-  vec3 white = foamLight(fluffy, max(relief, 0.34));
-  white = mix(white, white * vec3(0.62, 0.76, 0.75) + jade * 0.25, inside * (1.0 - 0.5 * froth));
-  color = mix(color, white, foam);
-
-  // ---- seamless root transition from the ocean crest
-  float root = (1.0 - inside) * (1.0 - smoothstep(0.0, 0.28, arc + 0.22 * (tight.r - 0.5) + 0.28 * (thread.r - 0.5)));
-  vec2 g = vec2(vWorld.x, vWorld.z - uFlow);
-  vec2 skew = mat2(0.82, 0.57, -0.57, 0.82) * g;
-  float web = 0.55 * texture2D(uNoise, g * 0.052).a + 0.45 * texture2D(uNoise, skew * 0.165).a;
-  web *= 0.6 + 0.75 * texture2D(uNoise, g * 0.61).a;
-  vec3 back = mix(uDeep, uMid, 0.76 + 0.38 * (tight.r - 0.5)) * (0.55 + 0.48 * clamp(dot(n, uSunDir), 0.0, 1.0)) + jade * 0.06;
-  back = mix(back, mix(mirror, uZenith, 0.44) * vec3(0.72, 0.84, 0.88), min(fresnel, 0.45) * 0.7);
-  back = mix(back, foamLight(n, 0.42 + 0.48 * web), smoothstep(0.44, 0.74, web + 0.16 * (thread.r - 0.5)));
-  color = mix(color, back, root);
-
-  // ---- soft organic alpha feathering at crest root, trough impact, leading mouth, and avalanche tail
-  float landed = smoothstep(0.78, 1.0, thrown);
-  float hem = smoothstep(0.78, 1.0, arc) * (1.0 - 0.55 * landed);
-  float rags = 0.3 * thread.r + 0.24 * tight.r + 0.46 * curds.r;
-  float square = abs(dot(safeUnit(cross(dFdx(vWorld), dFdy(vWorld))), v));
-  float rim = (1.0 - smoothstep(0.05, 0.58, clamp(dot(smoothN, v), 0.0, 1.0))) * (1.0 - smoothstep(0.1, 0.4, square));
-  float fray = clamp((1.0 - smoothstep(0.0, 1.6, fromTip)) * (1.0 - cap) * 0.52 * (1.0 - landed) + max(hem * rim, cap * rim), 0.0, 1.0);
-  float spume = texture2D(uNoise, lumps * vec2(9.1, 7.3) + curds.gb * 0.2).r;
-  float alpha = 1.0 - fray * (1.0 - smoothstep(0.22 + 0.24 * fray, 0.52 + 0.24 * fray, 0.4 * rags + 0.6 * spume + 0.03));
-  // Softly feather the crest root & trough intersection into the ocean surface (zero razor V-seam!).
-  float rootFeather = smoothstep(0.0, 0.16, arc + 0.06 * (tight.r - 0.5));
-  float troughFeather = mix(1.0, smoothstep(-0.75, 0.85, vClear + 0.9 * (clot.r - 0.5)), smoothstep(0.72, 0.98, arc));
-  float veil = heavy * (1.0 - smoothstep(2.5, 9.0, dist));
-  alpha *= 1.0 - veil * (1.0 - smoothstep(0.42, 0.75, curds.r));
-  color = mix(foamLight(uSunDir, 0.92), color, smoothstep(0.12, 0.76, alpha));
-  alpha *= rootFeather * troughFeather * smoothstep(0.05, 0.26, thrown) * backTaper;
-  alpha *= smoothstep(0.65, 2.4, dist);
-  if (alpha < 0.025) discard;
-
-  gl_FragColor = vec4(applyHaze(color, toPoint), clamp(alpha, 0.0, 0.98));
+  gl_FragColor = vec4(applyHaze(color, toPoint), alpha);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
 }
 `;
 
-/**
- * Churning aerated foam-ball wrapping right across the lip-meets-trough impact line
- * so the explosion looks violent, volumetric, and seamless from Chase, Barrel POV, and Heli.
- */
+/** The foam ball beaten up along the line where the lip lands. */
 const IMPACT_VERTEX = /* glsl */ `
 ${SAFE_GLSL}
 ${WAVE_UNIFORM_GLSL}
@@ -320,13 +304,18 @@ void main() {
   float hair = texture2D(uNoise, vec2(vDrift.x * 0.31 + comb * 0.1, run * 1.3)).r;
   float puff = texture2D(uNoise, vec2(vDrift.x * 0.028, run * 0.8 + 0.3)).r;
   float body = 0.42 * comb + 0.26 * hair + 0.32 * puff;
-  float a = smoothstep(0.3 + 0.3 * t, 0.72 + 0.16 * t, body) * safePow(1.0 - t, 1.25) * smoothstep(0.0, 0.16, t);
+  // Streamers combed out by the wind, with gaps between them: seen flat-on it is a veil, never a sheet.
+  float a = smoothstep(0.4 + 0.26 * t, 0.74 + 0.16 * t, body) * safePow(1.0 - t, 1.25) * smoothstep(0.0, 0.16, t);
   a *= vDrift.z * (0.7 + 0.8 * vDrift.w) * (0.62 + 0.4 * uRipple);
   a *= smoothstep(2.0, 9.0, dist) * smoothstep(0.1, 2.2, vClear);
+  vec3 flatN = cross(dFdx(vWorld), dFdy(vWorld));
+  float flatLen = length(flatN);
+  float square = flatLen > 0.0000001 ? abs(dot(flatN / flatLen, toPoint / dist)) : 0.0;
+  a *= mix(1.0, 0.4, smoothstep(0.25, 0.8, square));
   if (a < 0.005) discard;
   float back = safePow(max(dot(toPoint / dist, uSunDir), 0.0), 4.0);
   vec3 color = mix(uZenith, uHorizon, 0.62) * 0.58 + 0.19 + uSunColor * (0.12 * body + 0.28 * back);
-  gl_FragColor = vec4(applyHaze(color, toPoint), clamp(a, 0.0, 0.82));
+  gl_FragColor = vec4(applyHaze(color, toPoint), clamp(a, 0.0, 0.62));
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
 }
@@ -372,27 +361,25 @@ const DETAIL: Record<ResolvedQuality['tier'], { along: number; down: number; nos
 };
 
 /**
- * The curling roof of one barrel with its churning aerated foam-ball impact line & spindrift.
- * Uses BackSide (order 2) + FrontSide (order 3) with depthWrite: false for zero Z-clipping seams.
+ * The curling roof of one barrel, the foam ball where it lands and the spindrift off its crest.
+ *
+ * The lip is one opaque draw: 4 texture reads a pixel on low, 5 on medium, 6 on high, where it used to be
+ * two blended passes of 10 to 12. Its torn edge is resolved by the multisample mask where there is one
+ * and by a hard cut where there is not, so nothing about it needs sorting.
  */
 export function createBarrelLipMesh(dir: -1 | 1, quality: ResolvedQuality, wave: WaveUniforms, env: EnvUniforms): THREE.Group {
   const { along, down, nose } = DETAIL[quality.tier];
   const uniforms = { ...wave, ...env, uDir: { value: dir } };
-  const mesh = (
-    geometry: THREE.BufferGeometry,
-    vertexShader: string,
-    fragmentShader: string,
-    side: THREE.Side,
-    order: number,
-  ): THREE.Mesh => {
+  const defines = waterDefines(quality);
+  const veil = (geometry: THREE.BufferGeometry, vertexShader: string, fragmentShader: string, order: number): THREE.Mesh => {
     const material = new THREE.ShaderMaterial({
       vertexShader,
       fragmentShader,
       uniforms,
       transparent: true,
       depthWrite: false,
-      side,
-      defines: waterDefines(quality),
+      side: THREE.DoubleSide,
+      defines,
     });
     const made = new THREE.Mesh(geometry, material);
     made.frustumCulled = false;
@@ -401,14 +388,23 @@ export function createBarrelLipMesh(dir: -1 | 1, quality: ResolvedQuality, wave:
   };
   const loop = lipSection(down, nose);
   const across = quality.tier === 'low' ? 8 : 14;
-  const lipGeoBack = sheet(along, loop.length, (row) => [loop[row]!.s, loop[row]!.round]);
-  const lipGeoFront = lipGeoBack.clone();
+  const lip = new THREE.Mesh(
+    sheet(along, loop.length, (row) => [loop[row]!.s, loop[row]!.round]),
+    new THREE.ShaderMaterial({
+      vertexShader: LIP_VERTEX,
+      fragmentShader: LIP_FRAGMENT,
+      uniforms,
+      side: THREE.DoubleSide,
+      alphaToCoverage: quality.antialias,
+      defines: quality.antialias ? { ...defines, LIP_COVERAGE: 1 } : defines,
+    }),
+  );
+  lip.frustumCulled = false;
   const group = new THREE.Group();
   group.add(
-    mesh(lipGeoBack, LIP_VERTEX, LIP_FRAGMENT, THREE.BackSide, 2),
-    mesh(lipGeoFront, LIP_VERTEX, LIP_FRAGMENT, THREE.FrontSide, 3),
-    mesh(sheet(along, across + 1, (row) => [(row / across) * 2 - 1, 0]), IMPACT_VERTEX, IMPACT_FRAGMENT, THREE.DoubleSide, 4),
-    mesh(sheet(Math.round(along * 0.8), across + 1, (row) => [(row / across) ** 1.4, 0]), SPINDRIFT_VERTEX, SPINDRIFT_FRAGMENT, THREE.DoubleSide, 5),
+    lip,
+    veil(sheet(along, across + 1, (row) => [(row / across) * 2 - 1, 0]), IMPACT_VERTEX, IMPACT_FRAGMENT, 4),
+    veil(sheet(Math.round(along * 0.8), across + 1, (row) => [(row / across) ** 1.4, 0]), SPINDRIFT_VERTEX, SPINDRIFT_FRAGMENT, 5),
   );
   return group;
 }

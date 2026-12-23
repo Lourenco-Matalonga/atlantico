@@ -1,29 +1,34 @@
 /**
  * Big-wave surfing as a deterministic, skill-based state machine: same input, same ride.
  *
- * Pure rail-carving & energy physics — ZERO hidden autopilot, ZERO horizontal pocket
- * rubber-band, ZERO barrel speed override:
- *  - A/D (steer): directly drives rail roll torque -> smooth fin/rail carve rate
- *    proportional to sin(roll) * speed. Left ALWAYS carves Left on screen; Right ALWAYS
- *    carves Right on screen, everywhere on the face and inside the barrel.
- *  - W (trim > 0): weight forward — flattens rocker, drives down the face for raw speed
- *    and projects out of barrels; over-committing nose-down on the steepest critical ledge
- *    risks a pearl / nosedive.
- *  - S (trim < 0): weight back — digs tail, tightens carve radius for explosive bottom turns,
- *    snaps and roundhouse cutbacks, and stalls speed to drop back into the barrel pocket.
- *  - Shift (pump): on the open face, manual rhythmic leg pump (compress/extend in sync with
- *    real carving — no auto-weave); at the lip, pops an air; under the pitching lip, grabs
- *    the rail into a low-drag barrel tuck.
+ * Nothing here steers for the player, and nothing here is a coin flip:
+ *  - A/D roll the board onto a rail and the rail turns it. Left ALWAYS carves left on screen and
+ *    right always right, everywhere on the face and inside the barrel. A tap is a nudge, a held key
+ *    a full carve, and there is only so far up the face a rail will hold.
+ *  - Hands off, the fins settle the board onto a line running along the wave and slowly down it. That
+ *    line is a little slower than the wave: it buys time, it never makes the section.
+ *  - W is weight forward: down the line and faster. Kept there on a steep drop the nose goes under.
+ *  - S is weight back: tighter turns off the bottom and the top, and a brake that lets the tube
+ *    catch up.
+ *  - Speed comes from the drop, from bottom turns that carry it back up, and from pumping: Shift with
+ *    each turn up the face, one press for one push.
+ *  - The lip is where turns pay, and it is not a wall: arrive without a turn, a pop (Shift) or a
+ *    float (W) and the board hangs there. Do it twice and the surfer goes over with it.
  *
- * Barrels ONLY bank credit, score bonus, and records when cleanly exited into daylight.
+ * Every way to fall is announced by `warning` before it can happen, and barrels only count when the
+ * lip really was overhead and the surfer came out again.
  */
 import type {
+  MissReason,
   RideDirection,
   RideExit,
+  RideLesson,
   RideSummary,
   SurfEvent,
   SurfInput,
+  SurfMove,
   SurfState,
+  SurfWarning,
   SwellConfig,
   SwellPreset,
   WaveParams,
@@ -56,6 +61,23 @@ const ALONG = Math.PI / 2;
 const TOP_SPEED = 25.5;
 /** Max board rail roll angle in radians (~53°). */
 const MAX_RAIL_RAD = 0.92;
+/** Turn rate of a fully buried rail at the speed of the wave, rad/s. */
+const RAIL_TURN = 2.0;
+/** Between these two climbs a held rail runs out of face to turn up, radians. */
+const HOLD_FROM = 0.5;
+const HOLD_TO = 0.95;
+/** A rail rolls most of the way in quickly and the rest slowly, so a tap is a nudge and a held key a carve. Full rail per second. */
+const ROLL_IN = 4.6;
+const ROLL_DEEP = 1.7;
+const ROLL_OUT = 9;
+/** How steeply a flat board runs down the wave, mid-face and up under the lip, radians. */
+const SINK = 0.38;
+const SINK_TOP = 0.5;
+/** Share of that the water racing up the inside of a tube takes away. */
+const TUBE_LIFT = 0.3;
+/** How quickly a flat board settles onto its own line, and the most it ever turns doing so, rad/s. */
+const SETTLE = 2.1;
+const SETTLE_MAX = 1.05;
 /** Release with the peak this close to throwing and the drop lands right in the pocket. */
 const SWEET_POCKET = 34;
 const SWEET_WIDTH = 13;
@@ -65,30 +87,102 @@ const TOW_MAX_SECONDS = 12;
 /** How far along the crest the ski can carry a surfer toward either shoulder. */
 const TOW_REACH = 14;
 const TOW_DRIFT = 7;
-/** Once the peak is this close to throwing, the other wall is out of reach. */
+/** Speed off the rope, as a fraction of the wave's own; the drop does the rest. */
+const LAUNCH = 0.7;
+/** The bottom falls out of the wave on the drop: more of gravity goes into speed than on the face. */
+const DROP_PULL = 1.35;
+/** Once the peak is this close to throwing, the other wall is out of reach; before that, how far across it is. */
 const SWITCH_MIN_POCKET = 13;
-/** You have to commit to the wave before you may kick out of it. */
-const KICKOUT_MIN_RIDE = 5;
+const SWITCH_REACH = 0.8;
+const SWITCH_MARGIN = 4;
+/** Pointing straight down the drop, the board comes round this much quicker. */
+const DROP_PIVOT = 1.7;
+/** Points for riding it all the way out. */
+const MADE_IT = 1200;
+/** You have to have ridden the wave before stepping off the back of it counts as making it. */
+const KICKOUT_MIN_RIDE = 14;
 const KICKOUT_POCKET = 60;
 /** Past the channel marker by this much the canyon is behind you. */
 const SHOULDER_EXIT = 70;
 const TURN_COOLDOWN = 0.95;
 
-/** Forward push of one unit of rhythmic leg work against the steep wall, m/s². */
-const PUMP_POWER = 2.0;
-/** Speed a fully loaded bottom-turn rail hands back on its way up the face, m/s. */
-const SLINGSHOT = 5.4;
+/** Forward push of one unit of rhythmic leg work against the steep wall, m/s² for every m/s of the wave's own speed. */
+const PUMP_POWER = 0.15;
+/** One press is one push of the legs, this long. They need this much rest before there is another in them. */
+const STROKE = 1.1;
+const STROKE_REST = 0.35;
+/** Drive lost on the open face by anyone who stays folded up between pushes, and how fast that sets in and wears off, 1/s. */
+const SQUAT = 0.8;
+const SQUAT_RATE = 2;
+/** Speed a fully loaded bottom turn hands back over the next couple of seconds, as a fraction of the wave's own. */
+const SLINGSHOT = 0.8;
+/** How fast it does so, 1/s: going up the face, and in trim. */
+const UNWIND = 0.9;
+const UNWIND_TRIM = 0.6;
+/** The rail loads from here down, where there is a wall to be thrown back up. Wobbling about higher up earns nothing. */
+const LOAD_FROM = 0.4;
+/** Share of that lost under a full lip: there is no room in a tube for a proper bottom turn. */
+const TUBE_FLAT = 0.6;
 /** Seconds the board takes to whip round on an off-the-lip snap. */
 const LIP_TURN = 0.26;
+/** Speed left after hanging on the lip without turning. */
+const HANG_SPEED = 0.62;
+/** A press counts as aimed at the lip for this long. Holding a key all the way up is not a move. */
+const FRESH_PRESS = 1.1;
 /** Longest anyone stays skimming on top of a throwing section. */
 const FLOAT_SECONDS = 1.5;
 /** Seconds of whitewater forgiven right after stomping a lip landing. */
 const LANDING_GRACE = 0.55;
 /** Minimum clean barrel duration required to bank a made barrel. */
 const MIN_MADE_BARREL = 0.45;
+/** What a second deep in the tube pays, and what a hand on the rail adds. */
+const TUBE_PAY = 1200;
+const TUBE_GRAB = 600;
+/** The first seconds in there are worth the most: a longer tube always pays, camping in one does not. */
+const TUBE_FULL = 4;
+/** Points and flow lost to sawing at the rail in there. */
+const TUBE_QUIET = 0.7;
+const TUBE_FUSS = 2;
+/** Out from under the lip for this long and the barrel is over. */
+const BARREL_GAP = 0.3;
+/** Seconds of falling before the lip or the nose can catch anyone. */
+const DROP_GRACE = 1.5;
+/** Seconds under the landing lip, too tall in a slab, or nose-heavy on the drop before it goes wrong. */
+const LIP_FUSE = 1.1;
+const ROOF_FUSE = 1.3;
+const NOSE_FUSE = 0.85;
+/** How far either side of the landing lip counts as standing under it, as a fraction of the face. */
+const LIP_BAND = 0.06;
+/** How far ahead, in seconds, the surfer is told about the lip above and the whitewater behind. */
+const CREST_LEAD = 0.85;
+const FOAM_LEAD = 1.6;
+/** Shortest time a warning stays on, seconds. */
+const WARNING_HOLD = 0.4;
+/** Drive of a board just standing in trim, relative to `push`, and what leaning on the nose adds. */
+const TRIM_POWER = 0.7;
+/** Drive lost deep in the tube by anyone neither tucked in nor driving for the exit. */
+const TUBE_SLOW = 0.4;
+/** Extra drag out on the flat water in front of the wave, relative to `DRAG`. */
+const FLATS_DRAG = 2.2;
+/** Times the board may hang on the lip before the surfer goes over with it. */
+const MAX_HANGS = 3;
+/** Weight forward: more drive, less drag. */
+const W_POWER = 0.2;
+const W_DRAG = 0.1;
+/** Seconds of being rolled by whitewater before the board is gone. */
+const FOAM_FUSE = 0.55;
+/** Face a surfer has to cover between two turns for the second to count as one. */
+const TURN_TRAVEL = 0.25;
+/** A move is worth this much less each time it is repeated on the same wave, down to a floor. */
+const REPEAT = 0.68;
+const REPEAT_FLOOR = 0.12;
 
 function damp(current: number, target: number, rate: number, dt: number): number {
   return current + (target - current) * (1 - Math.exp(-rate * dt));
+}
+
+function approach(current: number, target: number, step: number): number {
+  return Math.abs(target - current) <= step ? target : current + Math.sign(target - current) * step;
 }
 
 function axis(value: number): number {
@@ -108,6 +202,32 @@ function sweetSpotAt(pocket: number): number {
 /** Track up (+) or down (-) the face of the wall in direction `dir`. */
 export function climbOf(heading: number, dir: RideDirection): number {
   return (dir === 0 ? Math.abs(heading) : dir * heading) - ALONG;
+}
+
+/** The wall this surfer will take if they let go now without choosing: where they aimed, else the side they drifted to, else this wave's own. */
+export function wallAhead(state: Pick<SurfState, 'towAim' | 'x' | 'waveSeed'>): -1 | 1 {
+  if (Math.abs(state.towAim) > 0.3) return state.towAim < 0 ? -1 : 1;
+  if (Math.abs(state.x) > 1.5) return state.x < 0 ? -1 : 1;
+  return state.waveSeed % 2 === 0 ? 1 : -1;
+}
+
+/** What the next `move` is worth, 1 = full price. Variety pays; the same turn over and over does not. */
+export function freshness(repertoire: SurfState['repertoire'], move: SurfMove): number {
+  return Math.max(REPEAT ** (repertoire[move] ?? 0), REPEAT_FLOOR);
+}
+
+/** What a pop off the lip is short of, if anything. */
+function airNeeds(fast: number, climb: number): MissReason | null {
+  return fast < 0.62 ? 'slow' : climb < 0.2 ? 'flat' : null;
+}
+
+/** A floater needs a section that is throwing, and the speed to stay on top of it. */
+function floatNeeds(fast: number, thrown: number): MissReason | null {
+  return thrown < 0.06 ? 'soft' : fast < 0.55 ? 'slow' : null;
+}
+
+function used(repertoire: SurfState['repertoire'], move: SurfMove): SurfState['repertoire'] {
+  return { ...repertoire, [move]: (repertoire[move] ?? 0) + 1 };
 }
 
 /** On the rope behind wave number `waveSeed` of the set. */
@@ -153,12 +273,26 @@ export function createSurfState(preset: SwellPreset, waveSeed = 0): SurfState {
     releaseQuality: 0,
     inBarrel: false,
     barrelRun: 0,
+    barrelGap: 0,
+    deepAgo: Infinity,
     pendingBarrelScore: 0,
     barrelTime: 0,
     bestSingleBarrel: 0,
     foamExposure: 0,
     lipExposure: 0,
     pearlExposure: 0,
+    lipStrikes: 0,
+    warning: null,
+    warnedFor: 0,
+    forwardHeld: 0,
+    pumpHeld: 0,
+    pumpRest: STROKE_REST,
+    squat: 0,
+    steered: 0,
+    endedLow: false,
+    rangeTop: 1,
+    rangeBase: 0,
+    repertoire: {},
     turnCooldown: 0,
     dropDepth: 0,
     climbedFrom: 0,
@@ -252,14 +386,16 @@ function stepTow(state: SurfState, input: SurfInput, dt: number): SurfState {
   const auto = wavePocket(params, peakX(params)) < TOW_MIN_POCKET || next.phaseTime > TOW_MAX_SECONDS;
   if (!input.release && !auto) return next;
   const quality = input.release ? towSweetSpot : 0.25 * towSweetSpot;
-  const direction = pickDirection(input.steer, towAim);
+  // Held right now, picked on the rope, or failing both the wall the surfer is already leaning to.
+  const direction = Math.abs(input.steer) > 0.2 ? (input.steer < 0 ? -1 : 1) : wallAhead(next);
   return {
     ...next,
     phase: 'drop',
     phaseTime: 0,
     direction,
-    speed: 0.68 * swell.peelSpeed + 2.4 * quality,
-    heading: 0.3 * direction,
+    speed: LAUNCH * swell.peelSpeed + 2.4 * quality,
+    // Angled across the face from the first metre: straight down is where the lip lands.
+    heading: 0.62 * direction,
     releaseQuality: quality,
     flow: 0.25 * quality,
     score: Math.round(350 * quality * swell.scoreScale),
@@ -267,26 +403,72 @@ function stepTow(state: SurfState, input: SurfInput, dt: number): SurfState {
   };
 }
 
-/** Whatever is held right now wins, then the side picked on the rope, then nothing yet. */
-function pickDirection(steer: number, aim: number): RideDirection {
-  if (Math.abs(steer) > 0.2) return steer > 0 ? 1 : -1;
-  if (Math.abs(aim) > 0.3) return aim > 0 ? 1 : -1;
-  return 0;
-}
-
 // ------------------------------------------------------------------------ ride
 
-/** Which wall the surfer is committed to. Choice stays open at the peak until it throws. */
-function chooseDirection(state: SurfState, input: SurfInput, params: WaveParams): RideDirection {
-  if (state.phase !== 'drop') return state.direction === 0 ? (state.rideSide === 'left' ? -1 : 1) : state.direction;
-  const off = state.x - peakX(params);
+/**
+ * Which wall the surfer is committed to. Leaning hard the other way on the drop changes it, for as
+ * long as there is time to get across before the peak throws. Past that it would only be a trap.
+ */
+function chooseDirection(state: SurfState, params: WaveParams): -1 | 1 {
+  if (state.direction === 0) return state.rideSide === 'left' ? -1 : 1;
+  if (state.phase !== 'drop' || state.lean * state.direction > -0.75) return state.direction;
+  const across = state.direction * (state.x - peakX(params));
   const room = wavePocket(params, peakX(params)) - SWITCH_MIN_POCKET;
-  if (Math.abs(input.steer) > 0.2) {
-    const wish = input.steer > 0 ? 1 : -1;
-    if (wish * off > -(11 + 0.6 * room) && (room > 0 || state.direction === 0)) return wish;
+  return across < SWITCH_REACH * room - SWITCH_MARGIN ? (state.direction > 0 ? -1 : 1) : state.direction;
+}
+
+/**
+ * Where a flat board points when nobody is turning it: along the wave and gently down it, steeper up
+ * under the lip where the face falls away, level out on the flats. W tips it down the line, S holds it up.
+ */
+function trimLine(state: SurfState, dir: -1 | 1, forward: number, stall: number): number {
+  const { faceU: u } = state.wave;
+  const bend = Math.atan2(waveCrestZ(state.x + dir) - waveCrestZ(state.x - dir), 2);
+  // Inside the tube the water races up the wall and holds the board where it is.
+  const sink = mix(SINK_TOP, SINK, smoothstep(0.05, 0.42, u)) * (1 - smoothstep(0.85, 1.05, u)) * (1 - TUBE_LIFT * state.wave.barrelDepth);
+  return bend - sink - 0.3 * forward * (1 - smoothstep(0.75, 1, u)) + 0.16 * stall * smoothstep(0.1, 0.4, u);
+}
+
+interface Trouble {
+  wave: WaveSample;
+  params: WaveParams;
+  dir: -1 | 1;
+  climb: number;
+  lean: number;
+  speed: number;
+  /** Speed at which the whitewater is closing, m/s. */
+  closing: number;
+  width: number;
+  /** Length of the hollow section here. */
+  hollow: number;
+  /** Standing up in a tube with no room for it. */
+  tall: boolean;
+  /** Free to step off the back of the wave here. */
+  soft: boolean;
+  foamExposure: number;
+  lipExposure: number;
+  pearlExposure: number;
+  strikes: number;
+}
+
+/** What will go wrong next if the player changes nothing, most urgent first. */
+function foresee(at: Trouble): SurfWarning | null {
+  const { wave, params, dir, climb } = at;
+  const { faceU: u, pocket } = wave;
+  if (at.pearlExposure > 0.04) return 'nose';
+  // Already in it: nothing else matters now.
+  if (at.foamExposure > 0 || pocket < -2) return u > 0.88 ? 'low' : 'foam';
+  const turningBack = at.lean * dir < -0.2;
+  if (!at.soft && !turningBack && u < 0.45) {
+    const rising = at.speed * Math.sin(climb);
+    if (at.strikes > 0 ? u < 0.2 : rising > 0.5 && ((u - 0.04) * at.width) / rising < CREST_LEAD) return 'crest';
   }
-  if (state.direction !== 0) return state.direction;
-  return room > 0 && state.phaseTime < 0.7 ? 0 : off < -3 ? -1 : 1;
+  if (pocket < 2 || (pocket + 5) / Math.max(at.closing, 0.1) < FOAM_LEAD) return u > 0.88 ? 'low' : 'foam';
+  if (at.lipExposure > 0 || (pocket > -5 && pocket < 0.7 * at.hollow && Math.abs(u - lipLanding(params)) < LIP_BAND + 0.02)) {
+    return at.tall ? 'roof' : 'lip';
+  }
+  if (u > 0.95 && climb < 0.2 && pocket < 50) return 'low';
+  return null;
 }
 
 interface Legs {
@@ -299,13 +481,17 @@ interface Legs {
   push: number;
   /** Speed handed back by the unwinding bottom-turn rail, m/s. */
   sling: number;
+  /** Seconds of rest the current push started with, or the legs have had since the last one. */
+  rest: number;
+  /** 0..1: folded up out in the open with no push left in the legs. */
+  squat: number;
 }
 
 /**
  * Manual rhythmic pumping & grab-rail barrel tuck.
- *  - Open face + Shift: compress on downward carves, extend powerfully through upward carves
- *    to convert real rail G-load into forward drive. Holding Shift in a straight line or on
- *    the flats pays nothing.
+ *  - Open face + Shift: extend powerfully through an upward carve to convert real rail G-load into
+ *    forward drive. One press is one push, so it takes timing: keeping Shift down, hammering it, or
+ *    pressing it in a straight line or on the flats pays nothing.
  *  - Inside barrel + Shift: low grab-rail tuck (crouch -> 0.96) for headroom and reduced drag.
  */
 function workLegs(
@@ -320,7 +506,13 @@ function workLegs(
   const riding = state.phase === 'riding';
   const inTube = state.inBarrel || barrelDepth > 0.16;
   const grabbing = inTube && input.pump;
-  const working = riding && input.pump && !inTube;
+  // Rest is counted while Shift is up and spent when it goes down, so it still says how fresh this push is.
+  const rest = input.pump ? state.pumpRest : state.pumpHeld > 0 ? dt : state.pumpRest + dt;
+  const working = riding && input.pump && !inTube && rest >= STROKE_REST && state.pumpHeld < STROKE;
+
+  let { squat } = state;
+  if (inTube || (!input.pump && rest >= STROKE_REST)) squat = Math.max(squat - SQUAT_RATE * dt, 0);
+  else if (riding && input.pump && !working) squat = Math.min(squat + SQUAT_RATE * dt, 1);
 
   let targetCrouch: number;
   if (grabbing) {
@@ -332,6 +524,8 @@ function workLegs(
   } else if (working) {
     // Manual pump stroke tracks actual carving direction (compress down-face, unweight up-face).
     targetCrouch = clamp(0.5 - 1.35 * climb, 0.06, 0.95);
+  } else if (input.pump && squat > 0) {
+    targetCrouch = mix(0.4, 0.86, squat);
   } else {
     targetCrouch = clamp(
       0.2 + 0.28 * Math.abs(state.lean) + 0.25 * Math.max(input.trim, 0) + 0.14 * Math.max(-input.trim, 0) - 0.22 * climb,
@@ -359,11 +553,11 @@ function workLegs(
 
   // Bottom-turn rail energy storage & slingshot release back up the face.
   let turnLoad = state.turnLoad * Math.exp(-0.35 * dt);
-  const base = smoothstep(0.38, 0.68, u) * (1 - smoothstep(1.4, 1.9, u));
+  const base = smoothstep(LOAD_FROM, LOAD_FROM + 0.25, u) * (1 - smoothstep(1.4, 1.9, u)) * (1 - TUBE_FLAT * barrelDepth);
   if (bite > 0.28 && climb < 0.35) {
-    turnLoad += (1 - turnLoad) * 3.1 * clamp(bite / 2.1, 0, 1) * mix(0.18, 1, base) * dt;
+    turnLoad += (1 - turnLoad) * 3.1 * clamp(bite / 2.1, 0, 1) * base * dt;
   }
-  const unwind = turnLoad * (1 - Math.exp(-2.7 * smoothstep(0.02, 0.36, climb) * dt));
+  const unwind = turnLoad * (1 - Math.exp(-mix(UNWIND_TRIM * smoothstep(-0.45, -0.2, climb), UNWIND, smoothstep(0.02, 0.36, climb)) * dt));
   turnLoad = clamp(turnLoad - unwind, 0, 1);
 
   // Visual pump animation phase only moves while actively working a real pump on the wall.
@@ -374,8 +568,10 @@ function workLegs(
     pumpPhase,
     pumpDrive: damp(state.pumpDrive, link, 7, dt),
     rhythm,
-    push: PUMP_POWER * work,
-    sling: SLINGSHOT * unwind,
+    push: PUMP_POWER * SWELL_CONFIGS[state.swell].peelSpeed * work,
+    sling: SLINGSHOT * SWELL_CONFIGS[state.swell].peelSpeed * unwind,
+    rest,
+    squat,
   };
 }
 
@@ -384,55 +580,41 @@ function stepRide(state: SurfState, input: SurfInput, dt: number): SurfState {
   const events: SurfEvent[] = [];
   const before = state.wave;
   const params0 = waveParams(state.t, swell, state.waveSeed);
-  const direction = chooseDirection(state, input, params0);
-  const dir: -1 | 1 = direction === 0 ? (state.x < peakX(params0) ? -1 : 1) : direction;
+  const dir = chooseDirection(state, params0);
   const forward = Math.max(input.trim, 0);
   const stall = Math.max(-input.trim, 0);
+  const forwardHeld = forward > 0.3 ? state.forwardHeld + dt : 0;
+  const pumpHeld = input.pump ? state.pumpHeld + dt : 0;
 
-  // ---- direct rail-roll carving (non-inverting screen-space controls)
-  const targetLean = input.steer;
-  const lean = damp(state.lean, targetLean, 9.5, dt);
-  const rollAngle = lean * MAX_RAIL_RAD;
-  const speedRatio = clamp(state.speed / swell.peelSpeed, 0.35, 1.5);
+  // ---- the rail: rolls in under the feet and turns the board, the same way round everywhere
+  const rollingIn = Math.abs(input.steer) > Math.abs(state.lean) && input.steer * state.lean >= 0;
+  const roll = rollingIn ? (Math.abs(state.lean) < 0.6 ? ROLL_IN : ROLL_DEEP) : ROLL_OUT;
+  const lean = approach(state.lean, input.steer, roll * dt);
+  const speedRatio = clamp(state.speed / swell.peelSpeed, 0.4, 1.4);
   const steep = Math.max(before.slope, 0);
-  const onFaceWater = 1 - smoothstep(0.95, 1.6, before.faceU);
-  const waterGrip = mix(0.58, 1, onFaceWater);
+  const waterGrip = mix(0.62, 1, 1 - smoothstep(0.95, 1.6, before.faceU));
 
   // Tail-back weight (S) digs the tail and pivots much tighter; weight forward (W) draws longer lines.
-  const pivot = (1 + 0.78 * stall + 0.32 * state.turnLoad) * (1 - 0.24 * forward);
-  const railTurn = Math.sin(rollAngle) * 2.55 * speedRatio * pivot * waterGrip;
-
-  // Real gravity pull toward the fall line (heading = 0) when board is flat or nose-weighted (W).
-  const flatness = 1 - 0.72 * Math.abs(lean);
-  const fallTorque =
-    -Math.sin(state.heading) *
-    clamp(steep, 0, 1.5) *
-    (0.26 + 0.78 * forward) *
-    (1 - 0.78 * stall) *
-    flatness *
-    onFaceWater;
-
-  // Tail-back weight (S) while moving down the line lifts the nose slightly away from the flats.
   const climb0 = climbOf(state.heading, dir);
-  const tailLift = state.phase === 'riding' ? dir * 0.22 * stall * onFaceWater * (1 - smoothstep(0.35, 0.9, climb0)) : 0;
+  const pivot = (1 + 0.78 * stall + 0.32 * state.turnLoad) * (1 - 0.24 * forward);
+  // A rail only holds so far up the face, or back round toward the peak; standing on the tail gets the rest.
+  const holds =
+    lean * dir > 0
+      ? 1 - (state.phase === 'drop' ? smoothstep(-0.75, -0.3, climb0) : smoothstep(HOLD_FROM, mix(HOLD_TO, 1.18, stall), climb0))
+      : 1 - smoothstep(0.8, mix(1.35, 2.3, Math.min(2 * stall, 1)), -climb0);
+  const swing = state.phase === 'drop' && climb0 < -1.1 && lean * dir > 0 ? DROP_PIVOT : 1;
+  const railTurn = (Math.sin(lean * MAX_RAIL_RAD) / Math.sin(MAX_RAIL_RAD)) * RAIL_TURN * speedRatio * pivot * waterGrip * holds * swing;
+  // Off the rail the fins take over and the board settles onto its own line.
+  const flat = (1 - Math.abs(lean)) ** 2 * waterGrip * (state.phase === 'drop' ? 0.62 : 1);
+  const settle = dir * flat * clamp(SETTLE * (trimLine(state, dir, forward, stall) - climb0), -SETTLE_MAX, SETTLE_MAX);
 
   let lipTurn = Math.max(state.lipTurn - dt, 0);
   let heading: number;
   if (lipTurn > 0) {
-    // Whip off the lip back down the face.
-    heading = damp(state.heading, dir * (ALONG - 0.75), 11, dt);
-  } else {
-    heading = state.heading + (railTurn + fallTorque + tailLift) * dt;
-  }
-
-  // Clamp heading symmetrically around the committed wall (allows full roundhouse cutbacks).
-  if (direction !== 0) {
-    const rawClimb = climbOf(heading, direction);
-    const clampedClimb = clamp(rawClimb, -2.28, 1.18);
-    heading = direction * (ALONG + clampedClimb);
-  } else {
-    heading = clamp(heading, -ALONG - 0.8, ALONG + 0.8);
-  }
+    // Whip off the lip back down the face; a board that only hung there just slides back.
+    heading = damp(state.heading, dir * (ALONG - (state.lipStrikes > 0 ? 0.35 : 0.75)), 11, dt);
+  } else heading = state.heading + (railTurn + settle) * dt;
+  heading = dir * (ALONG + clamp(climbOf(heading, dir), -2.28, 1.18));
 
   const headingRate = (heading - state.heading) / dt;
   const climbRate = headingRate * dir;
@@ -440,23 +622,26 @@ function stepRide(state: SurfState, input: SurfInput, dt: number): SurfState {
   const legs = workLegs(state, input, dir, climb, lipTurn > 0 ? 0 : climbRate, dt);
   const { crouch } = legs;
 
-  // ---- pure energy physics: gravity, local wave face uplift, hydrodynamic drag (ZERO autopilot)
+  // ---- pure energy physics: gravity, local wave face uplift, hydrodynamic drag
   const slopeAlong = before.gradX * Math.sin(heading) - before.gradZ * Math.cos(heading);
-  const gravity = (-GRAVITY * slopeAlong) / (1 + steep * steep);
+  const gravity = ((state.phase === 'drop' ? DROP_PULL : 1) * -GRAVITY * slopeAlong) / (1 + steep * steep);
   const onWall = smoothstep(-0.06, 0.1, before.faceU) * (1 - smoothstep(0.86, 1.26, before.faceU));
   const faceAlignment = 0.52 + 0.48 * clamp(Math.cos(climb), 0, 1);
   const steepFactor = steep / (steep + 0.36);
   const grabTuck = (state.inBarrel || before.barrelDepth > 0.16) && input.pump ? 1 : 0;
   const power =
+    TRIM_POWER *
     swell.push *
     swell.peelSpeed *
     swell.peelSpeed *
     steepFactor *
     onWall *
     faceAlignment *
-    (1 + 0.24 * forward - 0.34 * stall);
+    (1 + W_POWER * forward - 0.34 * stall) *
+    (1 - SQUAT * legs.squat) *
+    (1 - TUBE_SLOW * before.barrelDepth * (1 - Math.max(forward, grabTuck)));
   const railDrag = 0.14 * lean * lean;
-  const dragCoeff = DRAG * (1 - 0.14 * crouch * (1 - 0.6 * stall) - 0.16 * grabTuck * (1 - stall) - 0.16 * forward + 1.05 * stall + railDrag);
+  const dragCoeff = DRAG * (1 - 0.14 * crouch * (1 - 0.6 * stall) - 0.16 * grabTuck * (1 - stall) - W_DRAG * forward + 1.05 * stall + railDrag + FLATS_DRAG * smoothstep(0.86, 1.05, before.faceU));
   const acceleration = gravity + power + legs.push - dragCoeff * state.speed * state.speed;
   let speed = clamp(state.speed + acceleration * dt + legs.sling, 2.2, Math.min(1.65 * swell.peelSpeed, TOP_SPEED));
 
@@ -471,48 +656,70 @@ function stepRide(state: SurfState, input: SurfInput, dt: number): SurfState {
 
   let turnCooldown = Math.max(state.turnCooldown - dt, 0);
   let bonus = 0;
-  let flow = state.flow;
+  let { flow, repertoire } = state;
   let exit: RideExit | null = null;
   let climbedFrom = Math.max(state.climbedFrom, before.faceU);
-  const reward = (points: number): number => {
-    const paid = Math.round(points * swell.scoreScale);
+  let rangeTop = Math.min(state.rangeTop, before.faceU);
+  let rangeBase = Math.max(state.rangeBase, before.faceU);
+  /** Pay for a move: full price once, less every time it comes round again. */
+  const reward = (move: SurfMove, points: number, stoke: number): number => {
+    const worth = freshness(repertoire, move);
+    const paid = Math.round(points * worth * swell.scoreScale);
+    repertoire = used(repertoire, move);
     bonus += paid;
+    flow += stoke * worth;
     return paid;
+  };
+  /** Ready to be scored for another turn: a breath since the last one, and some face covered. */
+  const turnable = (): boolean => turnCooldown === 0 && rangeBase - rangeTop > TURN_TRAVEL;
+  const scored = (): void => {
+    turnCooldown = TURN_COOLDOWN;
+    rangeTop = before.faceU;
+    rangeBase = before.faceU;
   };
 
   // ---- lip boundary: snap off it, float over it, pop an air, or kick out on the shoulder
   const rideTime = state.rideTime + dt;
-  let { lipPlay, airSpeed } = state;
+  let { lipPlay, airSpeed, lipStrikes } = state;
+  if (before.faceU > 0.34) lipStrikes = 0;
   let peakAir = 0;
+  let wentOver = false;
   const pastChannel = dir > 0 ? x > params.channelRightX : x < params.channelLeftX;
+  const soft = rideTime > KICKOUT_MIN_RIDE && (pastChannel || wavePocket(params, x) > KICKOUT_POCKET);
   const ledge = crest - 0.04 * swell.faceWidth;
   if (z > ledge && climb > 0 && state.phase === 'riding') {
-    const soft = pastChannel || wavePocket(params, x) > KICKOUT_POCKET;
-    if (soft && rideTime > KICKOUT_MIN_RIDE) {
+    if (soft) {
       if (z > crest + 5.5) exit = 'kickout';
     } else {
       const fast = speed / swell.peelSpeed;
-      const turningBack = input.steer * dir < -0.35;
-      const committed = lipTurn === 0 && !state.inBarrel && before.barrelDepth < 0.12 && climbedFrom > 0.26;
-      if (committed && input.pump && fast > 0.72 && climb > 0.22) {
-        // Shift at the top of a fast climb: launch clear off the lip ramp.
-        lipPlay = 'air';
-        airSpeed = 2.6 + clamp(0.32 * speed * Math.sin(climb) * steep, 0, 2.8);
-        peakAir = 0;
-        climbedFrom = 0;
-      } else if (committed && (forward > 0.3 || (input.steer * dir > 0.25 && !turningBack)) && fast > 0.65 && lipThrow(params, x) > 0.08) {
-        // Weight forward (W) or driving across a throwing lip: float along the top of it.
-        lipPlay = 'floater';
-        climbedFrom = 0;
-      } else if (lipTurn === 0) {
-        if (turnCooldown === 0 && climbedFrom > 0.28 && fast > 0.5) {
-          events.push({ type: 'snap', bonus: reward(260 + 240 * clamp(fast - 0.5, 0, 1)) });
-          turnCooldown = TURN_COOLDOWN;
+      const turningBack = Math.min(input.steer * dir, lean * dir) < -0.2;
+      if (lipTurn === 0) {
+        const wantsAir = pumpHeld > 0 && pumpHeld < FRESH_PRESS;
+        const wantsFloat = forwardHeld > 0 && forwardHeld < FRESH_PRESS;
+        const missing = wantsAir ? airNeeds(fast, climb) : wantsFloat ? floatNeeds(fast, lipThrow(params, x)) : null;
+        if ((wantsAir || wantsFloat) && !missing && !state.inBarrel && before.barrelDepth < 0.12 && climbedFrom > 0.26) {
+          lipPlay = wantsAir ? 'air' : 'floater';
+          if (wantsAir) airSpeed = 2.6 + clamp(0.32 * speed * Math.sin(climb) * steep, 0, 2.8);
           climbedFrom = 0;
-          flow += 0.12;
+          lipStrikes = 0;
+        } else {
+          if (turningBack) {
+            if (turnable() && fast > 0.45) {
+              events.push({ type: 'snap', bonus: reward('snap', 260 + 240 * clamp(fast - 0.5, 0, 1), 0.12) });
+              scored();
+            }
+            speed *= 0.94;
+            lipStrikes = 0;
+          } else {
+            // Nobody told the board to turn: it hangs on the lip, loses its way and slides back.
+            if (missing) events.push({ type: 'miss', move: wantsAir ? 'air' : 'floater', reason: missing });
+            speed *= HANG_SPEED;
+            lipStrikes += 1;
+            wentOver = lipStrikes > MAX_HANGS;
+          }
+          climbedFrom = 0;
+          lipTurn = LIP_TURN;
         }
-        lipTurn = LIP_TURN;
-        speed *= 0.92;
       }
       z = ledge;
     }
@@ -529,19 +736,18 @@ function stepRide(state: SurfState, input: SurfInput, dt: number): SurfState {
   if (wave.faceU > 0.52 || !riding || lipTurn > 0 || lipPlay !== 'none') {
     topClimb = 0;
     topReach = 1;
-  } else if (wave.faceU < 0.4 || topClimb > 0) {
+  } else if (wave.faceU < 0.42 || topClimb > 0) {
     topClimb = Math.max(topClimb, climb);
     topReach = Math.min(topReach, wave.faceU);
-    if (topClimb > 0.18 && climb < topClimb - 0.78 && climb < -0.25 && carveG * dir < -2.2) {
-      if (turnCooldown === 0 && speed > 0.55 * swell.peelSpeed) {
+    if (topClimb > 0.18 && climb < topClimb - 0.7 && climb < -0.2 && carveG * dir < -1.7) {
+      if (turnable() && speed > 0.55 * swell.peelSpeed) {
         const kind = topReach < 0.15 ? 'snap' : 'carve';
         events.push({
           type: kind,
-          bonus: reward(240 + 220 * clamp(speed / swell.peelSpeed - 0.55, 0, 1) + 120 * clamp(-climbRate / 3, 0, 1)),
+          bonus: reward(kind, 240 + 220 * clamp(speed / swell.peelSpeed - 0.55, 0, 1) + 120 * clamp(-climbRate / 3, 0, 1), 0.12),
         });
-        turnCooldown = TURN_COOLDOWN;
+        scored();
         climbedFrom = 0;
-        flow += 0.12;
       }
       topClimb = 0;
       topReach = 1;
@@ -549,10 +755,9 @@ function stepRide(state: SurfState, input: SurfInput, dt: number): SurfState {
   }
 
   let dropDepth = climb < -0.2 ? Math.max(state.dropDepth, wave.faceU) : state.dropDepth;
-  if (turnCooldown === 0 && dropDepth > mix(0.48, 0.66, state.rhythm) && climb > 0.18 && climbRate > 0.25) {
-    events.push({ type: 'bottomTurn', bonus: reward(160 + 180 * clamp(speed / swell.peelSpeed - 0.75, 0, 1)) });
-    turnCooldown = TURN_COOLDOWN;
-    flow += 0.1;
+  if (dropDepth > 0.48 && climb > 0.18 && climbRate > 0.25 && turnable()) {
+    events.push({ type: 'bottomTurn', bonus: reward('bottomTurn', 160 + 180 * clamp(speed / swell.peelSpeed - 0.75, 0, 1), 0.1) });
+    scored();
     dropDepth = 0;
   }
 
@@ -565,15 +770,13 @@ function stepRide(state: SurfState, input: SurfInput, dt: number): SurfState {
     if (cutbackSwing > 1.15 && turnCooldown === 0 && wave.pocket < 60) {
       if (cutbackPocket < 0.72 * waveHollow(params, x)) {
         // Carried all the way back to the whitewater foam rebound: Roundhouse cutback!
-        events.push({ type: 'roundhouse', bonus: reward(540 + 220 * clamp(cutbackSwing - 1.15, 0, 1)) });
-        speed = Math.max(speed, breakingSpeed(state.t, swell, before.side, state.waveSeed)) + 1.8;
+        events.push({ type: 'roundhouse', bonus: reward('roundhouse', 540 + 220 * clamp(cutbackSwing - 1.15, 0, 1), 0.22) });
+        speed = Math.max(speed, breakingSpeed(state.t, swell, state.waveSeed)) + 1.8;
         turnLoad = Math.max(turnLoad, 0.72);
-        flow += 0.22;
       } else {
-        events.push({ type: 'cutback', bonus: reward(320 + 160 * clamp(cutbackSwing - 1.15, 0, 1)) });
-        flow += 0.14;
+        events.push({ type: 'cutback', bonus: reward('cutback', 320 + 160 * clamp(cutbackSwing - 1.15, 0, 1), 0.14) });
       }
-      turnCooldown = TURN_COOLDOWN;
+      scored();
     }
     cutbackSwing = 0;
     cutbackPocket = Infinity;
@@ -583,118 +786,126 @@ function stepRide(state: SurfState, input: SurfInput, dt: number): SurfState {
   const snapped = lipTurn > 0 || events.some((event) => event.type === 'snap' || event.type === 'carve' || event.type === 'roundhouse');
   const carveIntensity = snapped ? 1 : damp(state.carveIntensity, bite * clamp(speed / swell.peelSpeed, 0, 1), 7, dt);
 
-  // ---- dangers & honest wipeouts (4 real causes)
+  // ---- dangers: each one builds up where the player can see it, and drains away when they react
   const foamExposure =
     wave.foamIntensity > 0.52
-      ? state.foamExposure + dt * (1 + 2.2 * (wave.foamIntensity - 0.52))
+      ? state.foamExposure + dt * (1 + 1.4 * (wave.foamIntensity - 0.52))
       : Math.max(state.foamExposure - 2.2 * dt, 0);
 
-  // (1) Falling lip impact guillotine or standing tall inside a heavy slab tube.
   const thrown = lipThrow(params, x);
   const hollowHere = waveHollow(params, x);
-  const landingU = lipLanding(params);
-  const inImpactZone =
+  const underLanding =
     riding &&
+    rideTime > DROP_GRACE &&
     thrown > 0.74 &&
     wave.pocket > -5 &&
     wave.pocket < 0.62 * hollowHere &&
-    Math.abs(wave.faceU - landingU) < 0.08;
-  const heavyRoofHit = riding && state.inBarrel && wave.barrelDepth > 0.78 && crouch < 0.62 && params.slab > 0.15;
+    Math.abs(wave.faceU - lipLanding(params)) < LIP_BAND;
+  const headInRoof = riding && state.inBarrel && wave.barrelDepth > 0.78 && crouch < 0.62 && params.slab > 0.15;
   const lipExposure =
-    inImpactZone || heavyRoofHit
-      ? state.lipExposure + dt * (inImpactZone ? 1.5 : 0.95)
-      : Math.max(state.lipExposure - 2.6 * dt, 0);
+    underLanding || headInRoof
+      ? state.lipExposure + dt * (underLanding ? 1 : LIP_FUSE / ROOF_FUSE)
+      : Math.max(state.lipExposure - 1.8 * dt, 0);
 
-  // (2) Pearling / nosediving: greedily holding W straight down the steepest critical upper wall.
-  const criticalPearl =
-    forward > 0.65 &&
-    wave.faceU > 0.02 &&
-    wave.faceU < 0.38 &&
-    steep > 0.85 &&
-    climb < -0.78 &&
-    speed > 0.72 * swell.peelSpeed;
-  const pearlExposure = criticalPearl
-    ? state.pearlExposure + dt * (1 + 0.65 * (steep - 0.85))
-    : Math.max(state.pearlExposure - 3.0 * dt, 0);
+  // Weight over the nose, pointing straight down something steep: the nose goes under a little more every moment.
+  const nosing = forward > 0.65 && rideTime > DROP_GRACE && climb < -0.78 && wave.faceU > 0.02 && wave.faceU < 1 && steep > 0.3 && speed > 0.72 * swell.peelSpeed;
+  const pearlExposure = nosing ? state.pearlExposure + dt : Math.max(state.pearlExposure - 2.5 * dt, 0);
 
+  const deepAgo = wave.barrelDepth > 0.5 ? 0 : state.deepAgo + dt;
   let wipeoutCause: WipeoutCause | null = null;
-  if (foamExposure > 0.42) wipeoutCause = state.inBarrel ? 'closeout' : 'whitewater';
-  else if (lipExposure > 0.34) wipeoutCause = 'lip';
-  else if (pearlExposure > 0.36) wipeoutCause = 'pearl';
+  if (wentOver) wipeoutCause = 'falls';
+  else if (foamExposure > FOAM_FUSE) wipeoutCause = deepAgo < 0.5 ? 'closeout' : 'whitewater';
+  else if (lipExposure > LIP_FUSE) wipeoutCause = 'lip';
+  else if (pearlExposure > NOSE_FUSE) wipeoutCause = 'pearl';
 
-  // ---- shoulder exit (either past the canyon channel or stalled out on the flat shoulder)
+  // ---- shoulder exit: past the canyon channel, in deep water
   const beyond = dir > 0 ? x - params.channelRightX : params.channelLeftX - x;
-  const stalledOut = riding && wave.faceU > 1.75 && wave.pocket > 55 && speed < 5.5;
-  if (exit === null && (beyond > SHOULDER_EXIT || stalledOut)) exit = 'shoulder';
+  if (exit === null && beyond > SHOULDER_EXIT) exit = 'shoulder';
 
-  // ---- barrel tracking: ONLY bank barrel time/records/bonus upon clean exit OUT THE FRONT into daylight!
-  let { inBarrel, barrelRun, pendingBarrelScore, barrelTime, bestSingleBarrel } = state;
-  const barrelBonus = (seconds: number): number => reward(320 + 440 * Math.min(seconds, 9));
+  // ---- barrel: the clock runs only with the lip overhead, and pays only for coming out again
+  let { inBarrel, barrelRun, barrelGap, pendingBarrelScore, barrelTime, bestSingleBarrel } = state;
   const grabNow = inBarrel && input.pump;
-  const exitedCleanly =
-    inBarrel &&
-    !wipeoutCause &&
-    wave.barrelDepth <= 0.12 &&
-    wave.pocket > 0.25 * hollowHere &&
-    wave.foamIntensity < 0.22 &&
-    foamExposure < 0.04;
-  if (riding && !wipeoutCause && ((inBarrel && !exitedCleanly) || wave.inBarrelZone)) {
+  const bank = (): void => {
+    if (barrelRun >= MIN_MADE_BARREL) {
+      barrelTime += barrelRun;
+      bestSingleBarrel = Math.max(bestSingleBarrel, barrelRun);
+      const full = (TUBE_FULL * (1 - Math.exp(-barrelRun / TUBE_FULL))) / barrelRun;
+      const paid = reward('barrel', 320 + full * pendingBarrelScore, 0.22);
+      events.push({ type: 'barrelExit', seconds: barrelRun, bonus: paid });
+    }
+  };
+  if (riding && !wipeoutCause && wave.inBarrelZone) {
     if (!inBarrel) {
       inBarrel = true;
       barrelRun = 0;
       pendingBarrelScore = 0;
       events.push({ type: 'barrelEnter' });
     }
-    if (wave.barrelDepth > 0.12) {
-      barrelRun += dt;
-      pendingBarrelScore += (220 + (input.pump ? 140 : 0)) * wave.barrelDepth * swell.scoreScale * dt;
+    barrelGap = 0;
+    barrelRun += dt;
+    // Deep, tucked in and on a quiet rail is what the judges want to see.
+    pendingBarrelScore += (TUBE_PAY + (input.pump ? TUBE_GRAB : 0)) * wave.barrelDepth * (1 - TUBE_QUIET * Math.abs(lean)) * dt;
+  } else if (inBarrel && !wipeoutCause) {
+    barrelGap += dt;
+    if (barrelGap > BARREL_GAP) {
+      // Out in front of the section is a made barrel. Out through the curtain, or into the foam, is not.
+      if (foamExposure === 0 && thrown < 0.9) bank();
+      inBarrel = false;
+      barrelRun = 0;
+      barrelGap = 0;
+      pendingBarrelScore = 0;
     }
-  } else if (exitedCleanly) {
-    // Clean exit out the front into daylight -> BANK IT!
-    inBarrel = false;
-    if (barrelRun >= MIN_MADE_BARREL) {
-      barrelTime += barrelRun;
-      bestSingleBarrel = Math.max(bestSingleBarrel, barrelRun);
-      const banked = barrelBonus(barrelRun) + Math.round(pendingBarrelScore);
-      bonus += Math.round(pendingBarrelScore);
-      events.push({ type: 'barrelExit', seconds: barrelRun, bonus: banked });
-      flow += 0.22;
-    }
-    barrelRun = 0;
-    pendingBarrelScore = 0;
   }
 
-  // ---- score (live open-face & flow score; barrel points wait for clean exit)
+  // ---- score: a little for being in the right place, much more for what is done there
   const inPocket = Math.exp(-(((wave.pocket - 20) / 42) ** 2));
-  flow = clamp(flow + (inPocket > 0.45 ? 0.05 : -0.05) * dt + (inBarrel ? 0.1 : 0.09 * legs.rhythm) * dt, 0, 1);
+  const drift = inPocket > 0.45 && flow < 0.3 ? 0.03 : -0.035;
+  flow = clamp(flow + (drift + (inBarrel ? 0.1 * (1 - TUBE_FUSS * Math.abs(lean)) : 0.09 * legs.rhythm)) * dt, 0, 1);
   const multiplier = 1 + 2 * flow + (inBarrel ? 1 + wave.barrelDepth : 0) + (grabNow ? 1 : 0);
   const pace = clamp(speed / swell.peelSpeed, 0, 1.6);
-  const perSecond = (10 + (55 * inPocket + 50 * legs.rhythm) * pace) * multiplier;
+  const onFace = 1 - smoothstep(0.75, 1, wave.faceU);
+  // What the tube itself is worth is only ever paid on the way out of it.
+  const perSecond = (8 + (38 * inPocket * onFace + 50 * legs.rhythm) * pace) * (1 + 2 * flow);
   let score = state.score + perSecond * swell.scoreScale * dt;
 
   const dropping = state.phase === 'drop' && wave.faceU < 0.56 && state.phaseTime < 3.2 && climb < -0.15;
-  const ended = wipeoutCause !== null || exit !== null;
-
   if (wipeoutCause) {
     // Closeout or any wipeout inside a barrel FORFEITS the current unbanked barrel run.
-    barrelRun = 0;
-    pendingBarrelScore = 0;
     events.push({ type: 'wipeout', cause: wipeoutCause });
   } else if (exit) {
     // Riding cleanly out of a barrel straight into the channel/kickout still banks the barrel.
-    if (inBarrel && barrelRun >= MIN_MADE_BARREL) {
-      barrelTime += barrelRun;
-      bestSingleBarrel = Math.max(bestSingleBarrel, barrelRun);
-      const banked = barrelBonus(barrelRun) + Math.round(pendingBarrelScore);
-      bonus += Math.round(pendingBarrelScore);
-      events.push({ type: 'barrelExit', seconds: barrelRun, bonus: banked });
-    }
+    if (inBarrel) bank();
+    events.push({ type: 'complete', exit });
+    bonus += Math.round(MADE_IT * swell.scoreScale);
+  }
+  const ended = wipeoutCause !== null || exit !== null;
+  if (ended) {
     barrelRun = 0;
     pendingBarrelScore = 0;
-    events.push({ type: 'complete', exit });
-    bonus += Math.round(550 * swell.scoreScale);
   }
   score += bonus;
+
+  const seen = ended
+    ? null
+    : foresee({
+        wave,
+        params,
+        dir,
+        climb,
+        lean,
+        speed,
+        closing: breakingSpeed(t, swell, state.waveSeed) - vx * dir,
+        width: swell.faceWidth,
+        hollow: hollowHere,
+        tall: headInRoof && !underLanding,
+        soft,
+        foamExposure,
+        lipExposure,
+        pearlExposure,
+        strikes: lipStrikes,
+      });
+  // A warning stays up long enough to be read.
+  const warning = seen ?? (!ended && state.warnedFor < WARNING_HOLD ? state.warning : null);
 
   return {
     ...state,
@@ -707,7 +918,7 @@ function stepRide(state: SurfState, input: SurfInput, dt: number): SurfState {
     speed,
     heading,
     headingRate,
-    direction,
+    direction: dir,
     rideSide: wave.side,
     lean,
     crouch,
@@ -729,12 +940,26 @@ function stepRide(state: SurfState, input: SurfInput, dt: number): SurfState {
     towSweetSpot: 0,
     inBarrel: inBarrel && !ended,
     barrelRun,
+    barrelGap: ended ? 0 : barrelGap,
+    deepAgo,
     pendingBarrelScore,
     barrelTime,
     bestSingleBarrel,
     foamExposure,
     lipExposure,
     pearlExposure,
+    lipStrikes,
+    warning,
+    warnedFor: warning === null ? 0 : warning === state.warning ? state.warnedFor + dt : dt,
+    forwardHeld,
+    pumpHeld,
+    pumpRest: legs.rest,
+    squat: legs.squat,
+    endedLow: ended && wave.faceU > 0.82,
+    steered: state.steered + (Math.abs(input.steer) > 0.2 ? dt : 0),
+    rangeTop,
+    rangeBase,
+    repertoire,
     turnCooldown,
     dropDepth,
     climbedFrom,
@@ -769,7 +994,7 @@ function stepAloft(state: SurfState, input: SurfInput, dt: number): SurfState {
   const t = state.t + dt;
   const params = waveParams(t, swell, state.waveSeed);
   const dir: -1 | 1 = state.direction === 0 ? 1 : state.direction;
-  const running = breakingSpeed(t, swell, dir < 0 ? 'left' : 'right', state.waveSeed);
+  const running = breakingSpeed(t, swell, state.waveSeed);
   const floating = state.lipPlay === 'floater';
   let speed = Math.max(state.speed - (floating ? 1.5 : 0.45) * dt, Math.min(state.speed, 1.02 * running));
   let heading = floating
@@ -784,7 +1009,7 @@ function stepAloft(state: SurfState, input: SurfInput, dt: number): SurfState {
   let wave: WaveSample;
   let wipeoutCause: WipeoutCause | null = null;
   const events: SurfEvent[] = [];
-  let score = state.score;
+  let { score, repertoire } = state;
 
   if (floating) {
     floatTime += dt;
@@ -817,10 +1042,13 @@ function stepAloft(state: SurfState, input: SurfInput, dt: number): SurfState {
       } else {
         const seconds = floatTime > 0 ? floatTime + airTime : airTime;
         const points = floatTime > 0 ? 340 + 210 * seconds : 400 + 280 * seconds;
-        const bonus = Math.round(points * swell.scoreScale);
-        events.push({ type: floatTime > 0 ? 'floater' : 'air', seconds, bonus });
+        const move = floatTime > 0 ? 'floater' : 'air';
+        const worth = freshness(repertoire, move);
+        const bonus = Math.round(points * worth * swell.scoreScale);
+        repertoire = used(repertoire, move);
+        events.push({ type: move, seconds, bonus });
         score += bonus;
-        flow = clamp(flow + 0.18, 0, 1);
+        flow = clamp(flow + 0.18 * worth, 0, 1);
         speed = Math.min(Math.max(speed, running) + 1, 1.65 * swell.peelSpeed, TOP_SPEED);
         turnLoad = 0.55;
         foamExposure = -LANDING_GRACE;
@@ -836,6 +1064,9 @@ function stepAloft(state: SurfState, input: SurfInput, dt: number): SurfState {
 
   const kmh = damp(state.speedKmh, speedKmh(swell, speed * Math.sin(heading), -speed * Math.cos(heading)), 8, dt);
   const landed = lipPlay === 'none';
+  // Coming down with the nose still up the wave is the one way to spoil a landing. The other thing worth knowing up there is what is waiting below.
+  const flying = !floating && !wipeoutCause && airTime > 0.25;
+  const warning = !flying ? null : floatTime === 0 && climbOf(heading, dir) > 0.42 ? 'land' : wave.pocket < 4 ? 'foam' : null;
   return {
     ...state,
     phase: wipeoutCause ? 'wipeout' : 'riding',
@@ -868,6 +1099,15 @@ function stepAloft(state: SurfState, input: SurfInput, dt: number): SurfState {
     foamExposure,
     lipExposure: 0,
     pearlExposure: 0,
+    lipStrikes: 0,
+    warning,
+    warnedFor: warning ? state.warnedFor + dt : 0,
+    forwardHeld: input.trim > 0.3 ? state.forwardHeld + dt : 0,
+    pumpHeld: input.pump ? state.pumpHeld + dt : 0,
+    deepAgo: state.deepAgo + dt,
+    rangeTop: wave.faceU,
+    rangeBase: wave.faceU,
+    repertoire,
     turnCooldown: landed ? 0.6 : TURN_COOLDOWN,
     dropDepth: 0,
     climbedFrom: 0,
@@ -955,12 +1195,33 @@ function stepComplete(state: SurfState, dt: number): SurfState {
   };
 }
 
+/** What to do differently, read off the way it ended. */
+function lessonOf(state: SurfState): RideLesson | null {
+  switch (state.wipeoutCause) {
+    case null:
+      return null;
+    case 'whitewater':
+      return state.steered < 0.4 ? 'steer' : state.endedLow ? 'low' : 'slow';
+    case 'closeout':
+      return 'deep';
+    case 'lip':
+      return 'lip';
+    case 'falls':
+      return 'crest';
+    case 'pearl':
+      return 'nose';
+    case 'landing':
+      return 'landing';
+  }
+}
+
 /** The scorecard, once the ride is over. Only cleanly exited barrels count. */
 export function summarizeRide(state: SurfState): RideSummary | null {
   if (state.phase !== 'wipeout' && state.phase !== 'complete') return null;
   return {
     outcome: state.phase,
     cause: state.wipeoutCause,
+    lesson: lessonOf(state),
     exit: state.exit,
     side: state.direction < 0 ? 'left' : 'right',
     peakWaveM: state.peakWaveM,

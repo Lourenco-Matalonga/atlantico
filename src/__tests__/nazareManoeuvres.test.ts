@@ -1,8 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { SURF_STEP, climbOf, createSurfState } from '../games/nazare/surfPhysics';
 import type { SurfEvent, SurfState, SwellPreset } from '../games/nazare/types';
 import { SWELL_CONFIGS, SWELL_ORDER, sampleWaveAt, waveCrestZ, waveLineX, waveParams } from '../games/nazare/waveMath';
 import { SIDES, charger, dropped, ended, run, take, trimTo, type Bot, type Dir } from './nazareBots';
+
+// Whole rides are simulated here: on a busy machine that takes longer than the usual five seconds.
+vi.setConfig({ testTimeout: 60_000 });
 
 const { nazare22 } = SWELL_CONFIGS;
 
@@ -41,6 +44,9 @@ function onTheFace(preset: SwellPreset, dir: Dir, q: number, u: number, extra: P
     turnCooldown: 0,
     dropDepth: 0,
     climbedFrom: u,
+    // A turn has to cover some face to count: where this one came down from, and where it climbed from.
+    rangeTop: extra.dropDepth ? 0.2 : u,
+    rangeBase: Math.max(extra.climbedFrom ?? u, u),
     topClimb: 0,
     topReach: 1,
     cutbackSwing: 0,
@@ -52,10 +58,12 @@ function onTheFace(preset: SwellPreset, dir: Dir, q: number, u: number, extra: P
   };
 }
 
-/** Rhythmic manual carving weave on the steep face. */
-function pumpWeave(dir: Dir, period: number, pump: boolean): Bot {
+/** Rhythmic manual carving weave on the steep face, with or without a push of the legs on each way up. */
+function pumpWeave(dir: Dir, period: number, legs: 'none' | 'timed' | 'held' | 'hammered'): Bot {
   return (s) => {
-    const waveLine = 0.46 + 0.24 * Math.sin((2 * Math.PI * s.t) / period);
+    const beat = (2 * Math.PI * s.t) / period;
+    const waveLine = 0.46 + 0.24 * Math.sin(beat);
+    const pump = legs === 'held' || (legs === 'timed' && Math.cos(beat) < 0) || (legs === 'hammered' && Math.sin(12 * beat) > 0);
     return trimTo(dir, waveLine, { pump })(s);
   };
 }
@@ -89,13 +97,14 @@ describe.each(SIDES)('manual rhythmic pumping direction %i: the %s', (dir) => {
 
   it('requires real rhythmic carving — holding Shift straight gives ZERO free weave or speed', () => {
     for (const preset of SWELL_ORDER) {
-      const from = open(preset);
+      // Well ahead of the tube: under the lip the same key is a hand on the rail, which does help.
+      const from = onTheFace(preset, dir, 52, 0.42);
       const steady = gained(from, trimTo(dir, 0.42));
       const straightShift = gained(from, trimTo(dir, 0.42, { pump: true }));
-      const manualPump = gained(from, pumpWeave(dir, 2.0, true));
-      // Straight-line Shift produces no fake rhythm or free speed burst.
+      const manualPump = gained(from, pumpWeave(dir, 2.0, 'timed'));
+      // Straight-line Shift produces no fake rhythm or free speed burst: staying down there costs speed.
       expect(straightShift.rhythm, preset).toBeLessThan(0.12);
-      expect(Math.abs(straightShift.speed - steady.speed), preset).toBeLessThan(0.6);
+      expect(straightShift.speed, preset).toBeLessThan(steady.speed - 0.3);
       // Real rhythmic carving + Shift builds genuine momentum and rhythm.
       expect(manualPump.speed, preset).toBeGreaterThan(steady.speed + 0.6);
       expect(manualPump.rhythm, preset).toBeGreaterThan(0.45);
@@ -104,23 +113,34 @@ describe.each(SIDES)('manual rhythmic pumping direction %i: the %s', (dir) => {
 
   it('pays rhythmic leg work on top of rail carving alone', () => {
     const from = open('nazare22');
-    const railOnly = gained(from, pumpWeave(dir, 2.0, false));
-    const withLegs = gained(from, pumpWeave(dir, 2.0, true));
+    const railOnly = gained(from, pumpWeave(dir, 2.0, 'none'));
+    const withLegs = gained(from, pumpWeave(dir, 2.0, 'timed'));
     expect(withLegs.speed).toBeGreaterThan(railOnly.speed + 0.5);
     expect(withLegs.rhythm).toBeGreaterThan(railOnly.rhythm + 0.3);
+  });
+
+  it('gives one push for one press: keeping Shift down or hammering it through the same turns pays nothing', () => {
+    const from = open('nazare22');
+    const railOnly = gained(from, pumpWeave(dir, 2.0, 'none'));
+    const timed = gained(from, pumpWeave(dir, 2.0, 'timed'));
+    for (const legs of ['held', 'hammered'] as const) {
+      const lazy = gained(from, pumpWeave(dir, 2.0, legs));
+      expect(lazy.speed, legs).toBeLessThan(railOnly.speed + 0.35);
+      expect(lazy.rhythm, legs).toBeLessThan(0.75 * timed.rhythm);
+    }
   });
 
   it('does not pay for stirring the stick rapidly, or for bouncing on the flats', () => {
     const from = open('nazare22');
     const stirred = gained(from, (s) => ({ steer: dir * rock(s, 0.16), pump: true }));
-    const worked = gained(from, pumpWeave(dir, 2.0, true));
+    const worked = gained(from, pumpWeave(dir, 2.0, 'timed'));
     expect(stirred.rhythm).toBeLessThan(0.35 * worked.rhythm);
     const flats = run(onTheFace('nazare22', dir, 38, 1.35), (s) => ({ steer: dir * rock(s, 1.6), pump: true }), 0.6);
     expect(Math.max(...flats.trace.map((s) => s.pumpDrive))).toBeLessThan(0.05);
   });
 
   it('compresses knees falling down the face and extends rising back up', () => {
-    const { trace } = run(open('nazare22'), pumpWeave(dir, 2.0, true), SECONDS);
+    const { trace } = run(open('nazare22'), pumpWeave(dir, 2.0, 'timed'), SECONDS);
     const later = trace.slice(180);
     const falling = later.filter((s) => climbOf(s.heading, dir) < -0.18).map((s) => s.crouch);
     const climbing = later.filter((s) => climbOf(s.heading, dir) > 0.18).map((s) => s.crouch);
@@ -217,8 +237,9 @@ describe.each(SIDES)('rail and lip direction %i: the %s', (dir) => {
       expect(state.wave.faceU).toBeGreaterThan(0);
       expect(state.speed).toBeGreaterThan(0.8 * SWELL_CONFIGS[preset].peelSpeed);
 
-      // Without Shift or W, climbing into the lip snaps off it instead.
-      expect(run(ramp, () => ({ steer: -dir * 0.1 }), 2).events.some((e) => e.type === 'snap')).toBe(true);
+      // Turning back down instead snaps off the lip; doing nothing at all is not a move, and is not paid as one.
+      expect(run(ramp, () => ({ steer: -dir }), 2).events.some((e) => e.type === 'snap')).toBe(true);
+      expect(run(ramp, () => ({ steer: dir * 0.4 }), 1.2).events.filter((e) => e.type !== 'barrelEnter')).toEqual([]);
     }
 
     // Steering nose-upward into the wall on a huge air landing causes a real landing wipeout.
