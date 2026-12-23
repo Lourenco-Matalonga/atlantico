@@ -304,6 +304,8 @@ export function deckOver(ring: readonly LngLat[]): number | null {
 
 /** Slip lanes this close beside a deck are part of its approach. */
 const BESIDE_M = 7;
+/** A street the map does not call a bridge lies on the ground, unless the deck covers it: this close beside one it still has room to pass. */
+const COVERED_M = 3;
 
 /**
  * The stretch of a straight line that runs along the top of a deck, as fractions of the line, or null.
@@ -318,7 +320,7 @@ export function alongDeck(a: LngLat, b: LngLat, groundM?: (lng: number, lat: num
     const [t0, t1] = [-p.along / run, (p.length - p.along) / run].sort((x, y) => x - y) as [number, number];
     const from = Math.max(0, t0);
     const to = Math.min(1, t1);
-    if (from < to && Math.abs(p.aside + (q.aside - p.aside) * ((from + to) / 2)) < deck.widthM / 2 + BESIDE_M) {
+    if (from < to && Math.abs(p.aside + (q.aside - p.aside) * ((from + to) / 2)) < deck.widthM / 2 + (groundM ? COVERED_M : BESIDE_M)) {
       if (groundM) {
         const mid = (from + to) / 2;
         const lng = a[0] + (b[0] - a[0]) * mid;
