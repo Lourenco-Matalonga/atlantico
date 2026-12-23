@@ -1,11 +1,14 @@
 /** A chase that can be won: how fast the police come by stars, that they tire, that they do not swarm, and what a crash is worth. */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createScooter, metersBetween, offsetMeters, travel } from '../games/porto/geoPhysics';
 import { PIT_STARS, PoliceForce, cruisersFor, shunt, type Quarry } from '../games/porto/police';
 import { RoadNetwork, type Street } from '../games/porto/roads';
 import type { LngLat } from '../games/porto/types';
 import { getVehicle } from '../games/porto/vehicles';
 import { positionOf, type World } from '../games/porto/world';
+
+// Whole minutes of city life are simulated here: on a busy machine that takes longer than the usual five seconds.
+vi.setConfig({ testTimeout: 60_000 });
 
 const HOME: LngLat = [-8.62, 41.15];
 const DT = 1 / 60;

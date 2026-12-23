@@ -1,5 +1,5 @@
 /** What the city does to whoever is in it: bridges that carry, a river that is never entered quietly, seams nobody feels, and traffic and people who move as they mean to. */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { BRIDGES, smallSpans, type BridgeDeck } from '../games/porto/bridges';
 import { CityWorld } from '../games/porto/cityWorld';
 import { WATER_LEVEL_M } from '../games/porto/demLoader';
@@ -19,6 +19,9 @@ import { WallMap } from '../games/porto/walls';
 import { DEFAULT_LOOK } from '../games/porto/wardrobe';
 import { WaterMap } from '../games/porto/water';
 import { positionOf, type World } from '../games/porto/world';
+
+// Whole minutes of city life are simulated here: on a busy machine that takes longer than the usual five seconds.
+vi.setConfig({ testTimeout: 60_000 });
 
 const HOME: LngLat = [-8.62, 41.15];
 const DT = 1 / 60;

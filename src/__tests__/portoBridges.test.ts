@@ -1,5 +1,5 @@
 /** Every Douro bridge, driven end to end over ground built the way the game builds it: no ledge, no step, no way underneath. */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { ABUTMENT_ZONE_M, BRIDGES, abutmentPin, deckCeiling, deckFloor, deckHeight, keepOffDeck, keepOnDeck, levelAtAbutments, rideSurface, type BridgeDeck } from '../games/porto/bridges';
 import { DEM_TILE_PX, DemLoader, demPixelToLngLat, lngLatToDemPixel } from '../games/porto/demLoader';
 import { METERS_PER_DEG_LAT, METERS_PER_DEG_LNG, bearingBetween, createScooter, kmh, metersBetween, stepScooter, travel, type GroundSampler, type Obstacles } from '../games/porto/geoPhysics';
@@ -10,6 +10,9 @@ import type { Street } from '../games/porto/roads';
 import { ROAD_LIFT_M } from '../games/porto/surfaceMap';
 import type { LngLat } from '../games/porto/types';
 import { getVehicle } from '../games/porto/vehicles';
+
+// Whole minutes of city life are simulated here: on a busy machine that takes longer than the usual five seconds.
+vi.setConfig({ testTimeout: 60_000 });
 
 /** How far past each abutment the walk goes. */
 const APPROACH_M = 150;

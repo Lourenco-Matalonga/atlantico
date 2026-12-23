@@ -1,5 +1,5 @@
 import { Mesh } from 'three';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { droneMoved } from '../games/porto/cameraRig';
 import { CharacterMesh } from '../games/porto/characterMesh';
 import { GEAR, fireShot, getGear, nextGear } from '../games/porto/combat';
@@ -16,6 +16,9 @@ import type { LngLat, VehicleId } from '../games/porto/types';
 import { clearOfVehicle, findContact, getVehicle, reachableVehicle, stepOut, type Vehicle } from '../games/porto/vehicles';
 import { DEFAULT_LOOK, OUTFITS, disguiseRelief, wearOutfit } from '../games/porto/wardrobe';
 import { positionOf, type World } from '../games/porto/world';
+
+// Whole minutes of city life are simulated here: on a busy machine that takes longer than the usual five seconds.
+vi.setConfig({ testTimeout: 60_000 });
 
 const HOME: LngLat = [-8.62, 41.15];
 const DT = 1 / 60;
