@@ -174,7 +174,8 @@ export class RideCameraRig {
     const lead = rig.leadNear + (rig.leadFar - rig.leadNear) * this.speed;
     // Over the roof of a van rather than into its back doors.
     const aiming = camera === 'foot-aim';
-    const altitudeM = state.elevationM + state.hopHeight * (aiming ? 1 : 0) + (aiming ? SHOULDER_HEIGHT_M : TARGET_HEIGHT_M) + Math.max(0, length - 2.4) * 1.1 + state.grade * lead * 0.6;
+    // The view rides with the body, on its springs, not with the wheels.
+    const altitudeM = state.elevationM + (state.heaveM ?? 0) + state.hopHeight * (aiming ? 1 : 0) + (aiming ? SHOULDER_HEIGHT_M : TARGET_HEIGHT_M) + Math.max(0, length - 2.4) * 1.1 + state.grade * lead * 0.6;
     const ahead = travel([state.lng, state.lat], this.bearing, lead);
     const [lng, lat] = aiming ? travel(ahead, bearing + 90, SHOULDER_M) : ahead;
 
@@ -225,7 +226,7 @@ export class RideCameraRig {
     this.reach = 1;
     const bearing = wrapBearing(this.bearing + this.orbitBearing);
     const [lng, lat] = travel(at, bearing, rig.near * Math.sin(this.pitch * DEG));
-    const eyeM = state.elevationM + state.hopHeight + up * cos + left * sin + ahead * state.grade;
+    const eyeM = state.elevationM + (state.heaveM ?? 0) + state.hopHeight + up * cos + left * sin + ahead * state.grade;
     return { lng, lat, altitudeM: eyeM - rig.near * Math.cos(this.pitch * DEG), distanceM: rig.near, pitch: this.pitch, bearing, roll: roll * HEAD_LEAN };
   }
 }

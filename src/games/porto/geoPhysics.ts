@@ -93,6 +93,11 @@ export const MAX_SLIP_DEG = 62;
 const MAX_GRADE = 0.45;
 const MAX_CAMBER = 0.3;
 const MAX_STEP = 1 / 60;
+/** The body on its springs: how stiff they are (radians per second), how well damped, how hard a damper pushes before it blows off, and how far it all travels. */
+const SPRING_RATE = 13;
+const SPRING_DAMPING = 0.75;
+const DAMPER_MAX_MS2 = 95;
+const SPRING_TRAVEL_M = 0.17;
 /** Slower than this into something solid is a nudge, not a crash. */
 const CRASH_MS = 2.2;
 /** Less than this of the movement left means whatever it was stood in the way rather than alongside. */
@@ -149,6 +154,11 @@ export interface GeoScooterState {
   wheelSpin: number;
   /** Odometer. */
   distanceM: number;
+  /** How far the body rides above (+) or below (-) where its springs hold it, metres: `elevationM` is where the wheels are. */
+  heaveM?: number;
+  /** How fast that changes, and how fast the wheels were climbing in the last step; metres per second. */
+  heaveMs?: number;
+  climbMs?: number;
   /** What it crashed into during the last step, if anything. */
   impact?: Impact | null;
 }
@@ -383,6 +393,22 @@ export function standOnWheels(s: Readonly<GeoScooterState>, at: LngLat, bearingD
   };
 }
 
+/**
+ * The wheels take a kerb or a joint in the road at once; the body above them does not. It is thrown off its springs by as much
+ * as the wheels were lifted, and settles again within a third of a second. On a steady climb it rides where it always does.
+ */
+export function rideSprings(s: Pick<GeoScooterState, 'heaveM' | 'heaveMs' | 'climbMs'>, liftM: number, dt: number): { heaveM: number; heaveMs: number; climbMs: number } {
+  const climbMs = liftM / dt;
+  const heaveMs = (s.heaveMs ?? 0) - (climbMs - (s.climbMs ?? climbMs));
+  const heaveM = s.heaveM ?? 0;
+  const damper = clamp(-2 * SPRING_DAMPING * SPRING_RATE * heaveMs, -DAMPER_MAX_MS2, DAMPER_MAX_MS2);
+  const speed = heaveMs + (damper - SPRING_RATE * SPRING_RATE * heaveM) * dt;
+  const next = heaveM + speed * dt;
+  // On the bump stops the body goes where the wheels go.
+  if (Math.abs(next) > SPRING_TRAVEL_M) return { heaveM: Math.sign(next) * SPRING_TRAVEL_M, heaveMs: 0, climbMs };
+  return { heaveM: next, heaveMs: speed, climbMs };
+}
+
 function substep(s: GeoScooterState, input: ScooterInput, h: Handling, dt: number, ground: GroundSampler, obstacles: Obstacles | null): GeoScooterState {
   const airborne = s.hopHeight > 0 || s.hopVel > 0;
   const steer = damp(s.steer, clamp(input.steer, -1, 1), 9, dt);
@@ -446,6 +472,7 @@ function substep(s: GeoScooterState, input: ScooterInput, h: Handling, dt: numbe
   // A drop becomes height above the road below, and gravity does the rest.
   const dropped = stance.dropM ?? 0;
   const { hopHeight, hopVel } = airtime(dropped > 0 ? { ...s, hopHeight: s.hopHeight + dropped } : s, input.hop && !airborne ? h.hopSpeedMs : 0, dt);
+  const sprung = dropped > 0 || airborne ? { heaveM: damp(s.heaveM ?? 0, 0, 8, dt), heaveMs: 0, climbMs: 0 } : rideSprings(s, stance.elevationM - s.elevationM, dt);
   const cornering = Math.atan((Math.abs(speed) * yawRate) / GRAVITY);
   const limit = Math.abs(h.maxLean);
   return {
@@ -464,6 +491,7 @@ function substep(s: GeoScooterState, input: ScooterInput, h: Handling, dt: numbe
     slipDeg,
     wheelSpin: s.wheelSpin + (sliding ? 0 : (speed * dt) / h.wheelRadiusM),
     distanceM: s.distanceM + step.movedM,
+    ...sprung,
     // The hardest blow of the whole step is the one worth telling.
     impact: (impact?.speedMs ?? 0) > (s.impact?.speedMs ?? 0) ? impact : (s.impact ?? null),
   };
@@ -499,5 +527,5 @@ export function stepScooter(
 
 /** Every number a pose is drawn from. One NaN among them and the vehicle is gone from the picture. */
 export function isFinitePose(s: Readonly<GeoScooterState>): boolean {
-  return Number.isFinite(s.lng + s.lat + s.bearingDeg + s.speedMs + s.elevationM + s.grade + s.camber + s.steer + s.lean + s.pitch + s.hopHeight + s.hopVel + s.slipDeg + s.wheelSpin + s.distanceM);
+  return Number.isFinite(s.lng + s.lat + s.bearingDeg + s.speedMs + s.elevationM + s.grade + s.camber + s.steer + s.lean + s.pitch + s.hopHeight + s.hopVel + s.slipDeg + s.wheelSpin + s.distanceM + (s.heaveM ?? 0) + (s.heaveMs ?? 0) + (s.climbMs ?? 0));
 }

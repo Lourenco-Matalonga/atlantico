@@ -38,7 +38,7 @@ const handlers: Handlers = {
     tiles.set(keyOf(id), tile);
     rawStreets.set(keyOf(id), city.streets);
     const walks: Street[] = city.paths.filter(({ widthM }) => widthM >= PROMENADE_M).map(({ path, widthM }) => ({ path, widthM, kind: 'minor', oneway: false, bridge: false, speedMs: 1.3 }));
-    return [{ streets: city.streets, walks, names: city.names, water: city.water.filter(({ open }) => open).map(({ rings }) => rings), signals: tile.signalled.map((junction) => describeSignal(tile, junction)) }, []];
+    return [{ streets: city.streets, walks, names: city.names, water: city.water.map(({ rings }) => rings), signals: tile.signalled.map((junction) => describeSignal(tile, junction)) }, []];
   },
   grade({ id, heights }) {
     const tile = tileFor(id);
@@ -74,6 +74,7 @@ const handlers: Handlers = {
   },
   drop({ id }) {
     tiles.delete(keyOf(id));
+    rawStreets.delete(keyOf(id));
     profiles.delete(keyOf(id));
     return [null, []];
   },

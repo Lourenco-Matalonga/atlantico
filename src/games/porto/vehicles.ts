@@ -1,5 +1,5 @@
 /** The six vehicles of the sandbox: how they handle, what they weigh, and getting in and out of them. */
-import { CLASSIC_SCOOTER, bearingBetween, createScooter, metersBetween, travel, wrapBearing, type GeoScooterState, type Handling, type Obstacles } from './geoPhysics';
+import { CLASSIC_SCOOTER, METERS_PER_DEG_LAT, METERS_PER_DEG_LNG, bearingBetween, createScooter, metersBetween, travel, wrapBearing, type GeoScooterState, type Handling, type Obstacles } from './geoPhysics';
 import type { LngLat, VehicleId } from './types';
 
 const DEG = Math.PI / 180;
@@ -215,6 +215,38 @@ export function stepOut(kind: VehicleId, pose: Readonly<GeoScooterState>, obstac
 /** Taking the wheel: the vehicle's own position and motion, with the driver's odometer. */
 export function stepIn(driver: Readonly<GeoScooterState>, pose: Readonly<GeoScooterState>): GeoScooterState {
   return { ...pose, steer: 0, bearingDeg: wrapBearing(pose.bearingDeg), distanceM: driver.distanceM };
+}
+
+/** Corners of the footprint, metres east and north of `origin`, grown by a margin all round. */
+function footprint(origin: LngLat, kind: VehicleId, pose: Readonly<GeoScooterState>, marginM: number): (readonly [number, number])[] {
+  const { halfLengthM, halfWidthM } = getVehicle(kind);
+  const x = (pose.lng - origin[0]) * METERS_PER_DEG_LNG;
+  const y = (pose.lat - origin[1]) * METERS_PER_DEG_LAT;
+  const [sin, cos] = [Math.sin((pose.bearingDeg + pose.slipDeg) * DEG), Math.cos((pose.bearingDeg + pose.slipDeg) * DEG)];
+  return [[1, 1], [1, -1], [-1, -1], [-1, 1]].map(([l, w]) => {
+    const [ahead, aside] = [l! * (halfLengthM + marginM), w! * (halfWidthM + marginM)];
+    return [x + sin * ahead + cos * aside, y + cos * ahead - sin * aside] as const;
+  });
+}
+
+/** How deep two vehicles stand in each other, metres, when their footprints are grown by `marginM`; 0 = clear of each other. */
+export function footprintOverlap(aKind: VehicleId, a: Readonly<GeoScooterState>, bKind: VehicleId, b: Readonly<GeoScooterState>, marginM = 0): number {
+  if (Math.abs(a.elevationM - b.elevationM) > 3) return 0;
+  const origin: LngLat = [a.lng, a.lat];
+  if (metersBetween(origin, [b.lng, b.lat]) > getVehicle(aKind).halfLengthM + getVehicle(bKind).halfLengthM + 2.5 + marginM) return 0;
+  const [p, q] = [footprint(origin, aKind, a, marginM / 2), footprint(origin, bKind, b, marginM / 2)];
+  let depth = Infinity;
+  for (const deg of [a.bearingDeg + a.slipDeg, a.bearingDeg + a.slipDeg + 90, b.bearingDeg + b.slipDeg, b.bearingDeg + b.slipDeg + 90]) {
+    const [nx, ny] = [Math.sin(deg * DEG), Math.cos(deg * DEG)];
+    const span = (corners: typeof p): readonly [number, number] => {
+      const along = corners.map(([x, y]) => x * nx + y * ny);
+      return [Math.min(...along), Math.max(...along)];
+    };
+    const [[lowA, highA], [lowB, highB]] = [span(p), span(q)];
+    depth = Math.min(depth, highA - lowB, highB - lowA);
+    if (depth <= 0) return 0;
+  }
+  return depth;
 }
 
 export interface Contact {

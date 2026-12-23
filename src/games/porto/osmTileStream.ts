@@ -5,7 +5,7 @@
 import { cellOf, chunkRect, type BlockData, type ChunkData, type ChunkOptions } from './chunkBuilder';
 import { BLOCK_PATCH, CHUNK_PATCH, TILE_PATCH, type TileSummary } from './cityProtocol';
 import type { CityWorker } from './cityWorker';
-import { bridgeFeet } from './bridges';
+import { bridgeFeet, smallSpans } from './bridges';
 import { DEM_TILE_PX, type DemLoader } from './demLoader';
 import { METERS_PER_DEG_LAT, METERS_PER_DEG_LNG } from './geoPhysics';
 import { BLOCKS, CHUNKS, PATCH_MARGIN, nearestOnLine, tileFrame, type Point, type Rect } from './localTile';
@@ -88,6 +88,8 @@ type State = 'building' | 'built';
 export class CityStream {
   readonly roads = new RoadNetwork();
   readonly walks = new RoadNetwork();
+  /** Streets on small bridges, which carry whoever is on them over the water. */
+  readonly spans = new RoadNetwork();
   readonly walls = new WallMap();
   readonly water = new WaterMap();
   readonly signals = new SignalMap();
@@ -260,6 +262,7 @@ export class CityStream {
     if (this.streetTiles.size + fresh.length > MAX_STREET_TILES) {
       this.roads.clear();
       this.walks.clear();
+      this.spans.clear();
       this.streetTiles.clear();
       adding = near;
     }
@@ -268,6 +271,7 @@ export class CityStream {
       // Driveways and car parks are for the player, not for traffic.
       this.roads.add(summary!.streets.filter(({ kind }) => kind !== 'service'));
       this.walks.add(summary!.walks);
+      this.spans.add(smallSpans(summary!.streets));
     }
   }
 

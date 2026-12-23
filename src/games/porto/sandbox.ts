@@ -4,13 +4,15 @@
  * happened as events, which the engine turns into pictures and sound.
  */
 import { BLOOM_HOLD_S, BLOOM_RECOVERY, fireShot, fullMagazines, getGear, nextGear, spreadOf, type ShotTarget } from './combat';
-import { COBBLE_GRIP, bearingBetween, bearingDelta, clamp, createScooter, metersBetween, offsetMeters, stepScooter, travel, type GeoScooterState, type Obstruction } from './geoPhysics';
+import { COBBLE_GRIP, bearingBetween, bearingDelta, clamp, createScooter, metersBetween, offsetMeters, stepScooter, travel, wrapBearing, type GeoScooterState, type Obstruction } from './geoPhysics';
 import { HeistDesk, type HeistOffer } from './heists';
 import { SECOND_WIND, SPRINT_SPEED_MS, nextStamina, stepOnFoot } from './onFoot';
+import { OVER_THE_EDGE, PLUNGE_MS, stepPlunge, type Plunge } from './plunge';
 import { BUST_FINE_EUR, PoliceForce, Wanted, cruisersFor, hitCruiser, type Cruiser, type PoliceShot } from './police';
+import { along, type RoadSegment } from './roads';
 import { Traffic, hitStreetVehicle, type StreetVehicle } from './traffic';
 import type { GearId, LngLat, Look, SandboxHud, VehicleId } from './types';
-import { batter, distanceToVehicle, findContact, getVehicle, powerOf, reachableVehicle, stepIn, stepOut, type Vehicle } from './vehicles';
+import { SMOKING_WEAR, batter, distanceToVehicle, findContact, getVehicle, powerOf, reachableVehicle, stepIn, stepOut, type Vehicle } from './vehicles';
 import { disguiseRelief } from './wardrobe';
 import { NO_KNOCK, applyKnock, isKnocked, metresTo, movedTo, positionOf, type Knock, type World } from './world';
 
@@ -57,6 +59,13 @@ const VEST_ARMOR = 50;
 const VEST_SHARE = 0.65;
 /** The clinic's bill for being carried in. */
 export const HOSPITAL_FEE_EUR = 250;
+/** The harbour crane's bill for lifting a vehicle out of the river, and what the water does to it. */
+export const TOW_FEE_EUR = 40;
+const SOAKED_WEAR = 0.15;
+/** The river costs some health, and never the last of it. */
+const DUNKED_HURT = 10;
+/** Fished out, the player stands on the nearest street that is not itself over the water. */
+const ASHORE_M = 260;
 /** One ram's worth of momentum, in newton-seconds, is one star. */
 const RAM_STAR_NS = 32_000;
 /** A bullet into a moving vehicle takes a tyre out this often. */
@@ -115,6 +124,10 @@ export type SandboxEvent =
   | { type: 'busted'; fineEur: number; lostEur: number; stars: number }
   /** Carried off to the clinic. */
   | { type: 'wasted'; feeEur: number; lostEur: number }
+  /** Through the surface of the river. */
+  | { type: 'splash'; at: LngLat; elevationM: number; strength: number }
+  /** Out of the river again, on a street, in the same vehicle. */
+  | { type: 'fishedOut'; feeEur: number }
   | { type: 'escaped' }
   | { type: 'disguised'; stars: number }
   /** The balance changed; save it. */
@@ -184,6 +197,8 @@ export class Sandbox {
   private impactS = 0;
   private scrapeS = 0;
   private heldS = 0;
+  /** On the way into the river, and where it began. */
+  private plunge: (Plunge & { from: LngLat; levelM: number }) | null = null;
   private calmS = 0;
   private winded = false;
   private airPeakM = 0;
@@ -205,9 +220,14 @@ export class Sandbox {
     return this.car === null;
   }
 
-  /** Under arrest or on a stretcher: nothing the player does matters for a moment. */
+  /** Under arrest, on a stretcher or in the river: nothing the player does matters for a moment. */
   get isHeld(): boolean {
-    return this.heldS > 0;
+    return this.heldS > 0 || this.plunge !== null;
+  }
+
+  /** In the river, or on the way down to it. */
+  get inRiver(): boolean {
+    return this.plunge !== null;
   }
 
   /** 0..1 through a change of magazine; 0 when the weapon is ready. */
@@ -323,6 +343,7 @@ export class Sandbox {
   nudgeTo(pose: GeoScooterState): void {
     this.knock = NO_KNOCK;
     this.airPeakM = 0;
+    this.plunge = null;
     this.pose = { ...pose, distanceM: this.pose.distanceM };
   }
 
@@ -360,9 +381,13 @@ export class Sandbox {
       if (this.heldS <= 0) this.release(world);
       return;
     }
+    if (this.plunge) {
+      this.sink(dt, world);
+      return;
+    }
     const rounds = Math.max(1, Math.ceil(dt / CITY_STEP_S - 1e-9));
-    for (let i = 0; i < rounds && this.heldS === 0; i += 1) this.stepStreet(dt / rounds, i === 0 ? input : { ...input, jump: false }, world);
-    if (this.heldS > 0) return;
+    for (let i = 0; i < rounds && !this.isHeld; i += 1) this.stepStreet(dt / rounds, i === 0 ? input : { ...input, jump: false }, world);
+    if (this.isHeld) return;
     this.shoot(dt, input, world);
     this.stepHeists(dt);
     this.heal(dt);
@@ -422,6 +447,7 @@ export class Sandbox {
     const rounds = Math.max(1, Math.ceil(dt / PLAYER_STEP_S - 1e-9));
     for (let i = 0; i < rounds; i += 1) {
       this.movePlayer(dt / rounds, i === 0 ? input : { ...input, jump: false }, world);
+      if (this.plunge) return;
       if (i < rounds - 1) this.collide(dt / rounds, world);
     }
     const { honks, crashes } = this.traffic.step(dt, { world, focus: this.pose, focusRadiusM: this.halfWidth(), viewBearing: input.viewBearing });
@@ -478,8 +504,13 @@ export class Sandbox {
       this.pose = slid.pose;
       this.knock = slid.knock;
     }
-    this.fall();
     const { impact } = this.pose;
+    // Over the edge at speed, or in the water by whatever other way: into the river, and never quietly.
+    if ((impact?.kind === 'water' && (!car || impact.speedMs > PLUNGE_MS)) || (this.pose.hopHeight === 0 && world.afloat?.(positionOf(this.pose), this.pose.elevationM))) {
+      this.goUnder(impact?.speedMs ?? 0, impact?.normal ?? null);
+      return;
+    }
+    this.fall();
     if (!impact || this.impactS > 0) return;
     this.impactS = 0.3;
     const { kind, speedMs, normal } = impact;
@@ -491,6 +522,48 @@ export class Sandbox {
     batter(car, strength * strength * 0.16);
     // Nothing between a rider and the wall; a car's own crumple zone takes the first of it.
     this.hurt(spec.open ? (strength - 0.3) * 42 : (strength - 0.62) * 34, 'crash');
+  }
+
+  /** Over the edge: the run-up carries on, the road does not. */
+  private goUnder(intoMs: number, normal: readonly [number, number] | null): void {
+    // The blow against the coping was never struck: what went into it goes over it.
+    const speedMs = Math.max(this.pose.speedMs, intoMs);
+    const heading = normal && Math.cos((this.pose.bearingDeg - Math.atan2(-normal[0], -normal[1]) / DEG) * DEG) < 0.2 ? Math.atan2(-normal[0], -normal[1]) / DEG : this.pose.bearingDeg;
+    this.plunge = { ...OVER_THE_EDGE, from: positionOf(this.pose), levelM: this.pose.elevationM };
+    this.pose = { ...this.pose, elevationM: this.pose.elevationM + this.pose.hopHeight, hopHeight: 0, hopVel: 0, speedMs: Math.max(speedMs, 3), bearingDeg: wrapBearing(heading), slipDeg: 0, lean: 0 };
+    this.knock = NO_KNOCK;
+    this.airPeakM = 0;
+    this.aiming = false;
+    this.heists.cancel();
+  }
+
+  private sink(dt: number, world: World): void {
+    const { plunge } = this;
+    if (!plunge) return;
+    const next = stepPlunge(this.pose, plunge, dt);
+    this.pose = next.pose;
+    this.plunge = { ...plunge, ...next.plunge };
+    if (next.splash) this.events.push({ type: 'splash', at: positionOf(this.pose), elevationM: this.pose.elevationM, strength: clamp((this.car ? 0.45 : 0.2) - next.plunge.riseMs / 18, 0.3, 1) });
+    // The city does not stop for it, and nor do the police: they are waiting on the bank.
+    this.traffic.step(dt, { world, focus: this.pose, focusRadiusM: this.halfWidth(), viewBearing: null });
+    if (next.done) this.fishOut(world, plunge.from, plunge.levelM);
+  }
+
+  /** Back on the nearest street, in the same vehicle, with a small bill. Whatever was in the bag stays there, and so do the stars. */
+  private fishOut(world: World, from: LngLat, levelM: number): void {
+    const spot = nearestDryStreet(world, from);
+    const at = spot?.at ?? from;
+    this.nudgeTo(createScooter(at, spot ? spot.bearingDeg : this.pose.bearingDeg + 180, world.ground(at[0], at[1], levelM) ?? levelM));
+    this.stamina = 1;
+    this.winded = false;
+    this.health = Math.max(Math.min(this.health, DUNKED_HURT), this.health - DUNKED_HURT);
+    this.calmS = 0;
+    const feeEur = this.car ? Math.min(this.cashEur, TOW_FEE_EUR) : 0;
+    if (this.car) batter(this.car, Math.min(SOAKED_WEAR, Math.max(0, SMOKING_WEAR - this.car.wear)));
+    this.events.push({ type: 'fishedOut', feeEur }, { type: 'moved' });
+    if (feeEur === 0) return;
+    this.cashEur -= feeEur;
+    this.events.push({ type: 'cash', totalEur: this.cashEur });
   }
 
   /** Up in the air is tracked, and coming down from high enough is paid for. */
@@ -880,6 +953,26 @@ export class Sandbox {
       },
     };
   }
+}
+
+/** The nearest street with dry land under it, and the way along it that leads away from the water. */
+function nearestDryStreet({ roads, afloat }: World, from: LngLat): { at: LngLat; bearingDeg: number } | null {
+  for (const reach of [40, 110, ASHORE_M]) {
+    let best: { at: LngLat; segment: RoadSegment; distanceM: number } | null = null;
+    for (const segment of roads.near(from, reach)) {
+      if (segment.bridge || segment.lengthM < 6) continue;
+      for (const t of [0.25, 0.5, 0.75]) {
+        const at = along(segment, t);
+        const distanceM = metersBetween(from, at);
+        if (distanceM < Math.min(reach, best?.distanceM ?? Infinity) && !afloat?.(at, 0)) best = { at, segment, distanceM };
+      }
+    }
+    if (!best) continue;
+    const { at, segment } = best;
+    const away = Math.abs(bearingDelta(segment.bearingDeg, bearingBetween(from, at))) <= 90 || segment.oneway;
+    return { at, bearingDeg: wrapBearing(segment.bearingDeg + (away ? 0 : 180)) };
+  }
+  return null;
 }
 
 function velocityOf(pose: Readonly<GeoScooterState>, knock: { east: number; north: number }): Vector {

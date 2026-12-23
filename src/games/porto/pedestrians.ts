@@ -30,9 +30,17 @@ export const KERB_M = 0.45;
 /** Where people walk, from the kerb: clear of the lamp posts, or behind the trees where the pavement has room for any. */
 const PAST_LAMPS_M = 1.04;
 const PAST_TREES_M = 1.97;
-/** People look this far ahead along their line, so they drift back onto it instead of turning on the spot. */
-const CARROT_M = 2.4;
-const TURN_ROUND_S = 1.5;
+/** The way ahead is felt out in strides this long, this many at a time; one that gains less than this share of itself leads nowhere. */
+const FEEL_M = 1.5;
+const FEEL_STRIDES = 14;
+const FEEL_GAIN = 0.3;
+/** People look at least this far along their way, so they round its corners instead of turning on the spot. */
+const LOOK_AHEAD_M = 1;
+/** Kept from going on for this long, somebody stops, stands for a while, and thinks of another way. */
+const HELD_UP_S = 0.4;
+const REST_S = 1.1;
+/** Nobody is worth watching who has nowhere to go: a pavement shorter than this is not walked on. */
+const SHORTEST_WALK_M = 7;
 /** Nobody steps out while something is coming from closer than this, or this many seconds away. */
 const YIELD_M = 14;
 const YIELD_S = 1.8;
@@ -81,10 +89,12 @@ export interface Walker {
   /** Standing back from the kerb, seconds left. */
   dodgeS: number;
   awayDeg: number;
-  /** Going round something in the way, and for how long they have got nowhere. */
-  swerveS: number;
-  swerveDeg: number;
+  /** The next strides along the leg, felt out beforehand, round posts and corners; and whether it goes on after them. */
+  path: LngLat[];
+  open: boolean;
+  /** How long they have been kept from going on, and how long they will stand still for now. */
   stuckS: number;
+  restS: number;
   turns: number;
   /** Knocked over: how long ago, sliding how fast, and whether onto their face or their back. */
   fall: { ageS: number; east: number; north: number; forwards: boolean } | null;
@@ -181,14 +191,9 @@ export class Pedestrians {
         if (ctx.driving && near < 4 + speed * 0.7 && speed > 2 && walker.dodgeS < 0.4) {
           if (Math.abs(bearingDelta(ctx.focus.bearingDeg, bearingBetween(here, walker.at))) < 28) stepBack(walker, here);
         }
-        const before = walker.at;
-        this.makeRoom(walker, dt, ctx);
         if (walker.traverse?.over) this.cross(walker, walker.traverse, dt, ctx);
-        else if (walker.fearS > 0) this.run(walker, dt, world);
+        else if (walker.fearS > 0) this.run(walker, dt, ctx);
         else this.stroll(walker, dt, ctx);
-        const made = metersBetween(before, walker.at);
-        walker.speedMs = damp(walker.speedMs, made / Math.max(dt, 1e-3), 9, dt);
-        walker.stride += strideOver(made, walker.speedMs);
       }
       const ground = world.ground(walker.at[0], walker.at[1], walker.elevationM);
       if (ground !== null) walker.elevationM = Math.max(ground, damp(walker.elevationM, ground, 12, dt));
@@ -200,73 +205,141 @@ export class Pedestrians {
   private stroll(walker: Walker, dt: number, ctx: CrowdContext): void {
     const { world } = ctx;
     if (walker.dodgeS > 0) {
-      // Back against the houses, facing whatever it is.
-      this.move(walker, travel(walker.at, this.inwards(walker, world) ?? walker.awayDeg, 1.5 * dt), world);
-      walker.headingDeg = turnTowards(walker.headingDeg, walker.awayDeg + 180, 7, dt);
+      // A couple of quick steps towards the houses, then a look at whatever it is.
+      const inwards = this.inwards(walker, world) ?? walker.awayDeg;
+      if (walker.dodgeS > DODGE_S * 0.45 && this.pace(walker, inwards, 2.1, dt, world)) return;
+      this.stand(walker, dt, walker.awayDeg + 180);
       return;
     }
+    walker.restS = Math.max(0, walker.restS - dt);
     if (walker.traverse) {
       this.approach(walker, walker.traverse, dt, ctx);
       return;
     }
+    if (walker.restS > 0) {
+      this.stand(walker, dt, walker.path[0] ? bearingBetween(walker.at, walker.path[0]) : null, ctx);
+      return;
+    }
     this.considerCrossing(walker, world);
 
-    const { from, to } = walker.leg;
-    const [east, north] = metresTo(from, to);
-    const length = Math.hypot(east, north);
-    const [px, py] = metresTo(from, walker.at);
-    const done = length < 0.01 ? length : (px * east + py * north) / length;
-    if (done > length - 0.3) {
-      this.turnCorner(walker, world);
+    while (walker.path.length > 1 && metersBetween(walker.at, walker.path[0]!) < LOOK_AHEAD_M) walker.path.shift();
+    const goal = walker.path[0];
+    if (!goal || (walker.path.length === 1 && metersBetween(walker.at, goal) < 0.3)) {
+      if (goal && walker.open && metersBetween(walker.at, walker.leg.to) > 0.6) this.feelOut(walker, world);
+      else this.turnCorner(walker, world);
       return;
     }
-    const carrot = offsetMeters(from, (east / length) * Math.min(length, done + CARROT_M), (north / length) * Math.min(length, done + CARROT_M));
-    this.walkTo(walker, carrot, this.paceBehind(walker, 1.02 + walker.seed * 0.5), dt, world);
+    this.walkTo(walker, goal, 1.02 + walker.seed * 0.5, dt, ctx);
   }
 
-  /** Towards a point at a pace, going round what is in the way and turning back when that does not help. */
-  private walkTo(walker: Walker, goal: LngLat, pace: number, dt: number, world: World): void {
-    walker.swerveS = Math.max(0, walker.swerveS - dt);
-    const wanted = bearingBetween(walker.at, goal) + (walker.swerveS > 0 ? walker.swerveDeg : 0);
-    walker.headingDeg = turnTowards(walker.headingDeg, wanted, 7, dt);
-    // Feet follow the eyes: no walking sideways.
-    const facing = Math.max(0, Math.cos(bearingDelta(walker.headingDeg, wanted) * DEG));
-    const stride = pace * facing * dt;
-    const made = this.move(walker, travel(walker.at, walker.headingDeg, stride), world);
-    if (made > stride * 0.45 || facing < 0.4) {
-      walker.stuckS = Math.max(0, walker.stuckS - dt * 1.5);
+  /** Towards a point at a pace, giving others their room. Whoever is held up stands a moment and then finds another way. */
+  private walkTo(walker: Walker, goal: LngLat, briskMs: number, dt: number, ctx: CrowdContext): void {
+    const { world } = ctx;
+    const pace = this.paceBehind(walker, briskMs);
+    // Giving way is a matter of steering: a little to the side, on the way there.
+    const [toE, toN] = unit(bearingBetween(walker.at, goal));
+    const [asideE, asideN] = this.giveRoom(walker, ctx);
+    const [east, north] = [toE * pace + asideE, toN * pace + asideN];
+    const speed = Math.hypot(east, north);
+    const wanted = speed < 0.12 ? walker.headingDeg : (Math.atan2(east, north) / DEG);
+    if (speed >= 0.12 && this.pace(walker, wanted, Math.min(speed, pace + 0.35), dt, world)) {
+      walker.stuckS = Math.max(0, walker.stuckS - dt * 2);
       return;
     }
+    if (speed < 0.12) this.stand(walker, dt, null);
     walker.stuckS += dt;
-    if (walker.swerveS === 0 && walker.stuckS > 0.12) {
-      // Whichever side has more room.
-      const [left, right] = [-62, 62].map((turn) => this.room(walker, wanted + turn, world)) as [number, number];
-      walker.swerveS = 0.75;
-      walker.swerveDeg = left > right ? -62 : 62;
-    }
-    if (walker.stuckS > TURN_ROUND_S) this.turnRound(walker, world);
+    if (walker.stuckS < HELD_UP_S) return;
+    walker.stuckS = 0;
+    walker.restS = REST_S * (0.6 + walker.seed);
+    this.feelOut(walker, world);
+    if (walker.path.length < 2) this.turnRound(walker, world);
   }
 
-  /** How far one could get in a direction, up to a metre. */
-  private room(walker: Walker, bearingDeg: number, world: World): number {
-    const to = travel(walker.at, bearingDeg, 0.9);
-    const { at } = world.obstacles(walker.at, to, walker.elevationM, BODY_M);
-    return metersBetween(walker.at, keptOffRoad(walker.at, at, world.roads));
+  /**
+   * One stride the way they face, once they face more or less where they mean to go. The legs move by what the stride gains, so
+   * nobody marches on the spot or slides sideways; when a wall or a kerb takes most of it, it is not taken at all.
+   */
+  private pace(walker: Walker, wantedDeg: number, paceMs: number, dt: number, world: World): boolean {
+    walker.headingDeg = turnTowards(walker.headingDeg, wantedDeg, 7, dt);
+    const facing = Math.cos(bearingDelta(walker.headingDeg, wantedDeg) * DEG);
+    // Turning on the spot comes before setting off.
+    const strideM = facing < 0.35 ? 0 : paceMs * facing * dt;
+    const [e, n] = unit(walker.headingDeg);
+    let gained = 0;
+    if (strideM > 0) {
+      const at = this.reach(walker.at, travel(walker.at, walker.headingDeg, strideM), walker.elevationM, world);
+      const [east, north] = metresTo(walker.at, at);
+      gained = east * e + north * n;
+      const aside = Math.abs(east * n - north * e);
+      if (gained > strideM * FEEL_GAIN && gained > aside) walker.at = at;
+      else gained = 0;
+    }
+    this.legs(walker, gained, dt);
+    return strideM === 0 || gained > 0;
+  }
+
+  private legs(walker: Walker, gainedM: number, dt: number): void {
+    walker.speedMs = damp(walker.speedMs, gainedM / Math.max(dt, 1e-3), gainedM > 0 ? 9 : 14, dt);
+    walker.stride += strideOver(gainedM, walker.speedMs);
+  }
+
+  /** On both feet, looking somewhere; out of the way of whoever walks into them. */
+  private stand(walker: Walker, dt: number, lookDeg: number | null, ctx?: CrowdContext): void {
+    if (ctx) {
+      const [east, north] = this.giveRoom(walker, ctx);
+      const press = Math.hypot(east, north);
+      if (press > 0.6 && this.pace(walker, Math.atan2(east, north) / DEG, press, dt, ctx.world)) return;
+    }
+    if (lookDeg !== null) walker.headingDeg = turnTowards(walker.headingDeg, lookDeg, 5, dt);
+    this.legs(walker, 0, dt);
+  }
+
+  /** Feel out the next strides along the leg: past posts, round corners, and no further than one gets. */
+  private feelOut(walker: Walker, world: World): void {
+    const { to } = walker.leg;
+    const path: LngLat[] = [];
+    let { at, elevationM } = walker;
+    walker.open = true;
+    for (let k = 0; k < FEEL_STRIDES; k += 1) {
+      const left = metersBetween(at, to);
+      if (left < 0.3) break;
+      const strideM = Math.min(FEEL_M, left);
+      const ahead = bearingBetween(at, to);
+      let best = at;
+      let gained = strideM * FEEL_GAIN;
+      // Straight on; failing that, a step to either side of what is there.
+      for (const turn of [0, 48, -48, 80, -80]) {
+        const tried = this.reach(at, travel(at, ahead + turn, strideM), elevationM, world);
+        const gain = turn === 0 ? left - metersBetween(tried, to) : Math.min(metersBetween(at, tried), left - metersBetween(this.reach(tried, travel(tried, bearingBetween(tried, to), strideM), elevationM, world), to));
+        if (gain <= gained) continue;
+        best = tried;
+        gained = gain;
+        if (turn === 0) break;
+      }
+      if (best === at) {
+        walker.open = false;
+        break;
+      }
+      path.push(best);
+      at = best;
+      elevationM = world.ground(at[0], at[1], elevationM) ?? elevationM;
+    }
+    walker.path = path;
+  }
+
+  /** How far they would get along the way they have felt out. */
+  private wayAheadM({ at, path }: Walker): number {
+    return path.reduce<{ from: LngLat; sum: number }>(({ from, sum }, to) => ({ from: to, sum: sum + metersBetween(from, to) }), { from: at, sum: 0 }).sum;
   }
 
   /** The one way anybody on foot changes place: not through walls, and not into the road. */
-  private move(walker: Walker, to: LngLat, world: World): number {
-    const from = walker.at;
-    const past = world.obstacles(from, to, walker.elevationM, BODY_M).at;
+  private reach(from: LngLat, to: LngLat, elevationM: number, world: World): LngLat {
+    const past = world.obstacles(from, to, elevationM, BODY_M).at;
     const kept = keptOffRoad(from, past, world.roads);
     // Being kept out of the road must never push somebody through a wall.
-    if (kept === past) {
-      walker.at = past;
-    } else {
-      const resolved = world.obstacles(from, kept, walker.elevationM, BODY_M).at;
-      walker.at = keptOffRoad(from, resolved, world.roads) === resolved ? resolved : from;
-    }
-    return metersBetween(from, walker.at);
+    if (kept === past) return past;
+    const resolved = world.obstacles(from, kept, elevationM, BODY_M).at;
+    return keptOffRoad(from, resolved, world.roads) === resolved ? resolved : from;
   }
 
   /** Slow down behind somebody rather than walk into their back. */
@@ -274,14 +347,14 @@ export class Pedestrians {
     for (const other of this.walkers) {
       if (other === walker || other.fall) continue;
       const distance = metersBetween(walker.at, other.at);
-      if (distance > 1.3 || Math.abs(bearingDelta(walker.headingDeg, bearingBetween(walker.at, other.at))) > 35) continue;
-      if (Math.abs(bearingDelta(walker.headingDeg, other.headingDeg)) < 60) pace = Math.min(pace, Math.max(0.5, other.speedMs * 0.92));
+      if (distance > 1.5 || Math.abs(bearingDelta(walker.headingDeg, bearingBetween(walker.at, other.at))) > 35) continue;
+      if (Math.abs(bearingDelta(walker.headingDeg, other.headingDeg)) < 60) pace = Math.min(pace, Math.max(0, other.speedMs * 0.92 + (distance - 0.8) * 0.6));
     }
     return pace;
   }
 
-  /** Arm's length from each other, from the player and from the player's car. */
-  private makeRoom(walker: Walker, dt: number, { world, focus, driving, car }: CrowdContext): void {
+  /** Arm's length from each other, from the player and from the player's car: which way to give, metres per second east and north. */
+  private giveRoom(walker: Walker, { focus, driving, car }: CrowdContext): readonly [number, number] {
     let [east, north] = [0, 0];
     const lean = (from: LngLat, reachM: number, distance: number, rate: number): void => {
       const [dx, dy] = metresTo(from, walker.at);
@@ -297,7 +370,7 @@ export class Pedestrians {
       else if (distance < 2.6 && Math.abs(bearingDelta(walker.headingDeg, other.headingDeg)) > 120) {
         // Somebody coming the other way: both keep right.
         const [dx, dy] = metresTo(walker.at, other.at);
-        const [sin, cos] = [Math.sin(walker.headingDeg * DEG), Math.cos(walker.headingDeg * DEG)];
+        const [sin, cos] = unit(walker.headingDeg);
         if (dx * sin + dy * cos > 0 && Math.abs(dx * cos - dy * sin) < 0.7) [east, north] = [east + cos * 0.45, north - sin * 0.45];
       }
     }
@@ -305,24 +378,27 @@ export class Pedestrians {
     const gap = driving && car ? distanceToVehicle(walker.at, car, focus) : metersBetween(walker.at, here);
     const reach = driving && car ? 0.5 : driving ? 1.5 : 0.9;
     if (gap < reach && Math.abs(focus.elevationM - walker.elevationM) < 3) lean(here, reach, gap, 4);
-    if (Math.abs(east) + Math.abs(north) < 1e-6) return;
-    if (walker.traverse?.over) walker.at = offsetMeters(walker.at, east * dt, north * dt);
-    else this.move(walker, offsetMeters(walker.at, east * dt, north * dt), world);
+    return [east, north];
   }
 
   // ------------------------------------------------------------------------- routing
 
   /** At the end of a stretch: round the corner and along the next street, or back again. */
   private turnCorner(walker: Walker, world: World): void {
-    const { next } = walker.leg;
-    if (!next) {
+    const { next, to } = walker.leg;
+    if (!next || metersBetween(walker.at, to) > 1.2) {
       this.turnRound(walker, world);
       return;
     }
     walker.segment = next.segment;
     walker.forward = next.forward;
-    walker.turns = 0;
-    walker.leg = legFrom(walker);
+    this.setOut(walker, legFrom(walker), world);
+    if (this.wayAheadM(walker) > SHORTEST_WALK_M) walker.turns = 0;
+  }
+
+  private setOut(walker: Walker, leg: Walker['leg'], world: World): void {
+    walker.leg = leg;
+    this.feelOut(walker, world);
   }
 
   private turnRound(walker: Walker, world: World): void {
@@ -331,10 +407,12 @@ export class Pedestrians {
     // Facing the other way, the same pavement is on the other hand.
     walker.hand = walker.hand === 1 ? -1 : 1;
     walker.stuckS = 0;
-    walker.swerveS = 0;
-    walker.leg = legFrom(walker);
+    // A look round first: whoever turns on their heel the moment a pavement ends is a clockwork toy.
+    walker.restS = Math.max(walker.restS, REST_S * (0.5 + walker.seed));
+    this.setOut(walker, legFrom(walker), world);
     // Boxed in on this stretch: see whether another one is close by.
-    if (walker.turns >= 2 || world.random() < 0.35) this.rejoin(walker, world);
+    if (this.wayAheadM(walker) < 2) this.rejoin(walker, world);
+    else if (this.wayAheadM(walker) > SHORTEST_WALK_M) walker.turns = 0;
   }
 
   /** Back onto the nearest pavement, wherever they have ended up. */
@@ -351,10 +429,9 @@ export class Pedestrians {
     walker.forward = Math.abs(bearingDelta(walker.headingDeg, segment.bearingDeg)) < 90;
     const right = bearingDelta(segment.bearingDeg, bearingBetween(spot.at, walker.at)) >= 0;
     walker.hand = right === walker.forward ? 1 : -1;
-    walker.leg = legFrom(walker);
     const beside = travel(along(segment, t), segment.bearingDeg + (right ? 90 : -90), asideOf(walker, segment));
     // Straight off the road first, then along the pavement.
-    if (metersBetween(beside, walker.at) > 1) walker.leg = { from: walker.at, to: beside, next: { segment, forward: walker.forward } };
+    this.setOut(walker, metersBetween(beside, walker.at) > 1 ? { from: walker.at, to: beside, next: { segment, forward: walker.forward } } : legFrom(walker), world);
   }
 
   /** Compass bearing from the kerb towards the houses. */
@@ -392,10 +469,10 @@ export class Pedestrians {
       return;
     }
     if (metersBetween(walker.at, near) > 0.35) {
-      this.walkTo(walker, near, 1.1, dt, ctx.world);
+      this.walkTo(walker, near, 1.1, dt, ctx);
       return;
     }
-    walker.headingDeg = turnTowards(walker.headingDeg, bearingBetween(walker.at, far), 6, dt);
+    this.stand(walker, dt, bearingBetween(walker.at, far));
     if (Math.abs(bearingDelta(walker.headingDeg, bearingBetween(walker.at, far))) < 25 && !somethingComing(crossing, ctx)) traverse.over = true;
   }
 
@@ -403,8 +480,10 @@ export class Pedestrians {
     const { far } = traverse;
     const hurried = walker.fearS > 0 || walker.dodgeS > 0 || (driving && metersBetween(positionOf(focus), walker.at) < YIELD_M && Math.abs(focus.speedMs) > 3);
     const left = metersBetween(walker.at, far);
+    const strideM = Math.min(left, (hurried ? 3.4 : 1.35) * dt);
     walker.headingDeg = turnTowards(walker.headingDeg, bearingBetween(walker.at, far), 7, dt);
-    walker.at = travel(walker.at, bearingBetween(walker.at, far), Math.min(left, (hurried ? 3.4 : 1.35) * dt));
+    walker.at = travel(walker.at, bearingBetween(walker.at, far), strideM);
+    this.legs(walker, strideM, dt);
     if (left > 0.15) return;
     walker.traverse = null;
     this.rejoin(walker, world);
@@ -412,16 +491,15 @@ export class Pedestrians {
 
   // ------------------------------------------------------------------------- trouble
 
-  private run(walker: Walker, dt: number, world: World): void {
+  private run(walker: Walker, dt: number, { world }: CrowdContext): void {
     walker.traverse = null;
-    const pace = Math.min(RUN_MS * (0.85 + walker.seed * 0.35), walker.speedMs + 0.8);
-    walker.headingDeg = turnTowards(walker.headingDeg, walker.awayDeg, 7, dt);
-    const made = this.move(walker, travel(walker.at, walker.headingDeg, pace * dt), world);
-    if (made < pace * dt * 0.8) {
-      // A road or a wall in the way: along it, whichever way leads further off.
+    walker.restS = 0;
+    if (!this.pace(walker, walker.awayDeg, RUN_MS * (0.85 + walker.seed * 0.35), dt, world)) {
+      // A road or a wall in the way: along it, whichever way leads further off; and from a corner, back out of it.
       const { bearingDeg } = world.roads.nearest(walker.at, 20)?.segment ?? walker.segment;
       const along = Math.abs(bearingDelta(walker.awayDeg, bearingDeg)) <= 90 ? bearingDeg : bearingDeg + 180;
-      walker.awayDeg = Math.abs(bearingDelta(walker.awayDeg, along)) < 5 ? wrapBearing(walker.awayDeg + (walker.seed > 0.5 ? 70 : -70)) : wrapBearing(along);
+      const straight = Math.abs(bearingDelta(walker.awayDeg, along)) >= 5;
+      walker.awayDeg = wrapBearing(straight ? along : walker.awayDeg + (walker.seed > 0.5 ? 70 : -70));
     }
     if (walker.fearS <= dt) this.rejoin(walker, world);
   }
@@ -445,13 +523,14 @@ export class Pedestrians {
 
   private recycle(dt: number, { world, focus, viewBearing }: CrowdContext): void {
     const here = positionOf(focus);
+    const unseen = (at: LngLat, distanceM: number): boolean => this.warmupS > 0 || distanceM > OPEN_SPAWN_M || Math.abs(bearingDelta(viewBearing, bearingBetween(here, at))) > 65;
     for (let i = this.walkers.length - 1; i >= 0; i -= 1) {
       const walker = this.walkers[i]!;
-      if (walker.turns >= 3 || metersBetween(walker.at, here) > RECYCLE_M) this.walkers.splice(i, 1);
+      const distanceM = metersBetween(walker.at, here);
+      if (distanceM > RECYCLE_M || (walker.turns >= 3 && unseen(walker.at, distanceM))) this.walkers.splice(i, 1);
     }
     if (world.roads.isEmpty) return;
     this.warmupS = Math.max(0, this.warmupS - dt);
-    const unseen = (at: LngLat, distanceM: number): boolean => this.warmupS > 0 || distanceM > OPEN_SPAWN_M || Math.abs(bearingDelta(viewBearing, bearingBetween(here, at))) > 65;
     for (let k = 0; k < (this.warmupS > 0 ? 6 : 1) && this.walkers.length < this.size; k += 1) {
       const pedestrian = world.walks !== undefined && !world.walks.isEmpty && world.random() < 0.4;
       const network = pedestrian ? world.walks! : world.roads;
@@ -491,9 +570,10 @@ export class Pedestrians {
         fearS: 0,
         dodgeS: 0,
         awayDeg: 0,
-        swerveS: 0,
-        swerveDeg: 0,
+        path: [],
+        open: true,
         stuckS: 0,
+        restS: 0,
         turns: 0,
         fall: null,
       };
@@ -504,13 +584,13 @@ export class Pedestrians {
       if (this.walkers.some((other) => metersBetween(other.at, at) < 1.2)) continue;
       walker.at = at;
       walker.elevationM = elevationM;
-      walker.leg = legFrom(walker);
-      if (metersBetween(at, walker.leg.to) < 0.4 || this.room(walker, bearingBetween(at, walker.leg.to), world) < 0.35) {
+      this.setOut(walker, legFrom(walker), world);
+      if (this.wayAheadM(walker) < SHORTEST_WALK_M) {
         walker.forward = !walker.forward;
         walker.hand = walker.hand === 1 ? -1 : 1;
         walker.headingDeg = wrapBearing(walker.headingDeg + 180);
-        walker.leg = legFrom(walker);
-        if (metersBetween(at, walker.leg.to) < 0.4 || this.room(walker, bearingBetween(at, walker.leg.to), world) < 0.35) continue;
+        this.setOut(walker, legFrom(walker), world);
+        if (this.wayAheadM(walker) < SHORTEST_WALK_M) continue;
       }
       return { ...walker, id: (this.ids += 1) };
     }

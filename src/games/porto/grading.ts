@@ -22,6 +22,8 @@ const SAMPLE_M = 2;
 export interface Profile {
   points: Point[];
   levels: Float32Array;
+  /** 1 where the street lies on the natural ground, node by node: along the seams of the tile. */
+  bare: Uint8Array;
 }
 
 const STATION_M = 6;
@@ -33,8 +35,18 @@ const ROUNDS = 700;
 const RELUCTANCE = 0.0015;
 /** Deepest cutting and highest embankment. More than this and the street would leave its own houses behind. */
 const EARTHWORK_M = 6;
-/** Streets run on into the next tile, which sees them differently; both leave them on the natural ground at the seam. */
+/**
+ * Streets run on into the next tile, which sees them differently. This far from the seam both leave them on the natural ground,
+ * and read it at every step instead of between their own nodes: a street is as wide as this at most, so whatever a point beside
+ * the seam is made of is the same on either side of it. From there the levelling comes in over `SEAM_M`.
+ */
+const SEAM_BAND_M = 18;
 const SEAM_M = 24;
+
+/** How far a street may be moved off the natural ground here: 0 along the seams of a tile, 1 well inside it. */
+function looseness([x, z]: Point, { x0, z0, x1, z1 }: Rect): number {
+  return Math.min(1, Math.max(0, (Math.min(x - x0, x1 - x, z - z0, z1 - z) - SEAM_BAND_M) / SEAM_M));
+}
 
 /** A height some point of a street must keep, and how firmly: 1 = exactly, 0 = not at all. Null = free. */
 export type Pin = (at: Point) => { levelM: number; hold: number } | null;
@@ -49,7 +61,7 @@ export type Pin = (at: Point) => { levelM: number; hold: number } | null;
  * @param pin where streets must keep a given height, as at the end of a bridge
  */
 export function gradeStreets(streets: readonly LocalStreet[], natural: Ground, bounds: Rect, pin?: Pin): Profile[] {
-  const nodes: { at: Point; natural: number; mass: number; loose: number }[] = [];
+  const nodes: { at: Point; natural: number; mass: number; loose: number; bare: boolean }[] = [];
   const cells = new Map<string, number[]>();
   const nodeAt = (at: Point, mass: number): number => {
     const [cx, cz] = [Math.floor(at[0] / 2), Math.floor(at[1] / 2)];
@@ -63,12 +75,11 @@ export function gradeStreets(streets: readonly LocalStreet[], natural: Ground, b
         }
       }
     }
-    const inside = Math.min(at[0] - bounds.x0, bounds.x1 - at[0], at[1] - bounds.z0, bounds.z1 - at[1]);
     const ground = natural.at(...at);
     const held = pin?.(at) ?? null;
     // Held to a bridge: the street starts at the deck's height there and may not be argued out of it.
     const level = held ? ground + (held.levelM - ground) * held.hold : ground;
-    nodes.push({ at, natural: level, mass, loose: Math.min(1, Math.max(0, inside / SEAM_M)) * (1 - (held?.hold ?? 0)) });
+    nodes.push({ at, natural: level, mass, loose: looseness(at, bounds) * (1 - (held?.hold ?? 0)), bare: !held && looseness(at, bounds) === 0 });
     const key = `${cx}/${cz}`;
     const cell = cells.get(key);
     if (cell) cell.push(nodes.length - 1);
@@ -120,11 +131,11 @@ export function gradeStreets(streets: readonly LocalStreet[], natural: Ground, b
       levels[id] = node.natural + Math.min(EARTHWORK_M, Math.max(-EARTHWORK_M, moved));
     });
   }
-  return chains.map((chain) => ({ points: chain.map((id) => nodes[id]!.at), levels: Float32Array.from(chain, (id) => levels[id]!) }));
+  return chains.map((chain) => ({ points: chain.map((id) => nodes[id]!.at), levels: Float32Array.from(chain, (id) => levels[id]!), bare: Uint8Array.from(chain, (id) => (nodes[id]!.bare ? 1 : 0)) }));
 }
 
 /** Even samples along a profile. */
-function* stations({ points, levels }: Profile): Generator<[x: number, z: number, level: number]> {
+function* stations({ points, levels, bare }: Profile, natural: Ground): Generator<[x: number, z: number, level: number]> {
   let next = 0;
   let travelled = 0;
   for (let i = 1; i < points.length; i += 1) {
@@ -132,7 +143,8 @@ function* stations({ points, levels }: Profile): Generator<[x: number, z: number
     const length = Math.hypot(b[0] - a[0], b[1] - a[1]);
     for (; next <= travelled + length; next += SAMPLE_M) {
       const t = (next - travelled) / length;
-      yield [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, levels[i - 1]! + (levels[i]! - levels[i - 1]!) * t];
+      const [x, z] = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+      yield [x, z, bare[i - 1] && bare[i] ? natural.at(x, z) : levels[i - 1]! + (levels[i]! - levels[i - 1]!) * t];
     }
     travelled += length;
   }
@@ -211,7 +223,7 @@ export function gradeGround(streets: readonly LocalStreet[], profiles: readonly 
     if (!overlaps(boundsOf(points), rect, MARGIN_M + reach)) continue;
     // Narrow enough to follow a bend, wide enough to iron out the corners; a wide street outweighs a lane.
     const fade = -1 / (2 * Math.max(2, edge * 0.5) ** 2);
-    for (const [x, z, level] of stations(profiles[id]!)) {
+    for (const [x, z, level] of stations(profiles[id]!, natural)) {
       const i0 = Math.max(0, Math.ceil((x - reach - left) / stepX));
       const i1 = Math.min(side - 1, Math.floor((x + reach - left) / stepX));
       const j0 = Math.max(0, Math.ceil((z - reach - top) / stepZ));

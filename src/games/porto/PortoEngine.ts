@@ -1,7 +1,7 @@
 /** Runs Porto: the streamed city, the game in it, the cameras, the drone and the sound. */
 import { soundEngine } from '../../shared/audio';
 import type { ResolvedQuality } from '../../shared/types';
-import { keepOffDeck, keepOnDeck, rideSurface } from './bridges';
+import { rideSurface } from './bridges';
 import {
   RideCameraRig,
   blendPose,
@@ -18,10 +18,11 @@ import {
   type Subject,
 } from './cameraRig';
 import { CityWorker } from './cityWorker';
+import { CityWorld } from './cityWorld';
 import { EYES } from './cockpit';
 import { DemLoader } from './demLoader';
 import { getGear } from './combat';
-import { bearingBetween, bearingDelta, clamp, clampToPorto, createScooter, damp, kmh, metersBetween, shownKmh, travel, trustedElevation, type GeoScooterState, type Obstruction, type SlideResult } from './geoPhysics';
+import { bearingBetween, bearingDelta, clamp, clampToPorto, createScooter, damp, kmh, metersBetween, shownKmh, travel, type GeoScooterState, type Obstruction } from './geoPhysics';
 import { HEISTS } from './heists';
 import { findDiscovery, getDistrictName, getPlace } from './landmarks';
 import type { NamedStreet } from './osmTiles';
@@ -31,7 +32,6 @@ import { Pedestrians } from './pedestrians';
 import { Sandbox, type SandboxEvent } from './sandbox';
 import { aspectFor } from './signals';
 import type { SparkStyle } from './effects';
-import { ROAD_LIFT_M } from './surfaceMap';
 import type { GearId, LightingMood, LngLat, Look, MapStatus, PortoHudSnapshot, PortoLandmarkId, PortoPhase, PortoPlaceId, RideCamera, VehicleId } from './types';
 import { clearOfVehicle, getVehicle, type MotorVoice } from './vehicles';
 import { positionOf, type World } from './world';
@@ -166,10 +166,6 @@ const CHASE_CLEARS_M = 13;
 /** Drivers look this far ahead for a light, and stop this far from the middle of its junction. */
 const STOP_LOOK_M = 17;
 const STOP_LINE_M = 10;
-/** Whoever is this close to the middle of a street beside a bridge deck is on a slip lane, and merges onto it. */
-const SLIP_LANE_M = 4;
-/** And no slip lane lies further below its deck than this: a street down the bank beside a bridge is not one. */
-const SLIP_LIP_M = 0.3;
 /** Streets paved with setts rather than asphalt, for the tyre rumble. */
 const COBBLED = new Set(['Ribeira', 'Sé', 'Baixa / Aliados', 'Miragaia']);
 /** What flies off each thing one can crash into, and what it sounds like. */
@@ -207,6 +203,8 @@ export class PortoEngine {
   private readonly dem = new DemLoader();
   private readonly builder = new CityWorker();
   private readonly city: CityStream;
+  /** The city as wheels and feet meet it. */
+  private readonly solid: CityWorld;
   private readonly crowd: Pedestrians;
   private readonly world: World;
   private readonly rig = new RideCameraRig();
@@ -293,10 +291,12 @@ export class PortoEngine {
 
     this.scene = new WorldScene(this.canvas, this.quality, budget.crowd, budget.skylineM);
     this.city = new CityStream(this.builder, this.dem, budget, this.scene);
+    this.solid = new CityWorld(this.city, this.dem);
     this.crowd = new Pedestrians(budget.crowd);
     this.world = {
-      ground: this.groundUnder,
-      obstacles: this.obstacles,
+      ground: this.solid.ground,
+      obstacles: this.solid.obstacles,
+      afloat: this.solid.afloat,
       sight: (from, to) => this.city.walls.clearView(from, to, 1.6, 1.6),
       redLight: this.redLight,
       crossing: (at, withinM) => this.city.crossings.near(at, withinM),
@@ -843,6 +843,16 @@ export class PortoEngine {
         soundEngine.playBusted();
         this.events.onNotice({ text: event.lostEur > 0 ? `Busted · loot seized, -€${(event.fineEur + event.lostEur).toLocaleString('en-GB')}` : `Busted · -€${event.fineEur.toLocaleString('en-GB')}`, tone: 'bad' });
         break;
+      case 'splash':
+        effects.burst('splash', event.at, event.elevationM + 0.3, event.strength);
+        effects.burst('splash', event.at, event.elevationM + 1.1, event.strength);
+        effects.smoke('dust', event.at, event.elevationM + 0.6, event.strength);
+        this.rig.jolt(event.strength);
+        soundEngine.playThud(event.strength, 'water');
+        break;
+      case 'fishedOut':
+        this.events.onNotice({ text: event.feeEur > 0 ? `Fished out of the Douro · crane -€${event.feeEur}` : 'Fished out of the Douro', tone: 'bad' });
+        break;
       case 'escaped':
         soundEngine.playDiscoveryChime();
         this.events.onNotice({ text: 'You lost them', tone: 'good' });
@@ -881,36 +891,12 @@ export class PortoEngine {
   // --------------------------------------------------------------------------- city
 
   /** The ground as it is drawn, or the bare hillside where nothing has been built yet. */
-  private readonly surfaceAt = ([lng, lat]: LngLat): number | null => this.city.surface.at(lng, lat) ?? this.dem.sampleElevation(lng, lat);
-
-  /** What wheels and feet stand on: graded streets, kerbs, pavements, open ground and bridge decks. Everyone asks here. */
-  private readonly groundUnder = (lng: number, lat: number, nearElevationM: number): number | null => {
-    const built = this.city.surface.at(lng, lat);
-    if (built !== null) return rideSurface(lng, lat, nearElevationM, built);
-    const bare = trustedElevation(this.dem.sampleElevation(lng, lat), nearElevationM);
-    return rideSurface(lng, lat, nearElevationM, bare === null ? null : bare + ROAD_LIFT_M);
-  };
+  private readonly surfaceAt = (at: LngLat): number | null => this.solid.surfaceAt(at);
 
   /** Height above the ground, for passing over a wall or under a bridge. */
   private aboveGround(at: LngLat, elevationM: number): number {
-    return Math.max(0, elevationM - (this.surfaceAt(at) ?? elevationM));
+    return this.solid.aboveGround(at, elevationM);
   }
-
-  /** Houses, trees, posts, railings and the river block the way, unless one is above them. */
-  private readonly obstacles: World['obstacles'] = (from, to, elevationM, clearanceM) => {
-    const railed = keepOnDeck(from, to, elevationM, clearanceM);
-    if (railed) return railed;
-    // The railings turn away whoever comes at a deck from the side. A street that runs level beside one is its slip lane, and merges.
-    const barred = keepOffDeck(from, to, elevationM, clearanceM);
-    const kerb = barred && (barred.lipM > SLIP_LIP_M || !this.city.roads.nearest(from, SLIP_LANE_M)) ? barred : null;
-    const above = this.aboveGround(from, elevationM);
-    const past = this.city.walls.slide(from, kerb?.at ?? to, above, clearanceM);
-    const held = (free: SlideResult): SlideResult => (kerb ? { ...free, kept: free.kept * kerb.kept, hit: free.hit ?? kerb.hit } : free);
-    // Little road bridges carry their streets across; everywhere else the shore is the end of the road.
-    if (this.city.roads.nearest(past.at, 9)?.segment.bridge) return held(past);
-    const dry = this.city.water.slide(from, past.at, above, clearanceM);
-    return held(dry.kept < past.kept ? dry : { ...past, at: dry.at });
-  };
 
   /** Around the player, whose own height counts: the roofs under a bridge hide nothing on it. */
   private readonly sightline: Sightline = (from, to, fromHeightM, toHeightM) => {
@@ -1073,12 +1059,12 @@ export class PortoEngine {
     // The address asked for is on a street without cars: arrive there, on foot, and leave the wheels where wheels may go.
     if (footway && (!road || road.distanceM > Math.max(FOOT_ARRIVAL_M, footway.distanceM + 5))) {
       const spot = footway.distanceM < 4 ? at : footway.at;
-      const height = this.groundUnder(...spot, ground ?? elevationM) ?? ground ?? elevationM;
+      const height = this.solid.ground(...spot, ground ?? elevationM) ?? ground ?? elevationM;
       // Looking down the street that was asked for, not the alley that happens to meet it here.
       const facing = (arriving.street === null ? null : namedStreetAt(this.city.names(), spot, arriving.street, 30)?.bearingDeg) ?? footway.segment.bearingDeg;
       game.arriveOnFoot(createScooter(spot, facing, height), road ? this.streetNear(road.at, footway.segment.bearingDeg, height) : null);
     } else if (arriving.snap) game.nudgeTo(this.streetNear(at, bearingDeg, ground ?? elevationM));
-    else if (ground !== null) game.nudgeTo({ ...game.pose, elevationM: this.groundUnder(...at, elevationM) ?? ground });
+    else if (ground !== null) game.nudgeTo({ ...game.pose, elevationM: this.solid.ground(...at, elevationM) ?? ground });
     this.askedStreet = arriving.street;
     this.streetTimer = 0;
     this.rig.snap(game.pose, this.rigId());
@@ -1087,10 +1073,10 @@ export class PortoEngine {
   private streetNear(from: LngLat, bearing: number, referenceHeight: number): GeoScooterState {
     const target = this.city.water.ashore(clampToPorto(from), 400) ?? from;
     const spot = this.city.roads.nearest(target, ROAD_SNAP_M);
-    if (!spot) return createScooter(target, bearing, this.groundUnder(...target, referenceHeight) ?? referenceHeight);
+    if (!spot) return createScooter(target, bearing, this.solid.ground(...target, referenceHeight) ?? referenceHeight);
     const { bearingDeg: along, oneway } = spot.segment;
     const facing = oneway || Math.abs(((bearing - along + 540) % 360) - 180) <= 90 ? along : (along + 180) % 360;
-    return createScooter(spot.at, facing, this.groundUnder(...spot.at, referenceHeight) ?? referenceHeight);
+    return createScooter(spot.at, facing, this.solid.ground(...spot.at, referenceHeight) ?? referenceHeight);
   }
 
   // ----------------------------------------------------------------------- plumbing

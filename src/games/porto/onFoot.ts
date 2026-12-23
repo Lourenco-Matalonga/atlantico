@@ -73,6 +73,8 @@ function substep(s: GeoScooterState, input: WalkInput, dt: number, ground: Groun
     lean: 0,
     slipDeg: 0,
     pitch: damp(s.pitch, speed > WALK_SPEED_MS + 1 ? 0.12 : 0, 8, dt),
+    // A run-up and a jump off the quay is a dive, not a wall.
+    impact: airborne && step.hit?.kind === 'water' && speed > WALK_SPEED_MS ? { kind: 'water', speedMs: speed, normal: step.hit.normal } : (s.impact ?? null),
     ...airtime(dropM > 0 ? { hopHeight: s.hopHeight + dropM, hopVel: s.hopVel } : s, input.jump && !airborne ? JUMP_SPEED : 0, dt),
     distanceM: s.distanceM + step.movedM,
   };
@@ -83,7 +85,7 @@ export function stepOnFoot(state: Readonly<GeoScooterState>, input: WalkInput, d
   if (!(dt > 0)) return state;
   const span = Math.min(dt, MAX_FRAME_S);
   const steps = Math.max(1, Math.ceil(span / MAX_STEP - 1e-9));
-  let next: GeoScooterState = state;
+  let next: GeoScooterState = state.impact ? { ...state, impact: null } : state;
   for (let i = 0; i < steps; i += 1) next = substep(next, i === 0 ? input : { ...input, jump: false }, span / steps, ground, obstacles);
   return isFinitePose(next) ? next : { ...state, speedMs: 0 };
 }

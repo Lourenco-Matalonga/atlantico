@@ -19,6 +19,8 @@ const SLABS = 128;
 /** Between a pavement and the houses behind it, nobody leaves bare earth. */
 const FORECOURT_M = 6;
 const PATH_VERGE_M = 8;
+/** A name plate stands this far back from every kerb: a van swinging round the corner needs the room. */
+const POST_KERB_M = 0.7;
 
 export interface ChunkData {
   terrain: MeshData | null;
@@ -348,7 +350,7 @@ function furnish(tile: PreparedTile, rect: Rect, field: StreetField, height: Gro
       if (!name || told.has(name)) continue;
       const spot = alongArm(arm, junction.radiusM + 1.6);
       if (!spot) continue;
-      const at = [1, -1].map((s) => beside(spot, s * (arm.street.halfM + 0.85))).find((p) => free(p, 0.3));
+      const at = [1, -1].map((s) => beside(spot, s * (arm.street.halfM + 0.85))).find((p) => free(p, 0.3, POST_KERB_M));
       if (!at) continue;
       told.add(name);
       const y = height.at(...at) + SIDEWALK_LIFT_M;

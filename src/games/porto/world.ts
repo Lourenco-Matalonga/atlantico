@@ -7,6 +7,8 @@ import type { LngLat, VehicleId } from './types';
 export interface World {
   ground: GroundSampler;
   obstacles: Obstacles;
+  /** Is somebody at this spot and height in the river, rather than on its bank or a bridge over it? */
+  afloat?(at: LngLat, elevationM: number): boolean;
   /** Metres of open air from one point towards another at chest height, capped at their distance. */
   sight(from: LngLat, to: LngLat): number;
   /** Metres to the stop line of a red light ahead, or null when the way is clear. Cities without lights leave it out. */

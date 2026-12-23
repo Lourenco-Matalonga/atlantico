@@ -3,6 +3,7 @@
  * modelled as a straight line between its real abutments and ridden above the water.
  */
 import { METERS_PER_DEG_LAT, METERS_PER_DEG_LNG, bearingBetween, metersBetween, travel, type SlideResult } from './geoPhysics';
+import type { Street } from './roads';
 import type { LngLat } from './types';
 import { WallMap, type Pole, type Solid } from './walls';
 
@@ -35,7 +36,8 @@ export const BRIDGES: readonly Bridge[] = [
     style: 'iron',
     decks: [
       { from: [-8.610079, 41.141975], to: [-8.608758, 41.137776], fromM: 67.4, toM: 67.4, widthM: 9 },
-      { from: [-8.609711, 41.140825], to: [-8.609139, 41.13895], fromM: 10, toM: 8, widthM: 8 },
+      // From the kerb of the riverside avenue to where Largo Luís I leaves it: any longer and its railings would close those streets off.
+      { from: [-8.609692, 41.140764], to: [-8.609181, 41.139087], fromM: 10, toM: 8, widthM: 8 },
     ],
     arch: { start: 0.3, end: 0.677, springM: 8 },
     pierSpacingM: 32,
@@ -52,18 +54,20 @@ export const BRIDGES: readonly Bridge[] = [
   {
     name: 'Ponte da Arrábida',
     style: 'concrete',
-    decks: [{ from: [-8.64107, 41.15049], to: [-8.63977, 41.14481], fromM: 66, toM: 67, widthM: 27 }],
-    arch: { start: 0.316, end: 0.737, springM: 12 },
+    // The northern end stands where the slip road to Campo Alegre leaves the motorway: on land, as on the map.
+    decks: [{ from: [-8.640985, 41.150118], to: [-8.63977, 41.14481], fromM: 66, toM: 67, widthM: 27 }],
+    arch: { start: 0.268, end: 0.719, springM: 12 },
     pierSpacingM: 24,
-    streetsBelow: [0.075, 0.225, 0.898],
+    streetsBelow: [0.114, 0.164, 0.891],
   },
   {
     name: 'Ponte do Freixo',
     style: 'concrete',
-    decks: [{ from: [-8.581034, 41.145262], to: [-8.580658, 41.137805], fromM: 24, toM: 14, widthM: 36 }],
+    // The southern end stands before the slip roads from Gaia join, so that they do so on land.
+    decks: [{ from: [-8.581034, 41.145262], to: [-8.580696, 41.138563], fromM: 24, toM: 15, widthM: 36 }],
     arch: null,
     pierSpacingM: 90,
-    streetsBelow: [0.217],
+    streetsBelow: [0.242, 0.894],
   },
 ];
 
@@ -349,6 +353,34 @@ export function rideSurface(lng: number, lat: number, nearElevationM: number, gr
 
 /** How close to a deck's height one must be to be on it. */
 const ON_DECK_M = 2.5;
+
+/** Is somebody at this height on one of the decks, rather than under it or beside it? */
+export function onAnyDeck([lng, lat]: LngLat, elevationM: number): boolean {
+  return DECKS.some((deck) => Math.abs((deckHeight(deck, lng, lat) ?? Infinity) - elevationM) <= ON_DECK_M);
+}
+
+/** A street of a great bridge runs this near its deck's line, and this far past its ends. */
+const DECK_STREET_M = 12;
+const DECK_RUN_ON_M = 60;
+
+/**
+ * The pieces of these streets that cross on bridges of their own: footings the map knows and this file does not, like the
+ * viaduct along the quay at Cais das Pedras. What runs over one of the decks above is left out: the deck carries that.
+ */
+export function smallSpans(streets: readonly Street[]): Street[] {
+  return streets.flatMap((street) => {
+    if (!street.bridge) return [];
+    return street.path.slice(1).flatMap((b, i) => {
+      const a = street.path[i]!;
+      const middle: LngLat = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+      const known = DECKS.some((deck) => {
+        const { along, aside, length } = onDeck(deck, ...middle);
+        return along > -DECK_RUN_ON_M && along < length + DECK_RUN_ON_M && Math.abs(aside) < deck.widthM / 2 + DECK_STREET_M;
+      });
+      return known ? [] : [{ ...street, path: [a, b] }];
+    });
+  });
+}
 
 /** The railings and lamps: a move that would go over the side of the deck underneath slides along it. Null when not on a deck. */
 export function keepOnDeck(from: LngLat, to: LngLat, elevationM: number, clearanceM = 0.5): SlideResult | null {
