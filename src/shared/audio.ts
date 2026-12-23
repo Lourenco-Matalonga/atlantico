@@ -100,6 +100,8 @@ const MASTER_LEVEL = 0.9;
 /** Time constant for per-frame parameter smoothing (seconds). */
 const SMOOTH = 0.09;
 const SILENCE = 0.0001;
+/** Seconds between two adjustments of the Nazaré mix. */
+const MIX_INTERVAL = 0.045;
 
 const UNLOCK_EVENTS = ['pointerup', 'mousedown', 'touchend', 'keydown', 'click'] as const;
 
@@ -131,6 +133,10 @@ export class SoundEngine {
   private wanted: AmbienceKind | null = null;
   private porto: PortoGraph | null = null;
   private nazare: NazareGraph | null = null;
+  private nazareMixedAt = -Infinity;
+  private nazareUnder = false;
+  /** Where each parameter of the Nazaré mix was last sent. */
+  private readonly aimed = new WeakMap<AudioParam, number>();
   private suspendTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor() {
@@ -509,6 +515,11 @@ export class SoundEngine {
       const ctx = this.ctx;
       if (!g || !ctx) return;
       const now = ctx.currentTime;
+      // Every change is smoothed over tens of milliseconds anyway: more often than this is only more work.
+      if (Math.abs(now - this.nazareMixedAt) < MIX_INTERVAL && params.underwater === this.nazareUnder) return;
+      this.nazareMixedAt = now;
+      this.nazareUnder = params.underwater;
+      const glide = (param: AudioParam, target: number, tau: number): void => this.glide(param, target, now, tau);
       const speed = Math.min(Math.max(params.speedKmh, 0) / 80, 1.2);
       const carve = clamp01(params.carveIntensity);
       const lip = clamp01(params.lipProximity);
@@ -517,45 +528,41 @@ export class SoundEngine {
 
       // Whole mix: wide open on the face, pressurized in the tube, muffled turbulent cavitation underwater.
       const busHz = params.underwater ? 360 : lerp(18000, 3800, barrel);
-      g.bus.frequency.setTargetAtTime(busHz, now, params.underwater ? 0.045 : 0.12);
+      glide(g.bus.frequency, busHz, params.underwater ? 0.045 : 0.12);
 
       // Atlantic swell roar — deepens and pressurizes as the barrel closes overhead.
       const roarHz = params.underwater ? 170 : lerp(410, 235, barrel) + 230 * lip;
-      g.roarFilter.frequency.setTargetAtTime(roarHz, now, 0.12);
-      g.roarFilter.Q.setTargetAtTime(0.75 + 5.8 * barrel, now, 0.15);
-      g.roarGain.gain.setTargetAtTime(0.46 + 0.3 * lip + 0.2 * barrel, now, 0.15);
-      g.barrelGain.gain.setTargetAtTime(dry * barrel * 1.45, now, 0.15);
+      glide(g.roarFilter.frequency, roarHz, 0.12);
+      glide(g.roarFilter.Q, 0.75 + 5.8 * barrel, 0.15);
+      glide(g.roarGain.gain, 0.46 + 0.3 * lip + 0.2 * barrel, 0.15);
+      glide(g.barrelGain.gain, dry * barrel * 1.45, 0.15);
 
       // Lip detonating overhead.
-      g.crashGain.gain.setTargetAtTime(
-        dry * Math.pow(lip, 1.5) * 0.18 * (1 - 0.52 * barrel),
-        now,
-        0.1,
-      );
+      glide(g.crashGain.gain, dry * Math.pow(lip, 1.5) * 0.18 * (1 - 0.52 * barrel), 0.1);
 
       // Rail spray: crisp hydrodynamic sheet hiss that brightens with carve load.
       const spray = clamp01(carve * (0.35 + 0.65 * Math.min(speed, 1)));
-      g.sprayGain.gain.setTargetAtTime(dry * spray * 0.13 * (1 - 0.45 * barrel), now, 0.055);
-      g.sprayFilter.frequency.setTargetAtTime(2800 + 2800 * carve, now, 0.075);
+      glide(g.sprayGain.gain, dry * spray * 0.13 * (1 - 0.45 * barrel), 0.055);
+      glide(g.sprayFilter.frequency, 2800 + 2800 * carve, 0.075);
 
-      g.windGain.gain.setTargetAtTime(dry * (0.02 + 0.075 * speed * speed), now, 0.2);
+      glide(g.windGain.gain, dry * (0.02 + 0.075 * speed * speed), 0.2);
 
       // Turbulent underwater cavitation wash during wipeout hold-down.
-      g.cavitationGain.gain.setTargetAtTime(params.underwater ? 0.44 : 0, now, params.underwater ? 0.05 : 0.22);
-      g.cavitationFilter.frequency.setTargetAtTime(params.underwater ? 240 + 90 * lip : 180, now, 0.12);
+      glide(g.cavitationGain.gain, params.underwater ? 0.44 : 0, params.underwater ? 0.05 : 0.22);
+      glide(g.cavitationFilter.frequency, params.underwater ? 240 + 90 * lip : 180, 0.12);
 
       // Warm filtered 4-stroke marine PWC engine + water-jet hiss (tow-in AND rescue ski approach).
       const rescue = params.rescueActive ? clamp01(params.skiProximity ?? 0.65) : 0;
       const skiLevel = params.towActive ? 1 : rescue * 0.85;
       const rpm = params.towActive ? 0.35 + 0.65 * Math.min(speed, 1) : 0.25 + 0.45 * rescue;
       const baseHz = 44 + 38 * rpm;
-      g.jetGain.gain.setTargetAtTime(dry * skiLevel * 0.068, now, 0.16);
-      g.jetFund.frequency.setTargetAtTime(baseHz, now, 0.14);
-      g.jetHarm.frequency.setTargetAtTime(baseHz * 2.004, now, 0.14);
-      g.jetRumble.frequency.setTargetAtTime(baseHz * 0.5, now, 0.14);
-      g.jetFilter.frequency.setTargetAtTime(175 + 245 * rpm, now, 0.16);
-      g.jetHissGain.gain.setTargetAtTime(dry * skiLevel * (0.028 + 0.036 * rpm), now, 0.16);
-      g.jetHissFilter.frequency.setTargetAtTime(1100 + 950 * rpm, now, 0.16);
+      glide(g.jetGain.gain, dry * skiLevel * 0.068, 0.16);
+      glide(g.jetFund.frequency, baseHz, 0.14);
+      glide(g.jetHarm.frequency, baseHz * 2.004, 0.14);
+      glide(g.jetRumble.frequency, baseHz * 0.5, 0.14);
+      glide(g.jetFilter.frequency, 175 + 245 * rpm, 0.16);
+      glide(g.jetHissGain.gain, dry * skiLevel * (0.028 + 0.036 * rpm), 0.16);
+      glide(g.jetHissFilter.frequency, 1100 + 950 * rpm, 0.16);
     });
   }
 
@@ -796,6 +803,17 @@ export class SoundEngine {
     });
   }
 
+  /** The spotter on the ski blowing a whistle: two short chirps, over the roar and gone. */
+  playSurfWarning(): void {
+    this.oneShot((ctx, out) => {
+      const t0 = ctx.currentTime + 0.01;
+      for (const at of [t0, t0 + 0.13]) {
+        this.tone({ type: 'triangle', freq: 1950, glideTo: 2350, glideTime: 0.05, at, attack: 0.008, decay: 0.085, gain: 0.085, dest: out });
+        this.noiseBurst({ brown: false, at, attack: 0.006, decay: 0.07, gain: 0.05, filterType: 'bandpass', q: 6, freq: 2300, dest: out });
+      }
+    });
+  }
+
   // ----------------------------------------------------------------------- ui
 
   /** Tiny porcelain "tick" for menu interactions. */
@@ -1012,6 +1030,14 @@ export class SoundEngine {
     node.frequency.value = freq;
     node.Q.value = q;
     return node;
+  }
+
+  /** Ease a parameter toward `target`, unless it is already on its way there. */
+  private glide(param: AudioParam, target: number, now: number, tau: number): void {
+    const last = this.aimed.get(param);
+    if (last !== undefined && Math.abs(target - last) <= 0.004 * Math.abs(last) + 1e-4) return;
+    this.aimed.set(param, target);
+    param.setTargetAtTime(target, now, tau);
   }
 
   private osc(type: OscillatorType, freq: number): OscillatorNode {

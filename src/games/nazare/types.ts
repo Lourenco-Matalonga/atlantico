@@ -137,7 +137,19 @@ export interface SurfInput {
   release: boolean;
 }
 
-export type WipeoutCause = 'whitewater' | 'closeout' | 'lip' | 'pearl' | 'landing';
+/** `falls` = hung on the crest without turning and went over with it. */
+export type WipeoutCause = 'whitewater' | 'closeout' | 'lip' | 'falls' | 'pearl' | 'landing';
+/**
+ * What is about to go wrong, early enough to do something about it:
+ * `crest` running out of face without turning, `foam` the whitewater is catching up, `low` out on
+ * the flats and losing speed, `lip` standing where the lip lands, `roof` too tall for this tube,
+ * `nose` the nose is going under, `land` coming down out of the air with it still pointing up.
+ */
+export type SurfWarning = 'crest' | 'foam' | 'low' | 'lip' | 'roof' | 'nose' | 'land';
+/** Moves that pay less every time they are repeated on the same wave. */
+export type SurfMove = 'bottomTurn' | 'snap' | 'carve' | 'cutback' | 'roundhouse' | 'floater' | 'air' | 'barrel';
+/** What was missing when somebody asked for a move at the lip and did not get it. */
+export type MissReason = 'slow' | 'flat' | 'soft';
 export type RideExit = 'shoulder' | 'kickout';
 
 /** Off the water: skimming along the top of a throwing section, or flying clear of it. */
@@ -154,6 +166,8 @@ export type SurfEvent =
   | { readonly type: 'roundhouse'; readonly bonus: number }
   | { readonly type: 'floater'; readonly seconds: number; readonly bonus: number }
   | { readonly type: 'air'; readonly seconds: number; readonly bonus: number }
+  /** Asked for at the lip and not on: says what was missing. */
+  | { readonly type: 'miss'; readonly move: 'air' | 'floater'; readonly reason: MissReason }
   | { readonly type: 'barrelEnter' }
   | { readonly type: 'barrelExit'; readonly seconds: number; readonly bonus: number }
   | { readonly type: 'wipeout'; readonly cause: WipeoutCause }
@@ -212,8 +226,12 @@ export interface SurfState {
   readonly towSweetSpot: number;
   readonly releaseQuality: number;
   readonly inBarrel: boolean;
-  /** Seconds in the current unbanked barrel run. */
+  /** Seconds under the lip in the current unbanked barrel run. */
   readonly barrelRun: number;
+  /** Seconds since the lip was last over the surfer, while `inBarrel`. */
+  readonly barrelGap: number;
+  /** Seconds since the surfer was last deep in the tube. */
+  readonly deepAgo: number;
   /** Unbanked barrel score held until a clean exit into daylight. */
   readonly pendingBarrelScore: number;
   readonly barrelTime: number;
@@ -221,6 +239,27 @@ export interface SurfState {
   readonly foamExposure: number;
   readonly lipExposure: number;
   readonly pearlExposure: number;
+  /** Times the board has hung on the lip since it was last properly down the face. Too many and it goes over. */
+  readonly lipStrikes: number;
+  readonly warning: SurfWarning | null;
+  /** Seconds the current warning has been on. */
+  readonly warnedFor: number;
+  /** Seconds the weight has been forward, and Shift down. A move at the lip needs a fresh press. */
+  readonly forwardHeld: number;
+  readonly pumpHeld: number;
+  /** Seconds the legs have rested since the last push, or had when this one began. */
+  readonly pumpRest: number;
+  /** 0..1: folded up on the open face with no push left in the legs, which only slows the board. */
+  readonly squat: number;
+  /** Seconds of steering since letting go of the rope. */
+  readonly steered: number;
+  /** The ride ended at the bottom of the wave rather than on it. */
+  readonly endedLow: boolean;
+  /** Highest and lowest point since the last scored turn: a turn has to cover some face to count. */
+  readonly rangeTop: number;
+  readonly rangeBase: number;
+  /** How often each move has been paid for on this wave. */
+  readonly repertoire: Readonly<Partial<Record<SurfMove, number>>>;
   /** Seconds since the last bonus manoeuvre, so one turn never pays twice. */
   readonly turnCooldown: number;
   /** Deepest point of the current descent, as face position. */
@@ -272,8 +311,8 @@ export interface NazareHudSnapshot {
   speedKmh: number;
   score: number;
   multiplier: number;
-  /** The wall being ridden, or `peak` while it is still undecided. */
-  direction: WaveSide | 'peak';
+  /** The wall being ridden; on the rope, the one that letting go now leads to. */
+  direction: WaveSide;
   towSweetSpot: number;
   bar: PocketBarView;
   inBarrel: boolean;
@@ -282,6 +321,10 @@ export interface NazareHudSnapshot {
   barrelRun: number;
   /** The whitewater or pitching lip is right on top of the surfer. */
   danger: boolean;
+  /** What is about to go wrong. */
+  warning: SurfWarning | null;
+  /** Seconds since the phase began, on the game's own clock: it stops when the game does. */
+  phaseTime: number;
   /** 0..1: rhythm of the pumping, for the drive meter. */
   drive: number;
   /** 0..1: mist blown over the lens as the tube spits. */
@@ -290,9 +333,13 @@ export interface NazareHudSnapshot {
   waveName: string | null;
 }
 
+/** The one thing worth doing differently next time. */
+export type RideLesson = 'steer' | 'low' | 'slow' | 'crest' | 'lip' | 'deep' | 'nose' | 'landing';
+
 export interface RideSummary {
   outcome: 'wipeout' | 'complete';
   cause: WipeoutCause | null;
+  lesson: RideLesson | null;
   exit: RideExit | null;
   side: WaveSide;
   peakWaveM: number;
