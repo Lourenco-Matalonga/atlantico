@@ -14,6 +14,7 @@ import { RoadNetwork } from './roads';
 import type { SignSheet } from './signPainter';
 import { SignalMap } from './signals';
 import { CrossingMap, crossingsOf, polesOf } from './streetFurniture';
+import { wordsOf } from './streetWords';
 import { SurfaceMap } from './surfaceMap';
 import type { LngLat, MapStatus } from './types';
 import { WallMap } from './walls';
@@ -23,6 +24,8 @@ const TILE_JSON = 'https://tiles.openfreemap.org/planet';
 /** The release to use when the index itself is down. */
 const FALLBACK_TEMPLATE = 'https://tiles.openfreemap.org/planet/20261220_080001_pt/{z}/{x}/{y}.pbf';
 const RETRY_MS = 5000;
+/** The index is a small file: this long without it, and the release known to work is used. */
+const INDEX_MS = 8000;
 /** No answer for this long while a request is out counts as no connection. Building what has arrived may take longer, and does not. */
 const STALL_MS = 20_000;
 
@@ -398,20 +401,46 @@ export class CityStream {
  * A street by its name, where it passes a point: how far off it runs, and which way. An address asked for by its street is on
  * that street even when it stands at the corner of another, which is where the middle of a long street often is.
  */
-export function namedStreetAt(names: Iterable<NamedStreet>, at: LngLat, name: string, reachM: number): { name: string; distanceM: number; bearingDeg: number } | null {
-  const wanted = name.toLocaleLowerCase('pt');
-  let best: { name: string; distanceM: number; bearingDeg: number } | null = null;
+export function namedStreetAt(names: Iterable<NamedStreet>, at: LngLat, name: string, reachM: number): NamedSpot | null {
+  const wanted = nameKey(name);
+  let best: NamedSpot | null = null;
   for (const street of names) {
-    if (street.name.toLocaleLowerCase('pt') !== wanted) continue;
+    if (nameKey(street.name) !== wanted) continue;
     const near = nearestOnLine(
       street.path.map((p) => local(at, p)),
       [0, 0],
     );
     if (!near || near.distanceM >= (best?.distanceM ?? reachM)) continue;
     // East is +x and south is +z here, and a bearing is read clockwise from north.
-    best = { name: street.name, distanceM: near.distanceM, bearingDeg: ((Math.atan2(near.direction[0], -near.direction[1]) * 180) / Math.PI + 360) % 360 };
+    best = {
+      name: street.name,
+      distanceM: near.distanceM,
+      bearingDeg: ((Math.atan2(near.direction[0], -near.direction[1]) * 180) / Math.PI + 360) % 360,
+      at: [at[0] + near.at[0] / METERS_PER_DEG_LNG, at[1] - near.at[1] / METERS_PER_DEG_LAT],
+    };
   }
   return best;
+}
+
+export interface NamedSpot {
+  name: string;
+  distanceM: number;
+  /** Along the street, one way or the other. */
+  bearingDeg: number;
+  /** The nearest point of the street itself. */
+  at: LngLat;
+}
+
+const KEYS = new Map<string, string>();
+
+/** One street has one key, "Rua de Santa Catarina" on one tile and "Rua Santa Catarina" on the next. */
+function nameKey(name: string): string {
+  let key = KEYS.get(name);
+  if (key === undefined) {
+    key = wordsOf(name).join(' ');
+    KEYS.set(name, key);
+  }
+  return key;
 }
 
 function local(origin: LngLat, [lng, lat]: LngLat): Point {
@@ -424,7 +453,7 @@ function distanceTo({ x0, z0, x1, z1 }: Rect, [x, z]: Point): number {
 
 async function resolveTemplate(): Promise<string> {
   try {
-    const response = await fetch(TILE_JSON);
+    const response = await fetch(TILE_JSON, { signal: AbortSignal.timeout(INDEX_MS) });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     return readTileTemplate(await response.json());
   } catch (error) {

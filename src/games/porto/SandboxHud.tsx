@@ -1,8 +1,9 @@
 import type { CSSProperties, ReactNode } from 'react';
-import { Banknote, Crosshair, Footprints, Hand, Heart, KeyRound, Shield, Star, Wind, Wrench, Zap, type LucideIcon } from 'lucide-react';
+import { Banknote, Crosshair, DoorOpen, Footprints, Hand, Heart, House, KeyRound, RotateCw, Shield, Star, Wind, Wrench, Zap, type LucideIcon } from 'lucide-react';
 import { VEHICLE_ICONS } from './CitySheet';
 import type { PortoNotice } from './PortoEngine';
 import { GEAR, getGear } from './combat';
+import type { ContextAction, ContextId } from './contextActions';
 import { MAX_STARS } from './police';
 import type { GearId, PortoHudSnapshot } from './types';
 import { getVehicle } from './vehicles';
@@ -13,7 +14,7 @@ const euros = (amount: number): string => `€${amount.toLocaleString('en-GB')}`
 
 /** Top right, under the bar: how much trouble, how much money, and what is in the hand. */
 export function StatusCorner({ hud, children }: { hud: PortoHudSnapshot; children?: ReactNode }) {
-  const { stars, escape, sighted, cashEur, hotEur, gear, rounds, magazine, reloading } = hud;
+  const { stars, escape, sighted, called, cashEur, hotEur, gear, rounds, magazine, reloading } = hud;
   const armed = magazine > 0;
   const GearIcon = GEAR_ICONS[gear];
   return (
@@ -24,7 +25,7 @@ export function StatusCorner({ hud, children }: { hud: PortoHudSnapshot; childre
             <Star key={i} size={15} strokeWidth={2.2} data-on={i < stars ? '' : undefined} aria-hidden="true" />
           ))}
         </span>
-        {stars > 0 && !sighted && (
+        {stars > 0 && !sighted && !called && (
           <span className="porto-status__escape" role="img" aria-label="Losing them">
             <i style={{ scale: `${1 - escape} 1` }} />
           </span>
@@ -104,66 +105,70 @@ export function Sights({ hud }: { hud: PortoHudSnapshot }) {
   );
 }
 
-/** What can be done right here, right now. Empty most of the time. */
-export function Prompts({ hud, notice, keys, onEnter, onRob }: { hud: PortoHudSnapshot; notice: (PortoNotice & { id: number }) | null; keys: boolean; onEnter: () => void; onRob: () => void }) {
-  const { enter, rob, pinned } = hud;
-  const waiting = rob?.needs === 'foot';
+/** One line of news at a time, and an arrest about to happen outranks old news. */
+export function Notice({ hud, notice }: { hud: PortoHudSnapshot; notice: (PortoNotice & { id: number }) | null }) {
+  const { pinned, rob, called } = hud;
   return (
     <div className="porto-prompts" aria-live="polite">
-      {/* One line at a time, and an arrest about to happen outranks old news. */}
       {pinned > 0.1 ? (
         <p className="porto-prompt glass" data-tone="bad">
           <i className="porto-prompt__fill" style={{ scale: `${pinned} 1` }} aria-hidden="true" />
           <span>Cornered! Move</span>
         </p>
+      ) : notice ? (
+        <p key={notice.id} className="porto-prompt glass" data-tone={notice.tone}>
+          {notice.text}
+        </p>
       ) : (
-        notice && (
-          <p key={notice.id} className="porto-prompt glass" data-tone={notice.tone}>
-            {notice.text}
+        called && (
+          <p className="porto-prompt glass" data-tone="bad">
+            Police on the way
           </p>
         )
       )}
-      {rob &&
-        (waiting ? (
-          <p className="porto-prompt glass" data-tone="gold">
-            <Banknote size={16} strokeWidth={2.2} aria-hidden="true" />
-            <span>{rob.name}: on foot, at the door</span>
-          </p>
-        ) : (
-          <button
-            type="button"
-            className="porto-prompt porto-prompt--button glass"
-            data-tone="gold"
-            aria-label={`Rob ${rob.name} for ${euros(rob.amountEur)}`}
-            onClick={(e) => {
-              if (e.detail > 0) e.currentTarget.blur();
-              onRob();
-            }}
-          >
-            <i className="porto-prompt__fill" style={{ scale: `${rob.progress} 1` }} aria-hidden="true" />
-            <Banknote size={16} strokeWidth={2.2} aria-hidden="true" />
-            <span>
-              {rob.progress > 0 ? 'Cracking' : rob.silent ? 'Crack quietly' : 'Crack vault'} {euros(rob.amountEur)}
-            </span>
-            {keys && <kbd>G</kbd>}
-          </button>
-        ))}
-      {enter && (
-        <button
-          type="button"
-          className="porto-prompt porto-prompt--button porto-prompt--enter glass"
-          onClick={(e) => {
-            if (e.detail > 0) e.currentTarget.blur();
-            onEnter();
-          }}
-        >
-          <KeyRound size={16} strokeWidth={2.2} aria-hidden="true" />
-          <span>
-            {enter.steal ? 'Steal' : 'Enter'} {getVehicle(enter.vehicle).short}
-          </span>
-          {keys && <kbd>E</kbd>}
-        </button>
+      {rob?.needs === 'foot' && (
+        <p className="porto-prompt glass" data-tone="gold">
+          <Banknote size={16} strokeWidth={2.2} aria-hidden="true" />
+          <span>{rob.name}: on foot, at the door</span>
+        </p>
       )}
+    </div>
+  );
+}
+
+const ACTION_ICONS: Record<ContextId, LucideIcon> = { rob: Banknote, enter: KeyRound, deal: House, reload: RotateCw, exit: DoorOpen };
+/** Getting out and reloading need no reminder on a keyboard. */
+const UNPROMPTED: ReadonlySet<ContextId> = new Set(['exit', 'reload']);
+
+/** What can be done right here, right now, each with its key. Empty most of the time. */
+export function Prompts({ hud, actions, onAct }: { hud: PortoHudSnapshot; actions: readonly ContextAction[]; onAct: (id: ContextId) => void }) {
+  return (
+    <div className="porto-prompts">
+      {actions
+        .filter(({ id }) => !UNPROMPTED.has(id))
+        .map(({ id, text, key, tone, priceEur }) => {
+          const Icon = id === 'deal' && hud.deal?.kind === 'repair' ? Wrench : ACTION_ICONS[id];
+          return (
+            <button
+              key={id}
+              type="button"
+              className="porto-prompt porto-prompt--button glass"
+              data-tone={tone === 'gold' ? 'gold' : undefined}
+              onClick={(e) => {
+                if (e.detail > 0) e.currentTarget.blur();
+                onAct(id);
+              }}
+            >
+              {id === 'rob' && <i className="porto-prompt__fill" style={{ scale: `${hud.rob?.progress ?? 0} 1` }} aria-hidden="true" />}
+              <Icon size={16} strokeWidth={2.2} aria-hidden="true" />
+              <span>
+                {text}
+                {priceEur !== null && <span className="porto-num"> {euros(priceEur)}</span>}
+              </span>
+              <kbd>{key}</kbd>
+            </button>
+          );
+        })}
     </div>
   );
 }
@@ -214,27 +219,31 @@ export interface PhoneItem {
 export function PhoneMenu({ open, items, keys, onClose }: { open: boolean; items: readonly PhoneItem[]; keys: boolean; onClose: () => void }) {
   if (!open) return null;
   return (
-    <div className="porto-phone glass" role="menu" aria-label="Phone">
-      {items.map(({ id, icon, label, value, hotkey, onPick, cycles }) => (
-        <button
-          key={id}
-          type="button"
-          role="menuitem"
-          className="porto-phone__app"
-          onClick={(event) => {
-            if (event.detail > 0) event.currentTarget.blur();
-            onPick();
-            if (!cycles) onClose();
-          }}
-        >
-          <span className="porto-phone__icon" data-app={id} aria-hidden="true">
-            {icon}
-          </span>
-          <span className="porto-phone__label">{label}</span>
-          {value !== undefined && <span className="porto-phone__value">{value}</span>}
-          {keys && <kbd>{hotkey}</kbd>}
-        </button>
-      ))}
-    </div>
+    <>
+      {/* A thumb puts the phone away by touching anything else; a mouse still looks around past it. */}
+      {!keys && <div className="porto-phone__away" onPointerDown={onClose} aria-hidden="true" />}
+      <div className="porto-phone glass" role="menu" aria-label="Phone">
+        {items.map(({ id, icon, label, value, hotkey, onPick, cycles }) => (
+          <button
+            key={id}
+            type="button"
+            role="menuitem"
+            className="porto-phone__app"
+            onClick={(event) => {
+              if (event.detail > 0) event.currentTarget.blur();
+              onPick();
+              if (!cycles) onClose();
+            }}
+          >
+            <span className="porto-phone__icon" data-app={id} aria-hidden="true">
+              {icon}
+            </span>
+            <span className="porto-phone__label">{label}</span>
+            {value !== undefined && <span className="porto-phone__value">{value}</span>}
+            {keys && <kbd>{hotkey}</kbd>}
+          </button>
+        ))}
+      </div>
+    </>
   );
 }

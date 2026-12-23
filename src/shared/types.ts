@@ -36,6 +36,18 @@ export interface PortoProgress {
   /** `#rrggbb`, or null for the outfit's own colour. */
   topColor: string | null;
   headgear: string;
+  /** Vehicles bought, and driven once for free. */
+  vehicles: string[];
+  triedVehicles: string[];
+  /** Outfits bought. Null in a save from before they had a price. */
+  outfits: string[] | null;
+  /** The player's own street, and whether its garage is theirs. */
+  home: { at: [lng: number, lat: number]; street: string; detail: string } | null;
+  garage: boolean;
+  /** Deliveries made. */
+  deliveries: number;
+  /** Hints that have done their work. */
+  hints: string[];
 }
 
 export interface NazareProgress {

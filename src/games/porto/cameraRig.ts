@@ -231,10 +231,10 @@ export class RideCameraRig {
   }
 }
 
-/** Opening shot: a slow orbit over the Dom Luís bridge and Ribeira, looking out to the ocean first. */
+/** Opening shot: a slow orbit over the Dom Luís bridge and the avenue the game starts on, looking out to the ocean first. */
 export function introPose(elapsedSec: number): CameraPose {
   return {
-    lng: -8.6112,
+    lng: -8.6094,
     lat: 41.1409,
     altitudeM: 38,
     distanceM: 430,

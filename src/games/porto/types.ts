@@ -66,6 +66,8 @@ export interface SandboxHud {
   stars: number;
   /** The police have eyes on the player right now; otherwise they are searching. */
   sighted: boolean;
+  /** They have been called and are not here yet. */
+  called: boolean;
   /** 0..1: how close the player is to shaking the police off. */
   escape: number;
   /** 0..1: how close the police are to an arrest. */
@@ -91,6 +93,26 @@ export interface SandboxHud {
   enter: { vehicle: VehicleId; steal: boolean } | null;
   /** A robbery within reach or under way (`progress` 0..1). `needs` says what is missing to start it. */
   rob: { name: string; amountEur: number; progress: number; silent: boolean; needs: 'foot' | null } | null;
+  job: JobHud | null;
+  /** Deliveries made, ever. */
+  deliveries: number;
+  /** The bill for the dents in the vehicle under the player; 0 when there are none worth mentioning. */
+  repairEur: number;
+  /** One thing that can be settled right here with one press. */
+  deal: { kind: 'settle' | 'garage' | 'repair'; street: string | null; priceEur: number } | null;
+}
+
+/** The delivery under way, or the one waiting to be fetched. */
+export interface JobHud {
+  cargo: string;
+  stage: 'pickup' | 'delivery';
+  toName: string;
+  /** To the nearest ten. */
+  distanceM: number;
+  payEur: number;
+  tipEur: number;
+  /** There, but too fast to hand anything over. */
+  tooFast: boolean;
 }
 
 export interface PortoHudSnapshot extends SandboxHud {
@@ -103,6 +125,8 @@ export interface PortoHudSnapshot extends SandboxHud {
   district: string;
   /** Real name of the street underfoot, once known. */
   street: string | null;
+  /** Everything stands still until there is ground to stand on. */
+  held: boolean;
   boosting: boolean;
   discovered: readonly PortoLandmarkId[];
 }

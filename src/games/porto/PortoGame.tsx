@@ -1,23 +1,22 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
-import { ArrowUp, Camera, CarFront, Crosshair, DoorOpen, Focus, Info, KeyRound, LifeBuoy, MapPin, Megaphone, Moon, MoonStar, Plane, RotateCw, Shirt, Smartphone, Sun, Sunset, Zap } from 'lucide-react';
+import { Camera, CarFront, Info, KeyRound, LifeBuoy, MapPin, Megaphone, Moon, MoonStar, Plane, Search, Shirt, Smartphone, Sun, Sunset } from 'lucide-react';
 import { soundEngine } from '../../shared/audio';
 import { GameShell, GameStage, HudPill, type ControlsHelp } from '../../shared/components/GameShell';
-import {
-  TouchActionButton,
-  TouchControlsLayer,
-  TouchHoldButton,
-  VirtualJoystick,
-} from '../../shared/components/TouchControls';
 import { isTouchDevice } from '../../shared/quality';
 import { PORTO_LANDMARK_COUNT, type GameComponentProps } from '../../shared/types';
 import { CitySheet, type CityTab } from './CitySheet';
-import { PortoEngine, type PortoControls, type PortoNotice, type PortoSession } from './PortoEngine';
+import { ArrivalPlate, HintLine, JobLine, MapNote } from './Guidance';
+import { PortoEngine, type PortoArrival, type PortoControls, type PortoNotice, type PortoSession } from './PortoEngine';
 import { Minimap } from './Minimap';
-import { GEAR_ICONS, GearBar, PhoneMenu, Prompts, Sights, StatusCorner, Telemetry, type PhoneItem } from './SandboxHud';
+import { GEAR_ICONS, GearBar, Notice, PhoneMenu, Prompts, Sights, StatusCorner, Telemetry, type PhoneItem } from './SandboxHud';
+import { TouchPad } from './TouchPad';
 import { WardrobePanel } from './WardrobePanel';
 import { GEAR, getGear } from './combat';
+import { contextActions, type ContextId } from './contextActions';
+import { restoreHoldings, type Holdings } from './economy';
+import { HintDesk, type Hint } from './hints';
 import { restoreDiscoveries } from './landmarks';
-import { streetEntries, type SearchEntry } from './streetSearch';
+import { streetEntries, type SearchEntry, type SearchHit } from './streetSearch';
 import type { LightingMood, Look, PortoHudSnapshot, RideCamera, VehicleId } from './types';
 import { restoreLook } from './wardrobe';
 import './porto.css';
@@ -29,32 +28,31 @@ const CONTROLS: ControlsHelp = {
     { keys: ['Space'], action: 'Jump on foot, hop on two wheels, handbrake in cars: hold it into a corner to drift' },
     { keys: ['E'], action: 'Get in, steal or get out (at speed: bail out)' },
     { keys: ['G'], action: 'Crack a vault on foot at its floor mark, or rob an armored van' },
+    { keys: ['Y'], action: 'Yes to an offer: this is my street, buy the garage, mend the car' },
     { keys: ['Right click', 'Z'], action: 'Aim over the shoulder' },
     { keys: ['X', 'J', 'Click'], action: 'Fire' },
     { keys: ['R'], action: 'Reload' },
     { keys: ['1', '2', '3', '4'], action: 'Pick gear (Q for the next one)' },
     { keys: ['P'], action: 'Phone: everything below, one tap each' },
-    { keys: ['M'], action: 'Map: find any street, places & fast travel' },
-    { keys: ['V'], action: 'Garage: call any vehicle' },
+    { keys: ['M'], action: 'Map: find any street and house, sights, fast travel' },
+    { keys: ['V'], action: 'Garage: call, buy or mend a vehicle' },
     { keys: ['C'], action: 'Camera: chase, first person, wide' },
-    { keys: ['O'], action: 'Wardrobe' },
+    { keys: ['O'], action: 'Wardrobe and body armour' },
     { keys: ['T'], action: 'Time of day' },
     { keys: ['F'], action: 'Drone on / off (Q / E turn, scroll zooms)' },
     { keys: ['H', 'B'], action: 'Horn, back onto the nearest street' },
     { keys: ['Drag'], action: 'Look around' },
   ],
   mobile: [
-    { keys: ['Left stick'], action: 'Steer, or walk where you look' },
-    { keys: ['GAS', 'BRAKE'], action: 'Drive, slow down, reverse' },
-    { keys: ['Boost', 'Sprint'], action: 'Hold for extra speed' },
-    { keys: ['Drift'], action: 'Hold the handbrake into a corner' },
-    { keys: ['Exit', 'Enter', 'Steal'], action: 'Get out, or into the nearest vehicle' },
-    { keys: ['Aim', 'Fire', 'Load'], action: 'Over the shoulder, shoot, reload; Gear switches weapon' },
-    { keys: ['Rob'], action: 'Tap the golden pill at a vault’s floor mark or beside an armored van' },
-    { keys: ['Drone'], action: 'Fly: drag, pinch, tilt with two fingers, then Drop Here' },
-    { keys: ['Phone'], action: 'Map, garage, camera, wardrobe and time of day, from the top bar' },
+    { keys: ['Left stick'], action: 'Steer; on foot, walk where you look, and run when pushed all the way' },
+    { keys: ['Gas'], action: 'Hold to go, slide up to boost' },
+    { keys: ['Brake'], action: 'Hold to slow down and reverse, slide up to drift (cars) or hop (two wheels)' },
+    { keys: ['The round button'], action: 'Whatever can be done right here: get in, steal, crack, get out, mend' },
+    { keys: ['More'], action: 'Map, garage, wardrobe, gear, camera, drone, horn, sound and picture' },
+    { keys: ['Aim', 'Fire'], action: 'There once you have picked gear' },
+    { keys: ['Drag'], action: 'Look around. In the drone: pinch, and tilt with two fingers' },
   ],
-  tip: 'Loot is hot until you lose the police: break their line of sight and stay out of it, or change outfit where they cannot see you. Get busted and it is gone.',
+  tip: 'Loot is hot until you lose the police: break their line of sight, leave the circle they are searching, or change outfit where they cannot see you. Get caught and it is gone.',
 };
 
 const MOODS: Record<LightingMood, { label: string; next: LightingMood }> = {
@@ -75,6 +73,7 @@ const FIRST_FRAME: PortoHudSnapshot = {
   elevationM: 0,
   district: 'Ribeira',
   street: null,
+  held: false,
   boosting: false,
   discovered: [],
   mode: 'drive',
@@ -83,6 +82,7 @@ const FIRST_FRAME: PortoHudSnapshot = {
   hotEur: 0,
   stars: 0,
   sighted: false,
+  called: false,
   escape: 0,
   pinned: 0,
   gear: 'unarmed',
@@ -97,9 +97,17 @@ const FIRST_FRAME: PortoHudSnapshot = {
   carHealth: 1,
   enter: null,
   rob: null,
+  job: null,
+  deliveries: 0,
+  repairEur: 0,
+  deal: null,
 };
 
-const NOTICE_MS = 2400;
+const NOTICE_MS = 2600;
+/** The plate with the street's name stays this long, and takes this long to go. */
+const PLATE_MS = 4400;
+const PLATE_FADE_MS = 500;
+const HINT_TICK_S = 0.2;
 /** Matches the breakpoint in porto.css where the wardrobe moves from the side to the bottom. */
 const BOTTOM_PANEL = '(max-width: 620px) and (orientation: portrait)';
 
@@ -110,6 +118,20 @@ function wardrobeShare(): { right: number; bottom: number } {
 }
 
 type Overlay = 'help' | 'city' | 'wardrobe';
+
+/** The street an address is on, so that the player is put down on that one and no other. Null for a square or a shop. */
+function streetOf({ name, street }: SearchHit): string | null {
+  if (street) return name;
+  // The geocoder writes "Rua das Flores 123".
+  const bare = name.replace(/[\s,]+\d+\s*\w?$/, '');
+  return bare === name ? null : bare;
+}
+
+/** What the plate says: the street, and under it where that is and which door. */
+function cardFor({ name, detail, house }: SearchHit): PortoArrival {
+  if (!house) return { title: name, detail };
+  return { title: name, detail: house.known === 'no' ? `${detail} · no. ${house.number} isn’t on the map` : `No. ${house.number} · ${detail}` };
+}
 
 /** A clicked button must not keep focus, or the next Space press re-triggers it. */
 function releaseFocus(event: ReactMouseEvent<HTMLElement>): void {
@@ -127,6 +149,15 @@ export function PortoGame(props: GameComponentProps) {
   const [wardrobeOpen, setWardrobeOpen] = useState(false);
   const [phoneOpen, setPhoneOpen] = useState(false);
   const [look, setLook] = useState<Look>(() => restoreLook(progress.porto));
+  /** In front of the mirror: what is being tried on, and may not be paid for. */
+  const [trying, setTrying] = useState<Look | null>(null);
+  const [holdings, setHoldings] = useState<Holdings>(() => {
+    const { vehicles, triedVehicles, outfits, home, garage, totalDistanceKm, cashEur, discoveredLandmarks } = progress.porto;
+    const returning = totalDistanceKm > 0 || cashEur > 0 || discoveredLandmarks.length > 0;
+    return restoreHoldings({ vehicles, tried: triedVehicles, outfits, home, garage }, restoreLook(progress.porto).outfit, returning);
+  });
+  const [arrival, setArrival] = useState<{ card: PortoArrival; id: number; leaving: boolean } | null>(null);
+  const [hint, setHint] = useState<Hint | null>(null);
   const [notice, setNotice] = useState<(PortoNotice & { id: number }) | null>(null);
   /** Bumped when the browser drops the WebGL context, to rebuild the city in place. */
   const [generation, setGeneration] = useState(0);
@@ -138,10 +169,36 @@ export function PortoGame(props: GameComponentProps) {
   const releaseKeysRef = useRef<() => void>(() => undefined);
 
   // Latest props for engine callbacks without rebuilding the city.
-  const latest = useRef({ progress, onUpdateProgress, look });
+  const latest = useRef({ progress, onUpdateProgress, look, trying, holdings, hud });
   useEffect(() => {
-    latest.current = { progress, onUpdateProgress, look };
+    latest.current = { progress, onUpdateProgress, look, trying, holdings, hud };
   });
+  const keepHoldings = useCallback((next: Holdings) => {
+    setHoldings(next);
+    latest.current.onUpdateProgress((prev) => ({
+      ...prev,
+      porto: { ...prev.porto, vehicles: [...next.vehicles], triedVehicles: [...next.tried], outfits: [...next.outfits], home: next.home && { ...next.home, at: [...next.home.at] }, garage: next.garage },
+    }));
+  }, []);
+  // A save from before clothes had a price is settled once, so that a new player's is never mistaken for one later.
+  useEffect(() => {
+    if (latest.current.progress.porto.outfits === null) keepHoldings(latest.current.holdings);
+  }, [keepHoldings]);
+
+  const hints = useRef<HintDesk | null>(null);
+  const learnt = useCallback((ids: readonly string[]) => {
+    if (ids.length > 0) latest.current.onUpdateProgress((prev) => ({ ...prev, porto: { ...prev.porto, hints: [...new Set([...prev.porto.hints, ...ids])] } }));
+  }, []);
+  useEffect(() => {
+    hints.current ??= new HintDesk(latest.current.progress.porto.hints);
+    const timer = window.setInterval(() => {
+      if (pauses.current.size > 0 || !hints.current) return;
+      const next = hints.current.step(HINT_TICK_S, latest.current.hud);
+      setHint(next.hint);
+      learnt(next.learnt);
+    }, HINT_TICK_S * 1000);
+    return () => window.clearInterval(timer);
+  }, [learnt]);
 
   // ---- engine lifecycle: rebuilt only for a quality change or a lost GPU context ----
   useEffect(() => {
@@ -153,6 +210,8 @@ export function PortoGame(props: GameComponentProps) {
       discovered: restoreDiscoveries(latest.current.progress.porto.discoveredLandmarks),
       look: latest.current.look,
       cashEur: latest.current.progress.porto.cashEur,
+      holdings: latest.current.holdings,
+      deliveries: latest.current.progress.porto.deliveries,
       session: sessionRef.current,
       events: {
         onHud: setHud,
@@ -168,6 +227,9 @@ export function PortoGame(props: GameComponentProps) {
           })),
         onCash: (cashEur) => latest.current.onUpdateProgress((prev) => ({ ...prev, porto: { ...prev.porto, cashEur } })),
         onNotice: (next) => setNotice((last) => ({ ...next, id: (last?.id ?? 0) + 1 })),
+        onArrive: (card) => setArrival((last) => ({ card, id: (last?.id ?? 0) + 1, leaving: false })),
+        onHoldings: keepHoldings,
+        onDeliveries: (deliveries) => latest.current.onUpdateProgress((prev) => ({ ...prev, porto: { ...prev.porto, deliveries } })),
         onContextLost: () => setGeneration((n) => n + 1),
       },
     });
@@ -179,7 +241,7 @@ export function PortoGame(props: GameComponentProps) {
       engineRef.current = null;
       engine.dispose();
     };
-  }, [quality, generation]);
+  }, [quality, generation, keepHoldings]);
 
   useEffect(() => {
     soundEngine.startPortoAmbience();
@@ -201,6 +263,12 @@ export function PortoGame(props: GameComponentProps) {
     return () => window.clearTimeout(timer);
   }, [notice]);
 
+  useEffect(() => {
+    if (!arrival) return;
+    const timer = window.setTimeout(() => setArrival(arrival.leaving ? null : { ...arrival, leaving: true }), arrival.leaving ? PLATE_FADE_MS : PLATE_MS);
+    return () => window.clearTimeout(timer);
+  }, [arrival]);
+
   const setPause = useCallback((reason: Overlay, on: boolean) => {
     if (on) pauses.current.add(reason);
     else pauses.current.delete(reason);
@@ -218,23 +286,33 @@ export function PortoGame(props: GameComponentProps) {
     [setPause],
   );
 
+  /** Out of the fitting room in what is paid for; what is not stays on its hanger. */
+  const wear = useCallback(() => {
+    const { look: worn, trying: tried, holdings: owned } = latest.current;
+    const next = !tried ? worn : owned.outfits.includes(tried.outfit) ? tried : { ...worn, headgear: tried.headgear };
+    setTrying(null);
+    setLook(next);
+    engineRef.current?.wear(next);
+    latest.current.onUpdateProgress((prev) => ({ ...prev, porto: { ...prev.porto, ...next } }));
+  }, []);
+
   const showWardrobe = useCallback(
     (open: boolean) => {
       if (open) soundEngine.playUiTap();
+      else wear();
       setWardrobeOpen(open);
       setPause('wardrobe', open);
       engineRef.current?.setFitting(open ? wardrobeShare() : null);
     },
-    [setPause],
+    [setPause, wear],
   );
 
-  const wear = useCallback((next: Look) => {
-    const { look: worn } = latest.current;
+  const tryOn = useCallback((next: Look) => {
+    const before = latest.current.trying ?? latest.current.look;
     // Dragging through the colour picker reports dozens of colours; only pieces tap.
-    if (next.outfit !== worn.outfit || next.headgear !== worn.headgear) soundEngine.playUiTap();
-    setLook(next);
-    engineRef.current?.wear(next);
-    latest.current.onUpdateProgress((prev) => ({ ...prev, porto: { ...prev.porto, ...next } }));
+    if (next.outfit !== before.outfit || next.headgear !== before.headgear) soundEngine.playUiTap();
+    setTrying(next);
+    engineRef.current?.tryOn(next);
   }, []);
 
   const dropIn = useCallback(() => {
@@ -257,6 +335,14 @@ export function PortoGame(props: GameComponentProps) {
     soundEngine.playUiTap();
     engine.setMood(MOODS[engine.exportSession().mood].next);
   }, []);
+
+  /** Shut the sheet and go. */
+  const leaveFor = (go: () => void): void => {
+    showCity(null);
+    soundEngine.unlock();
+    soundEngine.playUiTap();
+    go();
+  };
 
   const nearby = useCallback((): SearchEntry[] => streetEntries(engineRef.current?.streetNames() ?? []), []);
   const readRadar = useCallback((rangeM: number) => engineRef.current?.radar(rangeM) ?? null, []);
@@ -324,6 +410,9 @@ export function PortoGame(props: GameComponentProps) {
           break;
         case 'KeyG':
           if (first) engine.rob();
+          break;
+        case 'KeyY':
+          if (first) engine.takeDeal();
           break;
         case 'KeyO':
         case 'KeyU':
@@ -407,6 +496,13 @@ export function PortoGame(props: GameComponentProps) {
   const flying = hud.phase === 'drone';
   const moodIcon = hud.mood === 'golden' ? <Sunset size={20} /> : hud.mood === 'noon' ? <Sun size={20} /> : hud.mood === 'dusk' ? <Moon size={20} /> : <MoonStar size={20} />;
   const cameraLabel = flying ? 'Drone' : CAMERAS[hud.camera];
+  const GearIcon = GEAR_ICONS[hud.gear];
+  // A phone has no keys: what a keyboard has a key for is in here too.
+  const thumbs: PhoneItem[] = [
+    { id: 'gear', icon: <GearIcon size={20} />, label: 'Gear', value: getGear(hud.gear).short, hotkey: 'Q', onPick: () => engineRef.current?.cycleGear(), cycles: true },
+    { id: 'drone', icon: <Plane size={20} />, label: 'Drone', hotkey: 'F', onPick: () => engineRef.current?.toggleDrone() },
+    { id: 'horn', icon: <Megaphone size={20} />, label: 'Horn', hotkey: 'H', onPick: () => engineRef.current?.honk(), cycles: true },
+  ];
   const apps: PhoneItem[] = [
     { id: 'map', icon: <MapPin size={20} />, label: 'Map', value: `${found}/${PORTO_LANDMARK_COUNT}`, hotkey: 'M', onPick: () => showCity('places') },
     { id: 'garage', icon: <CarFront size={20} />, label: 'Garage', hotkey: 'V', onPick: () => showCity('vehicles') },
@@ -414,19 +510,26 @@ export function PortoGame(props: GameComponentProps) {
     { id: 'wardrobe', icon: <Shirt size={20} />, label: 'Wardrobe', hotkey: 'O', onPick: () => showWardrobe(true) },
     { id: 'time', icon: moodIcon, label: 'Time', value: MOODS[hud.mood].label, hotkey: 'T', onPick: cycleMood, cycles: true },
     { id: 'rescue', icon: <LifeBuoy size={20} />, label: 'Unstick', hotkey: 'B', onPick: () => engineRef.current?.recover() },
+    ...(touch && !flying ? thumbs : []),
   ];
 
-  const onFoot = hud.mode === 'foot';
-  const GearIcon = GEAR_ICONS[hud.gear];
   const set = (controls: Partial<PortoControls>): void => {
     if (engineRef.current) Object.assign(engineRef.current.controls, controls);
   };
-  const enterOrExit = (): void => engineRef.current?.toggleVehicle();
-  const prompts = <Prompts hud={hud} notice={notice} keys={!touch} onEnter={enterOrExit} onRob={() => engineRef.current?.rob()} />;
+  const actions = contextActions(hud);
+  const act = (id: ContextId): void => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    if (id === 'rob') engine.rob();
+    else if (id === 'deal') engine.takeDeal();
+    else if (id === 'reload') engine.reload();
+    else engine.toggleVehicle();
+  };
+  const openMap = (): void => showCity('places');
 
   return (
     <GameStage game="porto" className="porto">
-      <div ref={viewRef} className="porto-view" data-phase={hud.phase} />
+      <div ref={viewRef} className="porto-view" data-phase={hud.phase} data-thumbs={touch && riding && !phoneOpen ? '' : undefined} />
       <Credits />
 
       <GameShell
@@ -457,18 +560,18 @@ export function PortoGame(props: GameComponentProps) {
 
       {hud.phase === 'intro' && (
         <section className="porto-intro" aria-label="Scooter Porto">
-          {hud.status === 'offline' && (
-            <p className="porto-intro__note glass" role="status">
-              Can’t reach the map of Porto. Check your connection; it will load as soon as you’re back online.
-            </p>
-          )}
           <button type="button" className="btn btn--primary porto-cta" onClick={dropIn}>
             <KeyRound size={19} strokeWidth={2.4} aria-hidden="true" />
-            Drop Into Porto
+            {holdings.home ? `Start at home, ${holdings.home.street}` : 'Drop Into Porto'}
+          </button>
+          <button type="button" className="porto-cta porto-cta--second glass" onClick={openMap}>
+            <Search size={17} strokeWidth={2.4} aria-hidden="true" />
+            Find my street
           </button>
         </section>
       )}
 
+      <MapNote hud={hud} />
       <PhoneMenu open={phoneOpen && hud.phase !== 'intro'} items={apps} keys={!touch} onClose={() => setPhoneOpen(false)} />
 
       {riding && (
@@ -477,13 +580,22 @@ export function PortoGame(props: GameComponentProps) {
             <Minimap read={readRadar} label={`Map around you, ${hud.street ?? hud.district}`} />
             <Telemetry hud={hud} />
           </div>
-          <StatusCorner hud={hud}>{touch && prompts}</StatusCorner>
+          <StatusCorner hud={hud}>
+            {hud.job && <JobLine job={hud.job} />}
+            {touch && <Notice hud={hud} notice={notice} />}
+          </StatusCorner>
           <Sights hud={hud} />
+          {arrival && <ArrivalPlate key={arrival.id} arrival={arrival.card} leaving={arrival.leaving} />}
+          {hint && !(arrival && touch) && <HintLine hint={hint} touch={touch} onOpenMap={openMap} />}
           {!touch && (
             <div className="porto-action">
-              {prompts}
+              <Notice hud={hud} notice={notice} />
+              <Prompts hud={hud} actions={actions} onAct={act} />
               <GearBar gear={hud.gear} onSelect={(id) => engineRef.current?.selectGear(id)} />
             </div>
+          )}
+          {touch && !phoneOpen && (
+            <TouchPad hud={hud} action={actions[0] ?? null} onControls={set} onAction={act} onJump={() => engineRef.current?.jump()} onAim={() => engineRef.current?.toggleAim()} onMore={togglePhone} />
           )}
         </>
       )}
@@ -508,81 +620,46 @@ export function PortoGame(props: GameComponentProps) {
         </>
       )}
 
-      <TouchControlsLayer
-        visible={touch && riding}
-        left={
-          onFoot ? (
-            <VirtualJoystick key="move" size={116} label="Move" onChange={(x, y) => set({ steer: x, throttle: Math.max(0, y), brake: Math.max(0, -y) })} />
-          ) : (
-            <VirtualJoystick key="steer" horizontalOnly size={104} label="Steer" onChange={(x) => set({ steer: x })} />
-          )
-        }
-        right={
-          <div className="porto-pad">
-            <div className="porto-pad__tools">
-              {onFoot ? (
-                <TouchActionButton label={hud.enter?.steal ? 'Steal' : 'Enter'} icon={<KeyRound size={16} />} active={hud.enter !== null} onPress={enterOrExit} />
-              ) : (
-                <TouchActionButton label="Exit" icon={<DoorOpen size={16} />} onPress={enterOrExit} />
-              )}
-              <TouchActionButton label={getGear(hud.gear).short} icon={<GearIcon size={16} />} onPress={() => engineRef.current?.cycleGear()} />
-              <TouchActionButton label="Drone" icon={<Plane size={16} />} onPress={() => engineRef.current?.toggleDrone()} />
-              {onFoot ? (
-                <>
-                  <TouchActionButton label="Aim" icon={<Focus size={16} />} active={hud.aiming} onPress={() => engineRef.current?.toggleAim()} />
-                  <TouchActionButton label="Load" icon={<RotateCw size={16} />} active={hud.reloading > 0} onPress={() => engineRef.current?.reload()} />
-                </>
-              ) : (
-                <>
-                  <TouchActionButton label="Horn" icon={<Megaphone size={16} />} onPress={() => engineRef.current?.honk()} />
-                  <TouchHoldButton label="Drift" size="sm" variant="ghost" onChange={(handbrake) => set({ handbrake })} />
-                </>
-              )}
-              <TouchHoldButton label="Fire" size="sm" variant="ghost" icon={<Crosshair size={16} />} onChange={(fire) => set({ fire })} />
-            </div>
-            {onFoot ? (
-              <div key="foot" className="porto-pad__row">
-                <TouchHoldButton label="Sprint" size="sm" variant="accent" icon={<Zap size={15} />} onChange={(boost) => set({ boost })} />
-                <TouchHoldButton label="Jump" size="lg" icon={<ArrowUp size={18} />} onChange={(pressed) => pressed && engineRef.current?.jump()} />
-              </div>
-            ) : (
-              <div key="drive" className="porto-pad__row">
-                <div className="porto-pad__stack">
-                  <TouchHoldButton label="Boost" size="sm" variant="accent" icon={<Zap size={15} />} onChange={(boost) => set({ boost })} />
-                  <TouchHoldButton label="Brake" size="sm" variant="brake" onChange={(pressed) => set({ brake: pressed ? 1 : 0 })} />
-                </div>
-                <TouchHoldButton label="Gas" size="lg" onChange={(pressed) => set({ throttle: pressed ? 1 : 0 })} />
-              </div>
-            )}
-          </div>
-        }
-      />
-
       <CitySheet
         tab={cityTab}
         discovered={hud.discovered}
         driving={hud.vehicle}
         touch={touch}
+        cashEur={hud.cashEur}
+        holdings={holdings}
+        repairEur={hud.repairEur}
+        wanted={hud.stars > 0 || hud.hotEur > 0}
         nearby={nearby}
         onTab={showCity}
         onClose={() => showCity(null)}
         onTravel={(id) => {
-          showCity(null);
-          soundEngine.unlock();
-          soundEngine.playUiTap();
-          engineRef.current?.travelTo(id);
+          leaveFor(() => engineRef.current?.travelTo(id));
         }}
-        onFind={({ at, place, name }) => {
-          showCity(null);
-          soundEngine.unlock();
-          soundEngine.playUiTap();
-          if (place) engineRef.current?.travelTo(place);
-          // "Rua das Flores 123" is on Rua das Flores.
-          else engineRef.current?.travelToPoint(at, name.replace(/[\s,]+\d+\s*\w?$/, ''));
+        onFind={(hit) => {
+          if (hints.current?.retire('street')) learnt(['street']);
+          leaveFor(() => {
+            if (hit.place) engineRef.current?.travelTo(hit.place);
+            else engineRef.current?.travelToPoint(hit.at, streetOf(hit), cardFor(hit));
+          });
         }}
         onSummon={summon}
+        onBuy={(id) => engineRef.current?.buyVehicle(id)}
+        onRepair={() => engineRef.current?.repair()}
+        onHome={() => leaveFor(() => engineRef.current?.travelHome())}
+        onBuyGarage={() => engineRef.current?.buyGarage()}
       />
-      <WardrobePanel open={wardrobeOpen} look={look} stars={hud.stars} onChange={wear} onClose={() => showWardrobe(false)} />
+      <WardrobePanel
+        open={wardrobeOpen}
+        look={trying ?? look}
+        stars={hud.stars}
+        cashEur={hud.cashEur}
+        owned={holdings.outfits}
+        armor={hud.armor}
+        onChange={tryOn}
+        onBuy={(id) => engineRef.current?.buyOutfit(id)}
+        onBuyVest={() => engineRef.current?.buyVest()}
+        onClose={() => showWardrobe(false)}
+      />
     </GameStage>
   );
 }

@@ -15,6 +15,9 @@ import { findJunctions } from './streetSurface';
 /** A footpath this wide is a street without cars, where people stroll. */
 const PROMENADE_M = 5;
 
+/** A request nobody answers is a failed one: given up, and asked again by the stream. */
+const GIVE_UP_MS = 25_000;
+
 const tiles = new Map<string, PreparedTile>();
 const rawStreets = new Map<string, CityTile['streets']>();
 const profiles = new Map<string, Profile[]>();
@@ -30,7 +33,7 @@ type Handlers = { [K in JobName]: (ask: CityJobs[K]['ask']) => Promise<[CityJobs
 
 const handlers: Handlers = {
   async tile({ id, url }) {
-    const response = await fetch(url);
+    const response = await fetch(url, { signal: AbortSignal.timeout(GIVE_UP_MS) });
     // Open sea and empty country have no tile at all.
     if (!response.ok && response.status !== 404 && response.status !== 204) throw new Error(`HTTP ${response.status} for map tile ${keyOf(id)}`);
     const city = decodeTile(response.ok ? await response.arrayBuffer() : new ArrayBuffer(0), id);

@@ -1,10 +1,11 @@
-/** Tracers, sparks, smoke, muzzle flashes, the rubber left on the road and the marks on the ground where there is a vault to open. */
+/** Tracers, sparks, smoke, muzzle flashes, the rubber left on the road, the marks where there is a vault to open and the way to a job. */
 import * as THREE from 'three';
 import { halo } from './decals';
 import { METERS_PER_DEG_LAT, METERS_PER_DEG_LNG } from './geoPhysics';
 import { HEISTS, type HeistTarget } from './heists';
 import { patched } from './pbrMaterials';
 import type { GearId, HeistId, LngLat } from './types';
+import type { TrailMark } from './wayfinding';
 
 const MAX_SPARKS = 260;
 const MAX_TRACERS = 28;
@@ -113,6 +114,8 @@ export class Effects {
   private readonly muzzleGlow: THREE.Sprite;
   private flashS = 0;
   private flashPower = 0;
+  /** The way to the job in hand. */
+  readonly wayfinder = new Wayfinder();
   /** Which way the camera faces, so smoke can face it. */
   readonly face = new THREE.Quaternion();
   private readonly dummy = new THREE.Object3D();
@@ -143,7 +146,7 @@ export class Effects {
     }
     this.muzzleGlow = new THREE.Sprite(new THREE.SpriteMaterial({ map: halo(0.25), color: '#ffd9a0', transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false }));
     this.muzzleGlow.scale.setScalar(0.34);
-    this.group.add(this.muzzle, this.muzzleGlow);
+    this.group.add(this.muzzle, this.muzzleGlow, this.wayfinder.group);
   }
 
   get isIdle(): boolean {
@@ -230,6 +233,7 @@ export class Effects {
 
   update(dt: number): void {
     const { dummy } = this;
+    this.wayfinder.update(dt, (at, elevationM) => this.local(at, elevationM));
     for (let i = this.sparks.length - 1; i >= 0; i -= 1) {
       const spark = this.sparks[i]!;
       spark.age += dt;
@@ -332,6 +336,89 @@ function flush(mesh: THREE.InstancedMesh, count: number): void {
   mesh.count = count;
   mesh.instanceMatrix.needsUpdate = true;
   if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+}
+
+/** Where the job is, and the marks on the road that lead there. */
+export interface Guide {
+  target: { at: LngLat; elevationM: number; distanceM: number } | null;
+  trail: readonly (TrailMark & { elevationM: number })[];
+}
+
+const NO_GUIDE: Guide = { target: null, trail: [] };
+const MAX_CHEVRONS = 12;
+const COLUMN_M = 22;
+/** The column gives way to whoever arrives, and never stands between the camera and them. */
+const COLUMN_NEAR_M = 14;
+
+/** A pool of light to stop in with a thin column over it, seen from streets away, and chevrons painted on the road on the way there. */
+export class Wayfinder {
+  readonly group = new THREE.Group();
+  guide: Guide = NO_GUIDE;
+  private readonly column: THREE.Mesh<THREE.CylinderGeometry, THREE.MeshBasicMaterial>;
+  private readonly ring: THREE.Mesh<THREE.RingGeometry, THREE.MeshBasicMaterial>;
+  private readonly marks: THREE.InstancedMesh<THREE.ShapeGeometry, THREE.MeshBasicMaterial>;
+  private readonly dummy = new THREE.Object3D();
+  private readonly tint = new THREE.Color();
+  private time = 0;
+
+  constructor() {
+    const color = '#ffc85c';
+    const shaft = new THREE.CylinderGeometry(0.85, 0.85, COLUMN_M, 28, 1, true).translate(0, COLUMN_M / 2, 0);
+    // Solid at the foot, gone at the top.
+    const heights = shaft.getAttribute('position');
+    const fade = new Float32Array(heights.count * 4);
+    for (let i = 0; i < heights.count; i += 1) fade.set([1, 1, 1, heights.getY(i) > COLUMN_M / 2 ? 0 : 1], i * 4);
+    shaft.setAttribute('color', new THREE.BufferAttribute(fade, 4));
+    this.column = new THREE.Mesh(shaft, new THREE.MeshBasicMaterial({ color, vertexColors: true, transparent: true, depthWrite: false, side: THREE.DoubleSide, toneMapped: false }));
+    const flat = { transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -12, toneMapped: false } as const;
+    this.ring = new THREE.Mesh(new THREE.RingGeometry(2.5, 2.9, 56).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color, ...flat }));
+    const chevron = new THREE.Shape([
+      [0, 0.95],
+      [1.05, 0],
+      [1.05, -0.5],
+      [0, 0.42],
+      [-1.05, -0.5],
+      [-1.05, 0],
+    ].map(([x, y]) => new THREE.Vector2(x, y)));
+    this.marks = new THREE.InstancedMesh(new THREE.ShapeGeometry(chevron).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: '#ffffff', opacity: 0.62, ...flat }), MAX_CHEVRONS);
+    this.marks.setColorAt(0, this.tint);
+    this.marks.frustumCulled = false;
+    this.marks.count = 0;
+    for (const mesh of [this.column, this.ring, this.marks]) {
+      mesh.renderOrder = 2;
+      this.group.add(mesh);
+    }
+    this.column.visible = this.ring.visible = false;
+  }
+
+  update(dt: number, place: (at: LngLat, elevationM: number) => THREE.Vector3): void {
+    this.time += dt;
+    const { target, trail } = this.guide;
+    const { column, ring, marks, dummy, tint } = this;
+    column.visible = ring.visible = target !== null;
+    if (target) {
+      const breath = 0.85 + 0.15 * Math.sin(this.time * 2.4);
+      ring.position.copy(place(target.at, target.elevationM + 0.07));
+      ring.material.opacity = 0.85 * breath;
+      column.position.copy(place(target.at, target.elevationM));
+      column.material.opacity = 0.5 * breath * Math.min(1, Math.max(0, (target.distanceM - COLUMN_NEAR_M) / 25));
+      // Two streets away a thin column would be a hair.
+      const wide = 1 + Math.min(3, target.distanceM / 160);
+      column.scale.set(wide, 1, wide);
+    }
+    const count = Math.min(MAX_CHEVRONS, trail.length);
+    for (let i = 0; i < count; i += 1) {
+      const { at, elevationM, bearingDeg, aheadM } = trail[i]!;
+      dummy.position.copy(place(at, elevationM + 0.06));
+      dummy.rotation.y = (-bearingDeg * Math.PI) / 180;
+      dummy.updateMatrix();
+      marks.setMatrixAt(i, dummy.matrix);
+      // A pulse of light runs along them, the way to go.
+      const wave = 0.72 + 0.28 * Math.max(0, Math.sin(this.time * 4 - aheadM * 0.11));
+      marks.setColorAt(i, tint.set('#ffc85c').multiplyScalar(wave));
+    }
+    flush(marks, count);
+  }
 }
 
 /** What a vault's mark on the ground says about it. */

@@ -23,6 +23,8 @@ export interface World {
   witness?(at: LngLat, withinM: number): boolean;
   /** Is the road here paved with granite setts rather than asphalt? */
   cobbled?(at: LngLat): boolean;
+  /** What the street here is called, once that is known. */
+  streetName?(at: LngLat): string | null;
   roads: RoadNetwork;
   /** Streets for people alone. */
   walks?: RoadNetwork;

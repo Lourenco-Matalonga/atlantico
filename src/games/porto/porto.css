@@ -119,20 +119,27 @@
   animation: porto-rise 0.6s var(--p-ease-out) backwards;
 }
 
-.porto-intro__note {
-  max-width: 360px;
-  margin: 0;
-  padding: 12px 16px;
-  border-radius: 16px;
-  font-size: 0.86rem;
-  line-height: 1.45;
-  text-align: center;
-}
-
 .porto-cta {
   min-height: 54px;
   padding: 0 26px;
   white-space: nowrap;
+}
+
+.porto-cta--second {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  min-height: 46px;
+  padding: 0 21px;
+  border-radius: var(--p-r-pill);
+  color: var(--p-ink);
+  font: 700 0.94rem/1 'Plus Jakarta Sans', system-ui, sans-serif;
+  cursor: pointer;
+}
+
+.porto-cta--second:hover {
+  border-color: var(--p-line-strong);
 }
 
 .porto-drone__hint {
@@ -222,6 +229,186 @@
 
 .porto-sights[data-reloading] {
   opacity: 0.35;
+}
+
+/* The street sign: one of the enamelled plates on Porto's corners, held up for a moment. */
+.porto-plate {
+  position: absolute;
+  z-index: 23;
+  top: calc(var(--p-safe-top) + 17%);
+  left: 50%;
+  translate: -50% 0;
+  display: grid;
+  justify-items: center;
+  gap: 5px;
+  width: max-content;
+  max-width: min(560px, calc(100vw - 32px));
+  padding: 14px 26px 13px;
+  border-radius: 7px;
+  background: #173f86;
+  box-shadow:
+    inset 0 0 0 3px #173f86,
+    inset 0 0 0 5px #f4f1e6,
+    0 14px 34px -14px rgb(0 0 0 / 0.75);
+  color: #f7f4ec;
+  text-align: center;
+  pointer-events: none;
+  animation: porto-hang 0.5s var(--p-ease-out);
+  transition:
+    opacity 0.45s ease,
+    translate 0.45s ease;
+}
+
+.porto-plate[data-leaving] {
+  opacity: 0;
+  translate: -50% -10px;
+}
+
+.porto-plate__name {
+  font: 700 1.62rem/1.12 var(--p-font-display);
+  text-wrap: balance;
+}
+
+.porto-plate__detail {
+  font: 600 0.84rem/1.3 'Plus Jakarta Sans', system-ui, sans-serif;
+  color: rgb(247 244 236 / 0.86);
+}
+
+@keyframes porto-hang {
+  from {
+    opacity: 0;
+    translate: -50% -14px;
+  }
+}
+
+/* The delivery in hand, on the city itself: no box round it. */
+.porto-job {
+  display: grid;
+  justify-items: end;
+  gap: 3px;
+  max-width: 250px;
+  padding-right: 4px;
+  color: var(--p-ink);
+  font: 700 0.84rem/1.2 'Plus Jakarta Sans', system-ui, sans-serif;
+  text-align: right;
+  text-shadow:
+    0 1px 2px rgb(0 0 0 / 0.95),
+    0 0 14px rgb(0 0 0 / 0.65);
+}
+
+.porto-job p {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+}
+
+.porto-job svg {
+  flex: none;
+  filter: drop-shadow(0 1px 2px rgb(0 0 0 / 0.9));
+}
+
+.porto-job__what svg {
+  color: var(--p-gold);
+}
+
+.porto-job__where {
+  color: var(--p-ink-soft);
+}
+
+.porto-job__where .porto-num {
+  color: var(--p-ink);
+}
+
+.porto-job__pay {
+  color: #7fd9a8;
+}
+
+.porto-job__tip {
+  color: var(--p-gold);
+}
+
+/* One hint, once. */
+.porto-hint {
+  position: absolute;
+  z-index: 24;
+  bottom: calc(var(--p-safe-bottom) + 34px);
+  left: 50%;
+  translate: -50% 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: max-content;
+  max-width: min(520px, calc(100vw - 720px));
+  margin: 0;
+  padding: 9px 15px;
+  border: 0;
+  border-radius: 12px;
+  background: rgb(10 14 19 / 0.66);
+  color: var(--p-ink);
+  font: 700 0.9rem/1.3 'Plus Jakarta Sans', system-ui, sans-serif;
+  text-align: center;
+  animation: porto-arrive 0.3s var(--p-ease-out);
+}
+
+p.porto-hint {
+  pointer-events: none;
+}
+
+.porto-hint kbd {
+  display: grid;
+  place-items: center;
+  flex: none;
+  min-width: 25px;
+  height: 25px;
+  padding: 0 6px;
+  border-radius: 6px;
+  background: var(--p-porcelain);
+  color: #0b1e30;
+  font: 700 0.76rem/1 var(--p-font-mono);
+}
+
+.porto-hint kbd + span {
+  margin-left: 4px;
+}
+
+.porto-hint--button {
+  background: #173f86;
+  cursor: pointer;
+}
+
+.porto-hint--button:hover {
+  background: #1d4c9f;
+}
+
+/* What the map is waiting for, whenever it is waiting. */
+.porto-mapnote {
+  position: absolute;
+  z-index: 26;
+  top: calc(var(--p-safe-top) + 72px);
+  left: 50%;
+  translate: -50% 0;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: max-content;
+  max-width: min(420px, calc(100vw - 48px));
+  margin: 0;
+  padding: 10px 15px;
+  border-radius: 13px;
+  color: var(--p-ink);
+  font: 700 0.84rem/1.35 'Plus Jakarta Sans', system-ui, sans-serif;
+  pointer-events: none;
+  animation: porto-arrive 0.3s var(--p-ease-out);
+}
+
+.porto-mapnote svg {
+  flex: none;
+}
+
+.porto-mapnote[data-tone='bad'] svg {
+  color: #ff9d7f;
 }
 
 /* Radar and telemetry ------------------------------------------------------------- */
@@ -658,103 +845,10 @@
   }
 }
 
-/* Touch pad ----------------------------------------------------------------------- */
-
-.porto-pad {
-  display: grid;
-  justify-items: end;
-  gap: 12px;
-  /* The gaps between buttons stay click-through. */
-  pointer-events: none !important;
-}
-
-.porto .tc-cluster--right {
-  max-width: none;
-}
-
-.porto-pad__row,
-.porto-pad__stack {
-  display: flex;
-  align-items: flex-end;
-  gap: 12px;
-}
-
-.porto-pad__stack {
-  flex-direction: column;
-}
-
-.porto-pad .tc-btn {
-  pointer-events: auto;
-}
-
-/* Six small things to do, three to a row: one size, so a thumb learns the grid. */
-.porto-pad__tools {
-  display: grid;
-  grid-template-columns: repeat(3, auto);
-  gap: 9px;
-}
-
-.porto-pad .porto-pad__tools .tc-btn {
-  --tc-size: 50px;
-}
-
-.porto-pad .porto-pad__tools .tc-btn::before {
-  inset: -4px;
-}
-
-/* Switched on, or ready to use: dark glass with a gold rim, legible over sunlit paving as over a night street. */
-.porto-pad .tc-btn--action[data-active] {
-  --tc-fill: rgb(52 37 8 / 0.86);
-  --tc-ring: var(--p-gold);
-  --tc-ink: #ffd98c;
-}
-
-.porto-pad .porto-pad__tools .tc-btn__label {
-  font-family: var(--p-font-mono);
-  font-size: 0.5625rem;
-  font-weight: 600;
-  letter-spacing: 0.08em;
-}
-
-@media (max-width: 420px) {
-  .porto .tc-cluster--left {
-    left: calc(var(--p-safe-left) + 12px);
-  }
-
-  .porto .tc-cluster--right {
-    right: calc(var(--p-safe-right) + 12px);
-  }
-
-  .porto-pad {
-    gap: 10px;
-  }
-
-  .porto-pad__row,
-  .porto-pad__stack {
-    gap: 8px;
-  }
-
-  .porto-pad .tc-btn--hold[data-size='sm'] {
-    --tc-size: 54px;
-  }
-
-  .porto-pad .tc-btn--hold[data-size='lg'] {
-    --tc-size: 76px;
-  }
-
-  .porto-pad__tools {
-    gap: 8px;
-  }
-
-  .porto-pad .porto-pad__tools .tc-btn {
-    --tc-size: 46px;
-  }
-}
-
 @media (pointer: coarse) {
   /* Thumbs own the bottom corners, so the radar sits under the top bar with the readout below it. */
   .porto-corner {
-    --p-radar: 104px;
+    --p-radar: 92px;
     top: calc(var(--p-safe-top) + 64px);
     bottom: auto;
     left: calc(var(--p-safe-left) + 12px);
@@ -778,11 +872,64 @@
   }
 
   .porto-tele__bars {
-    width: 104px;
+    width: 92px;
   }
 
   .porto-status {
     top: calc(var(--p-safe-top) + 64px);
+    gap: 7px;
+  }
+
+  /* On a phone the money is written on the city like the speed is; the card comes back with trouble. */
+  .porto-status__card:not([data-wanted]) {
+    padding: 0 4px 0 0;
+    border-color: transparent;
+    background: none;
+    box-shadow: none;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    text-shadow:
+      0 1px 2px rgb(0 0 0 / 0.95),
+      0 0 14px rgb(0 0 0 / 0.65);
+  }
+
+  .porto-status__card:not([data-wanted]) .porto-stars {
+    display: none;
+  }
+
+  .porto-job {
+    max-width: 152px;
+    font-size: 0.76rem;
+  }
+
+  .porto-hint {
+    top: calc(var(--p-safe-top) + 66px);
+    bottom: auto;
+    max-width: calc(100vw - 250px);
+    padding: 8px 11px;
+    font-size: 0.78rem;
+  }
+
+  .porto-hint--button {
+    min-height: 44px;
+  }
+
+  .porto-plate {
+    top: calc(var(--p-safe-top) + 236px);
+    padding: 12px 20px 11px;
+  }
+
+  .porto-plate__name {
+    font-size: 1.32rem;
+  }
+
+  .porto-plate__detail {
+    font-size: 0.78rem;
+  }
+
+  /* While the thumbs are busy the bar keeps only the way home; the phone brings the rest of it back. */
+  .porto:has(.porto-view[data-thumbs]) .shell-bar :is(.shell-bar__divider, .pill-btn--switch, .shell-bar__slot, .shell-bar__group--right) {
+    display: none;
   }
 
   .porto-prompt {
@@ -898,7 +1045,7 @@
 /* Landscape phones: a slimmer bar, the readout beside the radar, the pad's tools in two columns. */
 @media (pointer: coarse) and (max-height: 480px) {
   .porto-corner {
-    --p-radar: 96px;
+    --p-radar: 88px;
     top: calc(var(--p-safe-top) + 58px);
     flex-direction: row;
     align-items: flex-start;
@@ -926,11 +1073,11 @@
     margin: 0;
   }
 
-  /* The pad climbs to just under the money, so prompts line up beside it instead of below. */
+  /* The pad climbs to just under the money, so news lines up beside it instead of below. */
   .porto-status .porto-prompts {
     position: absolute;
     top: 0;
-    right: calc(100% + 8px);
+    right: calc(100% + 10px);
     display: flex;
     gap: 6px;
   }
@@ -942,39 +1089,11 @@
     white-space: nowrap;
   }
 
-  /* The pad's own Enter button lights up instead. */
-  .porto-status .porto-prompt--enter {
-    display: none;
-  }
-
   .porto-intro,
   .porto-drone {
     bottom: calc(var(--p-safe-bottom) + 18px);
   }
 
-  .porto-pad {
-    grid-auto-flow: column;
-    align-items: end;
-    gap: 12px;
-  }
-
-  .porto-pad__tools {
-    grid-template-columns: repeat(2, auto);
-    gap: 7px;
-  }
-
-  .porto-pad .porto-pad__tools .tc-btn {
-    --tc-size: 44px;
-  }
-
-  .porto-pad .tc-btn--hold[data-size='sm'] {
-    --tc-size: 60px;
-  }
-
-  .porto-pad__row,
-  .porto-pad__stack {
-    gap: 8px;
-  }
 }
 
 @media (max-width: 620px) and (max-height: 480px) and (orientation: landscape) {
@@ -999,7 +1118,205 @@
   }
 }
 
+/* Thumbs ------------------------------------------------------------------------------------ */
+
+/* Matte glass, the same as the readouts: flat, dark, a hairline round it. Colour only where something is on. */
+.porto .tc-layer {
+  --tc-accent: var(--p-porcelain);
+  --pad: rgb(12 17 23 / 0.5);
+  --pad-line: rgb(247 244 236 / 0.26);
+}
+
+.porto .tc-stick__base {
+  background: var(--pad);
+  border: 1px solid var(--pad-line);
+  box-shadow: none;
+}
+
+.porto .tc-stick__base[data-active] {
+  border-color: rgb(247 244 236 / 0.55);
+  box-shadow: none;
+}
+
+.porto .tc-stick__knob {
+  background: rgb(247 244 236 / 0.8);
+  border: 0;
+  box-shadow: none;
+}
+
+.porto .tc-stick__base[data-active] .tc-stick__knob {
+  background: var(--p-porcelain);
+}
+
+.porto .tc-stick__tick {
+  opacity: 0.6;
+}
+
+.porto-pad {
+  display: grid;
+  justify-items: end;
+  gap: 10px;
+  /* The gaps between buttons stay click-through. */
+  pointer-events: none;
+}
+
+.porto .tc-cluster--right {
+  max-width: none;
+}
+
+.porto-pad__row {
+  display: flex;
+  align-items: flex-end;
+  gap: 9px;
+}
+
+.porto-pad .tc-btn {
+  --tc-size: 50px;
+  background: var(--pad);
+  border: 1px solid var(--pad-line);
+  box-shadow: none;
+  color: var(--p-ink);
+  filter: none;
+}
+
+.porto-pad .tc-btn::before {
+  inset: -4px;
+}
+
+.porto-pad .tc-btn__label {
+  font: 700 0.58rem/1 'Plus Jakarta Sans', system-ui, sans-serif;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.porto-pad .tc-btn--hold {
+  --tc-size: 60px;
+}
+
+.porto-pad .tc-btn--hold .tc-btn__label {
+  font-size: 0.7rem;
+}
+
+.porto-pad .tc-btn[data-pressed] {
+  background: rgb(247 244 236 / 0.86);
+  box-shadow: none;
+  color: #0b1e30;
+  filter: none;
+  transform: none;
+}
+
+.porto-pad .tc-btn--action[data-active] {
+  border-color: var(--p-gold);
+  background: rgb(52 37 8 / 0.8);
+  color: #ffd98c;
+}
+
+/* The one button that changes with what is within reach. Its place is kept while there is nothing. */
+.porto-context {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 60px;
+  height: 60px;
+}
+
+.porto-context .tc-btn {
+  --tc-size: 60px;
+  background: rgb(12 17 23 / 0.66);
+  animation: porto-arrive 0.2s var(--p-ease-out);
+}
+
+.porto-context .tc-btn__label {
+  font-size: 0.66rem;
+}
+
+.porto-context[data-tone='gold'] .tc-btn {
+  border-color: var(--p-gold);
+  background: rgb(52 37 8 / 0.8);
+  color: #ffd98c;
+}
+
+.porto-context > i {
+  position: absolute;
+  inset: 1px;
+  border-radius: 50%;
+  background: rgb(245 189 96 / 0.42);
+  transform-origin: bottom;
+  pointer-events: none;
+}
+
+/* A pedal, taller than wide: hold it, slide up it for more. */
+.porto-pedal {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  width: 60px;
+  height: 96px;
+  padding: 13px 0 17px;
+  border: 1px solid var(--pad-line);
+  border-radius: 20px;
+  background: linear-gradient(transparent 39%, rgb(247 244 236 / 0.24) 39% 40%, transparent 40%) var(--pad);
+  color: var(--p-ink);
+  font: 700 0.82rem/1 'Plus Jakarta Sans', system-ui, sans-serif;
+  pointer-events: auto;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.porto-pedal::before {
+  content: '';
+  position: absolute;
+  inset: -5px -4px -12px;
+}
+
+.porto-pedal[data-tone='gas'] {
+  border-color: rgb(127 217 168 / 0.7);
+}
+
+.porto-pedal__extra {
+  font-size: 0.66rem;
+  color: var(--p-ink-soft);
+}
+
+.porto-pedal[data-state='down'] {
+  background: linear-gradient(transparent 40%, rgb(247 244 236 / 0.82) 40%) var(--pad);
+}
+
+.porto-pedal[data-state='down'] .porto-pedal__label {
+  color: #0b1e30;
+}
+
+.porto-pedal[data-state='extra'] {
+  border-color: var(--p-gold);
+  background: var(--p-gold);
+  color: #2a1705;
+}
+
+.porto-pedal[data-state='extra'] .porto-pedal__extra {
+  color: inherit;
+}
+
+@media (max-width: 420px) {
+  .porto .tc-cluster--left {
+    left: calc(var(--p-safe-left) + 14px);
+  }
+
+  .porto .tc-cluster--right {
+    right: calc(var(--p-safe-right) + 14px);
+  }
+}
+
 /* The phone ------------------------------------------------------------------------------ */
+
+.porto-phone__away {
+  position: absolute;
+  z-index: 30;
+  inset: 0;
+}
 
 .porto-phone {
   position: absolute;
@@ -1073,6 +1390,14 @@
   --app: linear-gradient(160deg, #d8703c, #83361e);
 }
 
+.porto-phone__icon[data-app='gear'] {
+  --app: linear-gradient(160deg, #7a6a58, #3f362c);
+}
+
+.porto-phone__icon[data-app='drone'] {
+  --app: linear-gradient(160deg, #5b7bd0, #2c3f7c);
+}
+
 .porto-phone__icon[data-app='rescue'] {
   --app: linear-gradient(160deg, #2f9f88, #175c4d);
 }
@@ -1101,10 +1426,17 @@
   }
 }
 
+/* Under a thumb it opens where the thumb already is. */
+@media (pointer: coarse) {
+  .porto-phone {
+    top: auto;
+    bottom: calc(var(--p-safe-bottom) + 14px);
+  }
+}
+
 @media (pointer: coarse) and (max-height: 480px) {
   .porto-phone {
-    top: calc(var(--p-safe-top) + 54px);
-    grid-template-columns: repeat(6, minmax(0, 1fr));
+    grid-template-columns: repeat(5, minmax(0, 1fr));
     width: min(520px, calc(100vw - 24px));
     padding: 6px;
   }
@@ -1174,11 +1506,124 @@
   line-height: 1.1;
 }
 
+.porto-sheet__head > div {
+  flex: 1;
+}
+
+.porto-sheet__cash {
+  margin: 11px 14px 0 0;
+  color: #7fd9a8;
+  font-size: 0.98rem;
+}
+
+.porto-sheet__warning {
+  margin: 0 0 14px;
+  padding: 10px 13px;
+  border-radius: 12px;
+  background: rgb(226 96 60 / 0.2);
+  color: #ffc9b8;
+  font-size: 0.84rem;
+  line-height: 1.4;
+}
+
+/* A row with something to buy at its end. */
+.porto-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  gap: 6px;
+}
+
+.porto-item > .porto-place {
+  flex: 1 1 190px;
+  width: auto;
+}
+
+.porto-item__note {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 190px;
+  margin: 0;
+  padding: 0 6px;
+  color: var(--p-ink-soft);
+  font-size: 0.78rem;
+  line-height: 1.35;
+}
+
+.porto-item__note svg {
+  flex: none;
+  color: #7fd9a8;
+}
+
+.porto-buy {
+  display: grid;
+  grid-auto-flow: row;
+  place-content: center;
+  place-items: center;
+  gap: 4px;
+  flex: none;
+  min-width: 82px;
+  min-height: 44px;
+  padding: 6px 12px;
+  border: 1px solid rgb(245 189 96 / 0.55);
+  border-radius: 14px;
+  background: rgb(245 189 96 / 0.1);
+  color: #ffd98c;
+  font: 700 0.78rem/1.1 'Plus Jakarta Sans', system-ui, sans-serif;
+  cursor: pointer;
+}
+
+.porto-buy:hover:not(:disabled) {
+  background: rgb(245 189 96 / 0.22);
+}
+
+.porto-buy--wide {
+  grid-auto-flow: column;
+  justify-content: start;
+  gap: 10px;
+  width: 100%;
+  min-height: 48px;
+  text-align: left;
+}
+
+:is(.porto-buy, .porto-place, .porto-wardrobe__buy):disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.porto-place__no--home {
+  background: #173f86;
+  color: #f7f4ec;
+}
+
+.porto-vehicle__terms {
+  margin-top: 3px;
+}
+
+.porto-vehicle__terms[data-terms='own'] {
+  color: #7fd9a8 !important;
+}
+
+.porto-vehicle__terms[data-terms='trial'] {
+  color: var(--p-gold) !important;
+}
+
+.porto-outfit__price {
+  margin-left: auto;
+  color: var(--p-gold);
+  font-size: 0.8rem;
+}
+
+.porto-wardrobe__buy {
+  flex: none;
+  margin-top: 12px;
+}
+
 /* Find my street ------------------------------------------------------------------------ */
 
 .porto-search {
   display: grid;
-  grid-template-rows: auto minmax(0, auto);
   gap: 6px;
   margin-bottom: 14px;
 }
@@ -1243,7 +1688,10 @@
   border-radius: 15px;
   background: #122b42;
   list-style: none;
+  max-height: min(44dvh, 340px);
   overflow-y: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
 }
 
 .porto-hit {
@@ -1298,6 +1746,21 @@
   padding: 12px;
   font-size: 0.84rem;
   color: var(--p-ink-soft);
+}
+
+.porto-search__which {
+  margin: 2px 4px 0;
+  color: var(--p-gold);
+  font-size: 0.86rem;
+  font-weight: 700;
+}
+
+.porto-hit__no {
+  color: var(--p-gold);
+}
+
+.porto-hit__text .porto-hit__note {
+  color: var(--p-gold);
 }
 
 .porto-spin {
@@ -1620,6 +2083,9 @@
   .porto-bar[data-low],
   .porto-phone,
   .porto-prompt,
+  .porto-hint,
+  .porto-plate,
+  .porto-mapnote,
   .porto-intro,
   .porto-drone {
     animation: none;

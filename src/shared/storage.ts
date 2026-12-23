@@ -4,14 +4,14 @@ const STORAGE_KEY = 'atlantico.progress.v1';
 const MAX_LANDMARKS = 64;
 
 export const DEFAULT_PROGRESS: SavedProgress = {
-  porto: { discoveredLandmarks: [], bestDeliveryTimeSec: null, totalDistanceKm: 0, cashEur: 0, outfit: 'ribeira', topColor: null, headgear: 'none' },
+  porto: { discoveredLandmarks: [], bestDeliveryTimeSec: null, totalDistanceKm: 0, cashEur: 0, outfit: 'ribeira', topColor: null, headgear: 'none', vehicles: [], triedVehicles: [], outfits: null, home: null, garage: false, deliveries: 0, hints: [] },
   nazare: { biggestWaveM: 0, bestScore: 0, longestBarrelSec: 0, wavesRidden: 0 },
   settings: { quality: 'auto', muted: false },
 };
 
 function cloneDefaults(): SavedProgress {
   return {
-    porto: { ...DEFAULT_PROGRESS.porto, discoveredLandmarks: [] },
+    porto: { ...DEFAULT_PROGRESS.porto, discoveredLandmarks: [], vehicles: [], triedVehicles: [], hints: [] },
     nazare: { ...DEFAULT_PROGRESS.nazare },
     settings: { ...DEFAULT_PROGRESS.settings },
   };
@@ -40,6 +40,18 @@ function stringList(value: unknown): string[] {
   return [...seen];
 }
 
+function text(value: unknown, longest: number): string {
+  return typeof value === 'string' ? value.slice(0, longest) : '';
+}
+
+function savedHome(value: unknown): SavedProgress['porto']['home'] {
+  if (!isRecord(value) || !Array.isArray(value.at) || value.at.length !== 2) return null;
+  const [lng, lat] = value.at as unknown[];
+  const street = text(value.street, 120);
+  if (typeof lng !== 'number' || typeof lat !== 'number' || !Number.isFinite(lng) || !Number.isFinite(lat) || street === '') return null;
+  return { at: [lng, lat], street, detail: text(value.detail, 120) };
+}
+
 function qualityTier(value: unknown): QualityTier {
   return value === 'high' || value === 'performance' || value === 'auto' ? value : 'auto';
 }
@@ -64,6 +76,14 @@ export function sanitizeProgress(raw: unknown): SavedProgress {
     out.porto.outfit = shortString(p.outfit, DEFAULT_PROGRESS.porto.outfit);
     out.porto.topColor = typeof p.topColor === 'string' && /^#[0-9a-f]{6}$/i.test(p.topColor) ? p.topColor : null;
     out.porto.headgear = shortString(p.headgear, DEFAULT_PROGRESS.porto.headgear);
+    // Added with prices, jobs and a home of one's own. A save without them owned every outfit, which null remembers.
+    out.porto.vehicles = stringList(p.vehicles);
+    out.porto.triedVehicles = stringList(p.triedVehicles);
+    out.porto.outfits = Array.isArray(p.outfits) ? stringList(p.outfits) : null;
+    out.porto.home = savedHome(p.home);
+    out.porto.garage = p.garage === true && out.porto.home !== null;
+    out.porto.deliveries = Math.round(nonNegative(p.deliveries, 0));
+    out.porto.hints = stringList(p.hints);
   }
 
   if (isRecord(raw.nazare)) {

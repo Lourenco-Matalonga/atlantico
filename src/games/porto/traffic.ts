@@ -124,7 +124,9 @@ export interface TrafficContext {
 export class Traffic {
   readonly vehicles: StreetVehicle[] = [];
   /** Drivers who have just lost their vehicle. */
-  readonly fleers: Fleer[] = [];
+  private readonly running: Fleer[] = [];
+  /** Others who have got out of a car, moved by somebody else: officers on foot. */
+  alongside: readonly Pick<Fleer, 'id' | 'pose'>[] = [];
   private spawnS = 0;
   /** Filling an empty city: nobody is watching yet. */
   private warmupS = 2.5;
@@ -137,10 +139,15 @@ export class Traffic {
     private readonly nextId: () => number,
   ) {}
 
+  /** Everybody on foot in the road who is not one of the crowd. */
+  get fleers(): readonly Pick<Fleer, 'id' | 'pose'>[] {
+    return this.alongside.length === 0 ? this.running : [...this.running, ...this.alongside];
+  }
+
   /** Start over around a new place. */
   reset(): void {
     this.vehicles.length = 0;
-    this.fleers.length = 0;
+    this.running.length = 0;
     this.warmupS = 2.5;
   }
 
@@ -180,7 +187,7 @@ export class Traffic {
   eject(from: Readonly<GeoScooterState>, awayFrom: LngLat): void {
     const away = bearingBetween(awayFrom, positionOf(from));
     const at = travel(positionOf(from), away, 1.6);
-    this.fleers.push({ id: this.nextId(), pose: createScooter(at, away, from.elevationM), leftS: FLEE_SECONDS });
+    this.running.push({ id: this.nextId(), pose: createScooter(at, away, from.elevationM), leftS: FLEE_SECONDS });
   }
 
   step(dt: number, ctx: TrafficContext): { honks: LngLat[]; crashes: Crash[] } {
@@ -194,13 +201,13 @@ export class Traffic {
       const { impact } = vehicle.pose;
       if (impact && !vehicle.lane) crashes.push({ at: positionOf(vehicle.pose), elevationM: vehicle.pose.elevationM, impact });
     }
-    for (const fleer of this.fleers) {
+    for (const fleer of this.running) {
       fleer.leftS -= dt;
       const away = bearingBetween(positionOf(ctx.focus), positionOf(fleer.pose));
       const wobble = Math.sin(fleer.leftS * 2.1 + fleer.id) * 30;
       fleer.pose = stepOnFoot(fleer.pose, { moveX: 0, moveY: 1, viewBearing: away + wobble, sprint: true, jump: false, armed: true }, dt, ctx.world.ground, ctx.world.obstacles);
     }
-    for (let i = this.fleers.length - 1; i >= 0; i -= 1) if (this.fleers[i]!.leftS <= 0) this.fleers.splice(i, 1);
+    for (let i = this.running.length - 1; i >= 0; i -= 1) if (this.running[i]!.leftS <= 0) this.running.splice(i, 1);
     return { honks, crashes };
   }
 
@@ -475,11 +482,13 @@ export class Traffic {
   /** Nose to nose, or nose to wall: somebody has to back up, and of drivers waiting for each other it is the last one to arrive. */
   private giveWay(v: StreetVehicle): void {
     if (v.blockedS < GIVE_WAY_S || v.backS > 0) return;
-    for (let other = v.blockedBy; other && other !== v; other = other.blockedBy) {
+    // The ring of those in each other's way need not lead back to this one: everybody in it is asked once.
+    const asked = new Set([v]);
+    for (let other = v.blockedBy; other && !asked.has(other); other = other.blockedBy) {
       if (other.backS > 0) return;
       // Give them the chance first; when they cannot, it falls to the next.
       if (other.car.id > v.car.id && v.blockedS < GIVE_WAY_S * 2.5) return;
-      if (!other.blockedBy) break;
+      asked.add(other);
     }
     v.backS = BACK_UP_S;
   }

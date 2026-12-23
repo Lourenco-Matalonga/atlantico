@@ -144,6 +144,11 @@ export class RoadNetwork {
     return best;
   }
 
+  /** The closest point of one piece of street. */
+  spotOn(segment: RoadSegment, at: LngLat): SegmentSpot {
+    return project(at, segment);
+  }
+
   /** Every piece of street within reach of a point, for whoever wants to draw them. */
   near(at: LngLat, radiusM: number): Iterable<RoadSegment> {
     return this.within(at, radiusM);
