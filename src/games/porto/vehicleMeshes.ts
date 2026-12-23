@@ -419,7 +419,7 @@ export class VehicleMesh {
     this.axles.rotation.copy(this.road.rotation);
     this.axles.position.y = state.hopHeight;
     this.chassis.rotation.set(-(look.slope + state.pitch), 0, state.lean + state.camber, 'YXZ');
-    this.chassis.position.y = state.hopHeight + Math.sin(state.distanceM * 7.3) * Math.min(speed / 17, 1) * 0.005;
+    this.chassis.position.y = state.hopHeight + (state.heaveM ?? 0) + Math.sin(state.distanceM * 7.3) * Math.min(speed / 17, 1) * 0.005;
     const lock = -state.steer * (0.5 / (1 + speed * 0.08));
     this.steering.rotation.y = lock;
     // In a drift the front wheels point where the car is going.
