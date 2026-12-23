@@ -10,7 +10,7 @@ import { HeistDesk, type HeistOffer } from './heists';
 import { HANDOVER_MS, JOB_REACH_M, JobDesk, type JobEvent } from './jobs';
 import { SECOND_WIND, SPRINT_SPEED_MS, nextStamina, stepOnFoot } from './onFoot';
 import { OVER_THE_EDGE, PLUNGE_MS, stepPlunge, type Plunge } from './plunge';
-import { BUST_FINE_EUR, PoliceForce, Wanted, cruisersFor, hitCruiser, type Cruiser, type PoliceShot } from './police';
+import { BUST_FINE_EUR, PoliceForce, Wanted, cruisersFor, hitCruiser, shunt, type Cruiser, type PoliceShot } from './police';
 import { along, type RoadSegment } from './roads';
 import { Traffic, hitStreetVehicle, type StreetVehicle } from './traffic';
 import type { GearId, LngLat, Look, OutfitId, SandboxHud, VehicleId } from './types';
@@ -72,6 +72,9 @@ const VISIT_M = 70;
 const WORTH_MENDING = 0.35;
 /** One ram's worth of momentum, in newton-seconds, is one star. */
 const RAM_STAR_NS = 32_000;
+/** What a crash or somebody knocked down adds during a chase, against what it does out of the blue; and how far bad driving alone can take it. */
+const CHASE_HEAT = 0.4;
+const RECKLESS_STARS = 3;
 /** A bullet into a moving vehicle takes a tyre out this often. */
 const TYRE_SHARE = 0.2;
 /** With the police after them the player may be put back on the street only from a standstill, and only this often. */
@@ -1114,23 +1117,24 @@ export class Sandbox {
       if (isKnocked(vehicle.knock) || (!vehicle.lane && Math.abs(vehicle.pose.speedMs) > 1)) for (const other of street.slice(0, i)) bounce(body, other.body);
     });
     cruisers.forEach(({ cruiser, body }, i) => {
-      this.meet(player, body, cruiser.car, null);
+      const blowMs = this.meet(player, body, cruiser.car, null);
+      if (blowMs > 0 && shunt(cruiser, blowMs, player.massKg)) this.events.push({ type: 'stalled', at: positionOf(cruiser.pose), elevationM: cruiser.pose.elevationM, emp: false });
       for (const other of cruisers.slice(i + 1)) bounce(body, other.body);
     });
     this.runOver(world);
   }
 
-  /** The player against one vehicle: what the blow does, how it looks and what it costs. */
-  private meet(player: Body, other: Body, otherCar: Vehicle, civilian: StreetVehicle | null): void {
+  /** The player against one vehicle: what the blow does, how it looks and what it costs. @returns how hard it was, m/s; 0 for a touch */
+  private meet(player: Body, other: Body, otherCar: Vehicle, civilian: StreetVehicle | null): number {
     const met = bounce(player, other);
-    if (!met) return;
+    if (!met) return 0;
     const { closingMs, rubbingMs, ownMs, at } = met;
     const { elevationM } = this.pose;
     if (this.car && rubbingMs > SCRAPE_MS && this.scrapeS === 0) {
       this.scrapeS = SCRAPE_EVERY_S;
       this.events.push({ type: 'scrape', at, elevationM });
     }
-    if (closingMs < 3 || this.impactS > 0) return;
+    if (closingMs < 3 || this.impactS > 0) return 0;
     this.impactS = 0.3;
     const strength = clamp(closingMs / 18, 0.15, 1);
     this.events.push({ type: 'impact', with: 'vehicle', at, elevationM, strength });
@@ -1138,20 +1142,22 @@ export class Sandbox {
     if (!this.car) {
       // On foot and hit by a car: that is going to hurt.
       this.hurt((closingMs - 4) * 4.5, 'crash');
-      return;
+      return closingMs;
     }
     batter(this.car, strength * strength * 0.14 * clamp(other.massKg / player.massKg, 0.35, 1.6));
     if (getVehicle(this.car.kind).open) this.hurt((strength - 0.35) * 36, 'crash');
     // Ramming is paid for by weight: the momentum the player drove into somebody else, if there is somebody in there to mind.
     const crewed = civilian ? civilian.occupied : true;
-    if (crewed && closingMs > 5 && ownMs > closingMs * 0.45) {
+    if (crewed && closingMs > 5 && ownMs > closingMs * 0.45 && this.wanted.stars < RECKLESS_STARS) {
       const blowNs = (closingMs * player.massKg * other.massKg) / (player.massKg + other.massKg);
-      this.wanted.addHeat(clamp(blowNs / RAM_STAR_NS, 0.1, 1.25) * (civilian ? 1 : 1.5), positionOf(this.pose));
+      // With the police already on their tail nobody drives clean, and a bump is not another crime.
+      this.wanted.addHeat(clamp(blowNs / RAM_STAR_NS, 0.1, 1.25) * (this.wanted.stars > 0 ? CHASE_HEAT : civilian ? 1 : 1.5), positionOf(this.pose));
     }
     if (civilian?.occupied && civilian.honkS === 0) {
       civilian.honkS = 3;
       this.events.push({ type: 'honk', distanceM: 4 });
     }
+    return closingMs;
   }
 
   /** People in front of a moving bumper go down, and the police hear about it. */
@@ -1168,7 +1174,8 @@ export class Sandbox {
     if (this.car && Math.abs(this.pose.speedMs) > KNOCK_DOWN_MS) {
       for (const { at, elevationM } of world.strike(this.car.kind, this.pose)) {
         this.events.push({ type: 'struck', at, elevationM, strength: clamp(Math.abs(this.pose.speedMs) / 16, 0.2, 1) });
-        this.wanted.raise(1, positionOf(this.pose));
+        if (this.wanted.stars === 0) this.wanted.raise(1, positionOf(this.pose));
+        else if (this.wanted.stars < RECKLESS_STARS) this.wanted.addHeat(CHASE_HEAT, positionOf(this.pose));
         const kept = 1 - PERSON_KG / (PERSON_KG + getVehicle(this.car.kind).massKg);
         this.pose = { ...this.pose, speedMs: this.pose.speedMs * kept };
       }

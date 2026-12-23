@@ -10,7 +10,7 @@ export const MAX_STARS = 5;
 /** Further than this from every cruiser nobody has eyes on the player, walls or no walls. */
 export const ESCAPE_DISTANCE_M = 200;
 /** An officer sees this far down an open street, and knows who stands right beside the car without looking. */
-export const SIGHT_M = 130;
+export const SIGHT_M = 105;
 const BESIDE_M = 16;
 /** Seen from a bridge is not seen: further apart in height than this, nobody recognises anybody. */
 const SIGHT_HEIGHT_M = 30;
@@ -25,18 +25,19 @@ export const HIDING_RATE = 0.25;
 const SCENE_M = 45;
 export const CALL_SECONDS = 25;
 /** Stay next to a working cruiser, on its own level, slower than this, for this long, and it is over. */
-export const BUST_DISTANCE_M = 8;
+export const BUST_DISTANCE_M = 9.5;
 export const BUST_HEIGHT_M = 6;
 export const BUST_SPEED_MS = 6 / 3.6;
 /** On foot a walk is not an escape: only running is. */
 export const BUST_FOOT_SPEED_MS = 3.6;
 export const BUST_SECONDS = 3;
+const ARREST_MS = 4;
 /** An officer with a hand on the player needs this long to get the cuffs on. */
 export const GRAB_SECONDS = 1.1;
 /** The fine, for every star on the player's head when the cuffs go on. */
 export const BUST_FINE_EUR = 500;
 /** From this many stars the police ram, set up roadblocks, and open fire. */
-export const PIT_STARS = 2;
+export const PIT_STARS = 3;
 export const ROADBLOCK_STARS = 3;
 export const GUNFIRE_STARS = 3;
 /** Between one shot from anywhere and the next, seconds, at three, four and five stars: a fight, not a firing squad. */
@@ -249,6 +250,16 @@ export interface PoliceShot {
   distanceM: number;
 }
 
+/** How fast the police take the city's streets, by stars: a first offence is followed, a manhunt is raced. */
+const STREET_PACE_MS = [12.5, 14.5, 17, 19.5, 23] as const;
+/** And how fast they take its corners, against what the car could do. */
+const CORNERING = [0.7, 0.74, 0.77, 0.83, 0.92] as const;
+/** Nobody keeps that up for ever. Stay ahead for this long without another crime, by stars, and over the next minute or so they start to drop back, down to this share of the pace. */
+const FRESH_S = [20, 25, 30, 45, 60] as const;
+const TIRING_S = 70;
+const TIRED = 0.68;
+/** Lose a cruiser and the next one takes this long to come, by stars: shaking one off is worth something. */
+const REINFORCE_S = [16, 13, 10, 8, 6] as const;
 const SPAWN_MIN_M = 85;
 const SPAWN_MAX_M = 175;
 /** Further away than this a cruiser has lost the player for good. */
@@ -260,7 +271,9 @@ const NEVER_UNSEEN_M = 34;
 const PROGRESS_M = 6;
 const STUCK_S = 2;
 /** Where a cruiser stops beside a player who is going nowhere, centre to centre, and how gently it gets there. */
-const PULL_UP_M = 6.6;
+const PULL_UP_M = 7;
+/** Only the first one there closes in. Each of the others hangs back this much further, so a chase is a string of cars and not a scrum. */
+const HANG_BACK_M = 4.5;
 /** After somebody on foot it stops further off, and an officer goes the rest of the way. */
 const DROP_OFF_M = 12;
 const DEPLOY_M = 24;
@@ -270,7 +283,7 @@ const ARRIVAL_DECEL = 6;
 const ROLLING_MS = 5;
 /** A ramming cruiser comes in this much faster than the car it is after. */
 const RAM_MS = 6;
-const ROADBLOCK_EVERY_S = 16;
+const ROADBLOCK_EVERY_S = 22;
 const ROADBLOCK_AHEAD_M = 150;
 const GUN_RANGE_M = 62;
 
@@ -278,6 +291,9 @@ export class PoliceForce {
   readonly cruisers: Cruiser[] = [];
   readonly foot = new FootPatrol();
   private spawnS = 0;
+  private stars = 0;
+  /** Since the last star. */
+  private chaseS = 0;
   private blockS = 6;
   /** Until anybody may fire again. */
   private volleyS = 0;
@@ -289,6 +305,8 @@ export class PoliceForce {
     this.cruisers.length = 0;
     this.foot.reset();
     this.spawnS = 0;
+    this.stars = 0;
+    this.chaseS = 0;
     this.blockS = 6;
     this.volleyS = 0;
     this.inSightS = 0;
@@ -336,7 +354,8 @@ export class PoliceForce {
     for (const { pose, stunS } of this.cruisers) {
       const distance = metersBetween(at, positionOf(pose));
       anyM = Math.min(anyM, distance);
-      if (stunS === 0 && Math.abs(pose.elevationM - elevationM) < BUST_HEIGHT_M) arrestM = Math.min(arrestM, distance);
+      // Nobody is arrested out of the window of a car that is still going.
+      if (stunS === 0 && Math.abs(pose.speedMs) < ARREST_MS && Math.abs(pose.elevationM - elevationM) < BUST_HEIGHT_M) arrestM = Math.min(arrestM, distance);
     }
     return { anyM, arrestM };
   }
@@ -365,6 +384,11 @@ export class PoliceForce {
     this.spawnS -= dt;
     this.blockS -= dt;
     const chasing = this.cruisers.filter((c) => c.role !== 'block').length;
+    // A new star brings its cruiser at once. A cruiser shaken off or wrecked is replaced in its own time.
+    if (quarry.stars > this.stars) this.spawnS = Math.min(this.spawnS, 0);
+    else if (chasing >= cruisersFor(quarry.stars)) this.spawnS = REINFORCE_S[clamp(quarry.stars, 1, MAX_STARS) - 1]!;
+    this.chaseS = quarry.stars > this.stars ? 0 : this.chaseS + dt;
+    this.stars = quarry.stars;
     if (chasing < cruisersFor(quarry.stars) && this.spawnS <= 0) {
       this.spawnS = 1;
       const spot = this.ambush(quarry, world);
@@ -486,7 +510,7 @@ export class PoliceForce {
     let top = handling.topSpeedMs;
     if (c.stunS > 0 || distance > LOST_M || this.foot.isOut(c.car.id)) {
       input = { throttle: 0, brake: speed > 0.1 ? 0.5 : 0, steer: 0, boost: false, hop: false };
-    } else if (c.role === 'block' && this.holding(c, dt, quarry, distance)) {
+    } else if (c.role === 'block' && this.holding(c, dt, quarry, distance, world)) {
       input = { throttle: 0, brake: Math.abs(speed) > 0.1 ? 1 : 0, steer: 0, boost: false, hop: false, handbrake: true };
     } else if (c.reverseS > 0) {
       // Back out with the wheel hard over, so the nose comes round to where it needs to go.
@@ -497,15 +521,19 @@ export class PoliceForce {
       const aim = bearingDelta(c.pose.bearingDeg, bearingBetween(at, goal));
       // Fast enough to be a threat to whatever the player is in, never impossible to shake. Interceptors come with four stars.
       const keen = 0.84 + 0.035 * quarry.stars + (quarry.stars >= 4 ? 0.05 : 0);
-      const pace = clamp(quarry.topSpeedMs * keen, 9, handling.boostSpeedMs) * (c.slowS > 0 ? 0.5 : 1);
-      const turning = Math.abs(aim) > 70 ? 5 : Math.abs(aim) > 30 ? 10 : Infinity;
+      const level = clamp(quarry.stars, 1, MAX_STARS) - 1;
+      const stamina = 1 - (1 - TIRED) * clamp((this.chaseS - FRESH_S[level]!) / TIRING_S, 0, 1);
+      const pace = Math.min(clamp(quarry.topSpeedMs * keen, 9, handling.boostSpeedMs), STREET_PACE_MS[level]!) * stamina * (c.slowS > 0 ? 0.5 : 1);
+      const turning = (Math.abs(aim) > 70 ? 5 : Math.abs(aim) > 30 ? 10 : Infinity) * CORNERING[level]! * stamina;
       // Pull up alongside a player who has stopped instead of driving over them; one who runs gets rammed off the road.
-      const ramming = rolling && quarry.seen && !quarry.onFoot && quarry.stars >= PIT_STARS && c.role === 'chase';
+      const ahead = this.cruisers.filter((o) => o !== c && o.stunS === 0 && o.role !== 'block' && metersBetween(positionOf(o.pose), player) < distance).length;
+      const ramming = rolling && quarry.seen && !quarry.onFoot && quarry.stars >= PIT_STARS && c.role === 'chase' && ahead < quarry.stars - PIT_STARS + 1;
+      const gapM = quarry.onFoot && quarry.seen ? DROP_OFF_M : PULL_UP_M + (quarry.seen ? ahead * HANG_BACK_M : 0);
       const lead = rolling ? quarry.pose.speedMs + (ramming ? RAM_MS : 0) : 0;
       // How far there is still to go: to the player, or to where the search is headed. Never to the next corner
       // of the route, or a cruiser pulls up short of it and waits there for ever.
       const toGoal = quarry.seen ? distance : metersBetween(at, target);
-      const arriving = lead + Math.sqrt(2 * ARRIVAL_DECEL * Math.max(0, toGoal - (ramming ? 0 : quarry.onFoot && quarry.seen ? DROP_OFF_M : PULL_UP_M)));
+      const arriving = lead + Math.sqrt(2 * ARRIVAL_DECEL * Math.max(0, toGoal - (ramming ? 0 : gapM)));
       // A flanker that has got in front slows the whole procession down.
       const boxing = c.role === 'flank' && rolling && quarry.seen && distance < 22 && Math.abs(bearingDelta(quarry.pose.bearingDeg, bearingBetween(player, at))) < 50 ? quarry.pose.speedMs * 0.55 : Infinity;
       const wanted = Math.min(pace, turning, arriving, boxing);
@@ -513,7 +541,7 @@ export class PoliceForce {
       input = { throttle: speed < wanted ? 1 : 0, brake: speed > wanted + 0.8 || wanted < 0.5 ? (speed > 0.3 ? 0.8 : 0) : 0, steer: clamp(aim / 22, -1, 1), boost: false, hop: false };
 
       // Measured in ground covered: scraping along a wall has speed but gets nowhere.
-      c.stuckS = toGoal > (quarry.onFoot ? DROP_OFF_M + 5 : 11) ? c.stuckS + dt : 0;
+      c.stuckS = toGoal > (quarry.onFoot ? DROP_OFF_M + 5 : gapM + 4.5) ? c.stuckS + dt : 0;
       if (c.stuckS === 0 || metersBetween(c.stuckAt, at) > PROGRESS_M) {
         if (c.stuckS > 0) c.stuckCount = 0;
         c.stuckS = 0;
@@ -524,13 +552,21 @@ export class PoliceForce {
     c.pose = stepScooter(c.pose, input, dt, world.ground, world.obstacles, { ...handling, topSpeedMs: top });
   }
 
-  /** A roadblock stands until the player is past it and away, or it has stood long enough for nothing. */
-  private holding(c: Cruiser, dt: number, { pose }: Quarry, distance: number): boolean {
+  /**
+   * A roadblock stands until the player is past it and away, or it has stood long enough for nothing. Then it joins the chase if
+   * the chase is short of cars. Otherwise it stays put and is gone once nobody looks: getting past one must not make the pack bigger.
+   */
+  private holding(c: Cruiser, dt: number, quarry: Quarry, distance: number, world: World): boolean {
+    const { pose } = quarry;
     const passed = distance < 40 && Math.abs(bearingDelta(pose.bearingDeg, bearingBetween(positionOf(pose), positionOf(c.pose)))) > 100;
     c.holdS -= dt * (passed || distance > 260 ? 4 : distance > 120 ? 0.35 : 1);
     if (c.holdS > 0) return true;
-    c.role = 'chase';
-    return false;
+    if (this.cruisers.filter(({ role }) => role !== 'block').length < cruisersFor(quarry.stars)) {
+      c.role = 'chase';
+      return false;
+    }
+    if (distance > 60 && !this.inView(quarry, positionOf(c.pose), world)) this.remove(c);
+    return true;
   }
 
   /**
@@ -595,6 +631,11 @@ export class PoliceForce {
     c.reverseS = 0.9 + 0.5 * Math.min(3, c.stuckCount);
     return false;
   }
+}
+
+/** Metal on metal costs both sides: whoever rams, or is rammed, falls back for a moment, and a few hard ones put a cruiser out. The heavier the other, the fewer. */
+export function shunt(cruiser: Pick<Cruiser, 'stunS' | 'damage' | 'slowS'>, closingMs: number, byKg: number): boolean {
+  return hitCruiser(cruiser, clamp((closingMs - 3) / 8, 0, 1.2) * clamp(byKg / getVehicle('police').massKg, 0.3, 2.5), 0);
 }
 
 /** A hit slows a cruiser down; an EMP bolt or enough bullets stop it. Returns true when it stops. */
