@@ -337,6 +337,11 @@
   animation: nz-alert-in 140ms var(--ease-out) both;
 }
 
+/* Clear of the barrel clock. */
+.nz-tube ~ .nz-alert {
+  top: calc(var(--hud-top) + max(92px, 13vh));
+}
+
 .nz-alert svg {
   flex-shrink: 0;
   color: #e8c27a;
@@ -367,16 +372,16 @@
 }
 
 .nz-edge[data-from='left'] {
-  background: linear-gradient(90deg, rgb(232 92 48 / 0.62), transparent 16%);
+  background: linear-gradient(90deg, rgb(232 92 48 / 0.38), transparent 7%);
 }
 .nz-edge[data-from='right'] {
-  background: linear-gradient(270deg, rgb(232 92 48 / 0.62), transparent 16%);
+  background: linear-gradient(270deg, rgb(232 92 48 / 0.38), transparent 7%);
 }
 .nz-edge[data-from='top'] {
-  background: linear-gradient(180deg, rgb(232 92 48 / 0.6), transparent 20%);
+  background: linear-gradient(180deg, rgb(232 92 48 / 0.36), transparent 9%);
 }
 .nz-edge[data-from='bottom'] {
-  background: linear-gradient(0deg, rgb(232 92 48 / 0.6), transparent 20%);
+  background: linear-gradient(0deg, rgb(232 92 48 / 0.36), transparent 9%);
 }
 
 @keyframes nz-edge {
@@ -872,7 +877,8 @@
     top: calc(var(--hud-top) + 58px);
   }
 
-  .nz-alert {
+  .nz-alert,
+  .nz-tube ~ .nz-alert {
     top: calc(var(--hud-top) + 116px);
   }
 

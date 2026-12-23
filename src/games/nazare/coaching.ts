@@ -42,10 +42,11 @@ export function cueFor(warning: SurfWarning, side: WaveSide, touch: boolean): Cu
       return cue('Getting low, turn up', 'hint', { turn: side });
     case 'far':
       return cue(`Too far ahead: ${words.leanBack}`, 'hint', { lean: -1 });
+    // One sentence for both: it stays put on the screen while the arrow comes and goes with the line.
     case 'foam':
-      return cue(`Foam behind: ${words.lean}`, 'danger', { lean: 1, from: other(side) });
+      return cue(`Foam: ${words.lean}, stay mid-wave`, 'danger', { lean: 1, from: other(side) });
     case 'foamLow':
-      return cue(`Foam: ${words.lean}, turn up`, 'danger', { turn: side, lean: 1, from: other(side) });
+      return cue(`Foam: ${words.lean}, stay mid-wave`, 'danger', { turn: side, lean: 1, from: other(side) });
     case 'lip':
       return cue('Lip coming down, turn up', 'danger', { turn: side, from: 'top' });
     case 'roof':
@@ -87,6 +88,8 @@ export function advice(summary: RideSummary, touch: boolean): string {
       return `You ran out onto the flat water and lost your speed. Turn back up (${up}) before you reach the bottom.`;
     case 'slow':
       return `The foam was faster than you. Drop low, turn hard back up (${up}), and ${words.lean} when it gets close.`;
+    case 'late':
+      return `You did lean away, but the foam was already on you. Turn back up (${up}) sooner, while it is still behind you: the turn is where the speed comes from.`;
     case 'crest':
       return `You kept climbing into the lip. Turn back down (${down}) as you get near the top.`;
     case 'lip':

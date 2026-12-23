@@ -70,6 +70,8 @@ export interface NazareEngineOptions {
   quality: ResolvedQuality;
   events: NazareEngineEvents;
   session?: NazareSession | null;
+  /** Size of the first wave, for somebody without a session. */
+  swell?: SwellPreset;
   /** First wave of the set. Left out, every visit to the beach finds its own. */
   waveSeed?: number;
 }
@@ -299,7 +301,7 @@ export class NazareEngine {
     this.container = container;
     this.quality = quality;
     this.events = options.events;
-    this.swell = session?.swell ?? 'nazare22';
+    this.swell = session?.swell ?? options.swell ?? 'nazare22';
     this.weather = session?.weather ?? 'golden';
     this.cameraMode = session?.camera ?? 'chase';
     this.hands = this.mirrored ? -1 : 1;
@@ -1600,6 +1602,7 @@ export class NazareEngine {
       grabbing: ride.inBarrel && this.controls.pump,
       barrelDepth: ride.inBarrel ? ride.wave.barrelDepth : 0,
       barrelRun: ride.barrelRun,
+      imminent: live && (ride.foamExposure > 0 || ride.lipExposure > 0.5 || ride.pearlExposure > 0.3 || ride.lipStrikes > 0),
       danger: live && ride.warning !== null && (ride.warning !== 'crest' || ride.lipStrikes > 0) && ride.warning !== 'low' && ride.warning !== 'far',
       warning: live ? ride.warning : null,
       phaseTime: ride.phaseTime,

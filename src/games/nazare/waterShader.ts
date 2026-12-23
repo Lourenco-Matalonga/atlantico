@@ -238,7 +238,9 @@ void main() {
   float wake = smoothstep(-6.0, 30.0, -q - max(-d, 0.0) * 0.8) * (1.0 - smoothstep(-20.0, 8.0, d)) * exp(min(d, 0.0) / 150.0) * smoothstep(0.3, 0.6, channel);
   float dregs = onFace * (0.2 + 0.38 * exp(-max(q, 0.0) / 45.0)) * smoothstep(0.3, 0.7, size);
   // The feathering edge about to throw.
-  float feather = smoothstep(-7.0, -1.0, d) * (1.0 - smoothstep(0.02, 0.16, u)) * (1.0 - smoothstep(15.0, 110.0, q)) * smoothstep(0.55, 0.8, size);
+  // Torn by the wind: its back edge wanders with the noise, or from on top of the wave it is a ruled line.
+  float ragged = 9.0 * (fa.r - 0.5) + 6.0 * (fb.a - 0.5);
+  float feather = smoothstep(-9.0, 1.0, d + ragged) * (0.62 + 0.38 * smoothstep(0.35, 0.65, web)) * (1.0 - smoothstep(0.02, 0.16, u)) * (1.0 - smoothstep(15.0, 110.0, q)) * smoothstep(0.55, 0.8, size);
   // Whitecaps: the steepest chop on top of a swell train topples where the gusts are and leaves a tail of foam
   // combed out downwind. The big pattern picks the places, the threads eat into them: no rows, no outline.
   float gust = smoothstep(0.44, 0.72, 0.62 * c1.r + 0.38 * warp.r + 0.07 * sin(p1) + 0.04 * sin(p2));

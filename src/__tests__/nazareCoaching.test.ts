@@ -6,7 +6,7 @@ import type { RideLesson, RideSummary, SurfWarning, WaveSide, WipeoutCause } fro
 
 const WARNINGS: SurfWarning[] = ['crest', 'foam', 'foamLow', 'low', 'far', 'lip', 'roof', 'nose', 'land'];
 const CAUSES: WipeoutCause[] = ['whitewater', 'closeout', 'lip', 'falls', 'pearl', 'landing'];
-const LESSONS: (RideLesson | null)[] = ['steer', 'low', 'slow', 'crest', 'lip', 'deep', 'nose', 'landing', 'far', null];
+const LESSONS: (RideLesson | null)[] = ['steer', 'low', 'slow', 'late', 'crest', 'lip', 'deep', 'nose', 'landing', 'far', null];
 const SIDES: WaveSide[] = ['left', 'right'];
 
 const KEYBOARD = /\b(hold|press|let go of) (W|S|Shift)\b/;
@@ -36,9 +36,11 @@ describe('warnings', () => {
     for (const side of SIDES) for (const touch of [true, false]) {
       const cue = cueFor(warning, side, touch);
       expect(cue).toMatchObject({ lean, tuck, turn: turn === null ? null : (turn === 'up') === (side === 'left') ? 'left' : 'right' });
-      expect(/turn up/.test(cue.text), cue.text).toBe(turn === 'up');
+      // About the foam there is one sentence, and the arrow says the rest: it must not flicker while somebody is reading it.
+      if (warning === 'foam' || warning === 'foamLow') expect(cue.text).toBe(cueFor('foam', side, touch).text);
+      else expect(/turn up/.test(cue.text), cue.text).toBe(turn === 'up');
       expect(/\bdown to land|turn back down/i.test(cue.text), cue.text).toBe(turn === 'down');
-      expect(/hold W|push the stick up/.test(cue.text), cue.text).toBe(lean > 0);
+      expect(/hold W|push the stick up/i.test(cue.text), cue.text).toBe(lean > 0);
       expect(/hold S\b|pull the stick down/.test(cue.text), cue.text).toBe(lean < 0);
       expect(/hold Shift|hold Tuck In/.test(cue.text), cue.text).toBe(tuck);
     }

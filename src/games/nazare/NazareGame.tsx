@@ -78,6 +78,7 @@ const FIRST_FRAME: NazareHudSnapshot = {
   barrelDepth: 0,
   barrelRun: 0,
   danger: false,
+  imminent: false,
   warning: null,
   phaseTime: 0,
   drive: 0,
@@ -112,6 +113,8 @@ function describeMoment(event: SurfEvent): Omit<Moment, 'id'> | null {
       return { text: 'Air', bonus: event.bonus, tone: 'gold' };
     case 'barrelExit':
       return { text: `${event.seconds.toFixed(1)}s barrel`, bonus: event.bonus, tone: 'gold' };
+    case 'barrelLost':
+      return { text: 'Barrel not made: come out ahead of the lip', bonus: 0, tone: 'plain' };
     case 'miss':
       return { text: missed(event), bonus: 0, tone: 'plain' };
     case 'barrelEnter':
@@ -134,6 +137,9 @@ export function NazareGame(props: GameComponentProps) {
   const stopRef = useRef({ help: false, away: false });
   const releaseKeysRef = useRef<() => void>(() => undefined);
   const momentId = useRef(0);
+  const lostAt = useRef(-Infinity);
+  /** The size of the wave is the player's own choice from here on. */
+  const choseSwell = useRef(false);
   const [hud, setHud] = useState<NazareHudSnapshot>(FIRST_FRAME);
   const [moment, setMoment] = useState<Moment | null>(null);
   const [card, setCard] = useState<Scorecard | null>(null);
@@ -186,11 +192,16 @@ export function NazareGame(props: GameComponentProps) {
       container,
       quality,
       session: sessionRef.current,
+      swell: latest.current.progress.nazare.wavesRidden < COACHED_WAVES ? 'classic15' : 'nazare22',
       events: {
         onHud: setHud,
         onMoment: (event) => {
           const next = describeMoment(event);
           if (!next) return;
+          // A barrel that did not count is news: a turn finished in the same breath does not talk over it.
+          const now = performance.now();
+          if (event.type === 'barrelLost') lostAt.current = now;
+          else if (now - lostAt.current < 900 && next.tone !== 'gold') return;
           momentId.current += 1;
           setMoment({ ...next, id: momentId.current });
         },
@@ -219,7 +230,16 @@ export function NazareGame(props: GameComponentProps) {
     setCard(null);
     setMoment(null);
     setDrawerOpen(false);
-    engineRef.current?.nextWave();
+    const engine = engineRef.current;
+    // Three waves to learn on, then the size this place is known for, unless they have chosen for themselves.
+    if (engine && !choseSwell.current && engine.settings.swell === 'classic15' && latest.current.progress.nazare.wavesRidden >= COACHED_WAVES) {
+      choseSwell.current = true;
+      engine.setSwell('nazare22');
+      momentId.current += 1;
+      setMoment({ id: momentId.current, text: 'You are ready: 22 m', bonus: 0, tone: 'gold' });
+      return;
+    }
+    engine?.nextWave();
   }, []);
 
   const dropIn = useCallback((direction: RideDirection = 0) => {
@@ -231,6 +251,7 @@ export function NazareGame(props: GameComponentProps) {
   const pickSwell = useCallback((swell: SwellPreset) => {
     soundEngine.playUiTap();
     const engine = engineRef.current;
+    choseSwell.current = true;
     if (!engine || engine.settings.swell === swell) return;
     setCard(null);
     engine.setSwell(swell);
@@ -363,6 +384,8 @@ export function NazareGame(props: GameComponentProps) {
   const showBarrelTimer = hud.inBarrel && hud.barrelRun >= MIN_BARREL_DISPLAY_SEC;
   const showCard = card !== null && over && hud.phaseTime >= CARD_DELAY[card.summary.outcome];
   const cue: Cue | null = riding && hud.warning ? cueFor(hud.warning, hud.direction, touch) : null;
+  // The edge of the picture lights up for a wipeout that is about to happen, and never over the inside of the tube.
+  const edge = cue?.from && hud.imminent && !hud.inBarrel ? cue.from : null;
   const coached = progress.nazare.wavesRidden < COACHED_WAVES && hud.phase === 'drop' && !cue;
   const showPocketCue = riding && (hud.danger || hud.inBarrel || hud.drive > 0.1 || hud.bar.foamTo - hud.bar.foamFrom > 0.04);
   const weatherIcon =
@@ -374,7 +397,7 @@ export function NazareGame(props: GameComponentProps) {
       <div className="hud-vignette" aria-hidden="true" />
       <LensSpray depth={hud.barrelDepth} soaked={hud.phase === 'wipeout'} />
       <div className="nz-mist" style={{ opacity: hud.mist.toFixed(2) }} aria-hidden="true" />
-      {cue?.from && <div key={cue.from} className="nz-edge" data-from={cue.from} aria-hidden="true" />}
+      {edge && <div key={edge} className="nz-edge" data-from={edge} aria-hidden="true" />}
 
       <GameShell
         game="nazare"
@@ -489,6 +512,11 @@ export function NazareGame(props: GameComponentProps) {
           {cue.turn === 'right' && <ArrowRight size={20} strokeWidth={2.8} aria-label="right" />}
         </p>
       )}
+      {towing && touch && !moment && progress.nazare.wavesRidden < COACHED_WAVES && (
+        <p className="nz-alert" data-tone="hint">
+          Push the stick ← or → to pick your side
+        </p>
+      )}
       {coached && (
         <p className="nz-alert" data-tone="hint">
           {firstSteps(hud.direction)}
@@ -531,7 +559,7 @@ export function NazareGame(props: GameComponentProps) {
           over ? null : (
             <VirtualJoystick
               size={118}
-              label={towing ? 'Aim' : 'Carve'}
+              label={towing ? '← Side →' : 'Carve'}
               onChange={(x, y) => {
                 const controls = engineRef.current?.controls;
                 if (!controls) return;
@@ -644,7 +672,7 @@ function LensSpray({ depth, soaked }: { depth: number; soaked: boolean }) {
 function WaveCard({ card, side, touch, onNext }: { card: Scorecard; side: WaveSide; touch: boolean; onNext: () => void }) {
   const { summary } = card;
   const wiped = summary.outcome === 'wipeout';
-  const anyRecord = card.bestScore || card.bestWave || card.bestBarrel;
+  const record = card.bestScore ? 'Best score' : card.bestBarrel ? 'Longest barrel' : card.bestWave ? 'Biggest wave' : null;
   const barrelled = summary.bestBarrelSec > 0;
   return (
     <section className="nz-card glass" aria-label="Wave summary" aria-live="polite" data-outcome={summary.outcome} onClick={touch ? onNext : undefined}>
@@ -653,9 +681,9 @@ function WaveCard({ card, side, touch, onNext }: { card: Scorecard; side: WaveSi
           <p className="eyebrow">{wiped ? 'Wipeout' : 'Praia do Norte'}</p>
           <h2 className="nz-card__title">{headline(summary)}</h2>
         </div>
-        {anyRecord && (
+        {record && (
           <span className="nz-card__record">
-            <Trophy size={13} strokeWidth={2.5} aria-hidden="true" /> New record
+            <Trophy size={13} strokeWidth={2.5} aria-hidden="true" /> {record}
           </span>
         )}
       </header>
@@ -668,7 +696,7 @@ function WaveCard({ card, side, touch, onNext }: { card: Scorecard; side: WaveSi
         <Figure label="Wave" value={summary.peakWaveM.toFixed(1)} unit="m" best={card.bestWave} />
         <Figure label="Ride" value={summary.rideSec.toFixed(1)} unit="s" />
         <Figure label="Top speed" value={String(Math.round(summary.topSpeedKmh))} unit="km/h" />
-        <Figure label="Best barrel" value={barrelled ? summary.bestBarrelSec.toFixed(1) : '—'} unit={barrelled ? 's' : undefined} best={card.bestBarrel} />
+        <Figure label="Barrel made" value={barrelled ? summary.bestBarrelSec.toFixed(1) : '—'} unit={barrelled ? 's' : undefined} best={card.bestBarrel} />
       </dl>
       {!touch && (
         <button type="button" className="btn btn--cta nz-card__next" onClick={onNext}>

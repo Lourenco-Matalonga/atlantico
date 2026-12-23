@@ -139,7 +139,10 @@ void main() {
   float spent = 1.0 - smoothstep(-27.0, -11.0, q + 10.0 * (wide.r - 0.5));
   // No outline either: where the sheet turns its back it frays against whatever is behind it.
   float edgeOn = 1.0 - smoothstep(0.04, 0.34, abs(dot(smoothN, v)));
-  float gone = max(max(tear * 0.98, mix(0.62, 0.8, landed) * edgeOn * smoothstep(0.3, 0.8, arc)), max(unborn, spent));
+  // Where it leaves the crest the ocean's own surface lies just under it, so it can come out of that in tongues.
+  // From on top of the wave a sheet that starts all at once is a ruled line across the picture.
+  float root = (1.0 - smoothstep(0.0, 0.2, arc + 0.34 * (wide.r - 0.5) + 0.26 * (thread.r - 0.5))) * (1.0 - inside);
+  float gone = max(max(max(tear, root) * 0.98, mix(0.62, 0.8, landed) * edgeOn * smoothstep(0.3, 0.8, arc)), max(unborn, spent));
   float alpha = clamp((rag - gone * 1.1) / 0.08 + 1.0, 0.0, 1.0) * smoothstep(0.65, 2.4, dist);
 #ifdef LIP_COVERAGE
   // One pixel of soft edge, resolved by the multisample mask.

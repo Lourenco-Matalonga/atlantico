@@ -175,6 +175,8 @@ export type SurfEvent =
   | { readonly type: 'miss'; readonly move: 'air' | 'floater'; readonly reason: MissReason }
   | { readonly type: 'barrelEnter' }
   | { readonly type: 'barrelExit'; readonly seconds: number; readonly bonus: number }
+  /** The tube shut or let them out the wrong way: it does not count. */
+  | { readonly type: 'barrelLost'; readonly seconds: number }
   | { readonly type: 'wipeout'; readonly cause: WipeoutCause }
   | { readonly type: 'complete'; readonly exit: RideExit };
 
@@ -260,6 +262,8 @@ export interface SurfState {
   readonly steered: number;
   /** The ride ended at the bottom of the wave rather than on it. */
   readonly endedLow: boolean;
+  /** The weight was already forward when the whitewater won, as the prompt asks. */
+  readonly endedLeaning: boolean;
   /** Highest and lowest point since the last scored turn: a turn has to cover some face to count. */
   readonly rangeTop: number;
   readonly rangeBase: number;
@@ -325,6 +329,8 @@ export interface NazareHudSnapshot {
   barrelDepth: number;
   barrelRun: number;
   /** The whitewater or pitching lip is right on top of the surfer. */
+  /** It has already begun to go wrong: a moment or two from a wipeout. */
+  imminent: boolean;
   danger: boolean;
   /** What is about to go wrong. */
   warning: SurfWarning | null;
@@ -339,7 +345,7 @@ export interface NazareHudSnapshot {
 }
 
 /** The one thing worth doing differently next time. */
-export type RideLesson = 'steer' | 'low' | 'slow' | 'crest' | 'lip' | 'deep' | 'nose' | 'landing' | 'far';
+export type RideLesson = 'steer' | 'low' | 'slow' | 'late' | 'crest' | 'lip' | 'deep' | 'nose' | 'landing' | 'far';
 
 export interface RideSummary {
   outcome: 'wipeout' | 'complete';

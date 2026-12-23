@@ -199,6 +199,10 @@ const FAR = 36;
 const FAR_CLEAR = 28;
 /** Shortest time a warning stays on, seconds, unless something more urgent comes up. */
 const WARNING_HOLD = 0.4;
+/** Leaning forward this long before the end, seconds, is having done as told. */
+const COMPLIED = 0.8;
+/** Seconds in a tube before it is worth saying that it did not count. */
+const LOST_BARREL = 1;
 const URGENCY: Record<SurfWarning, number> = { far: 0, low: 1, crest: 1, foam: 2, foamLow: 2, lip: 2, land: 2, roof: 3, nose: 3 };
 /** Drive of a board just standing in trim, relative to `push`, and what leaning on the nose adds. */
 const TRIM_POWER = 0.7;
@@ -344,6 +348,7 @@ export function createSurfState(preset: SwellPreset, waveSeed = 0): SurfState {
     squat: 0,
     steered: 0,
     endedLow: false,
+    endedLeaning: false,
     rangeTop: 1,
     rangeBase: 0,
     repertoire: {},
@@ -956,6 +961,7 @@ function stepRide(state: SurfState, input: SurfInput, dt: number): SurfState {
     if (barrelGap > BARREL_GAP) {
       // Out in front of the section is a made barrel. Out through the curtain, or into the foam, is not.
       if (foamExposure === 0 && thrown < 0.9) bank();
+      else if (barrelRun >= LOST_BARREL) events.push({ type: 'barrelLost', seconds: barrelRun });
       inBarrel = false;
       barrelRun = 0;
       barrelGap = 0;
@@ -1066,6 +1072,7 @@ function stepRide(state: SurfState, input: SurfInput, dt: number): SurfState {
     pumpRest: legs.rest,
     squat: legs.squat,
     endedLow: ended && wave.faceU > 0.82,
+    endedLeaning: ended && forwardHeld > COMPLIED,
     steered: state.steered + (Math.abs(input.steer) > 0.2 ? dt : 0),
     rangeTop,
     rangeBase,
@@ -1311,7 +1318,7 @@ function lessonOf(state: SurfState): RideLesson | null {
     case null:
       return state.exit === 'faded' ? 'far' : null;
     case 'whitewater':
-      return state.steered < 0.4 ? 'steer' : state.endedLow ? 'low' : 'slow';
+      return state.steered < 0.4 ? 'steer' : state.endedLow ? 'low' : state.endedLeaning ? 'late' : 'slow';
     case 'closeout':
       return 'deep';
     case 'lip':
