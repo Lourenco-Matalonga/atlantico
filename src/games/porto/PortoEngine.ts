@@ -21,7 +21,7 @@ import {
 import { CityWorker } from './cityWorker';
 import { CityWorld } from './cityWorld';
 import { EYES } from './cockpit';
-import { DemLoader } from './demLoader';
+import { DemLoader, WATER_LEVEL_M } from './demLoader';
 import { getGear } from './combat';
 import { bearingBetween, bearingDelta, clamp, clampToPorto, createScooter, damp, kmh, metersBetween, shownKmh, travel, type GeoScooterState, type Obstruction } from './geoPhysics';
 import { HEISTS } from './heists';
@@ -851,6 +851,14 @@ export class PortoEngine {
         for (const side of [-1, 1]) this.scene.effects.smoke('tyre', travel(travel([lng, lat], bearingDeg + slipDeg, -halfLengthM * 0.7), bearingDeg + slipDeg + 90, side * halfWidthM * 0.8), elevationM + 0.2, squeal);
       }
     }
+    // What goes down leaves the river white above it.
+    if (game.inRiver && game.pose.elevationM < WATER_LEVEL_M) {
+      this.squealS -= dt;
+      if (this.squealS <= 0) {
+        this.squealS = 0.12;
+        this.scene.effects.smoke('foam', positionOf(game.pose), WATER_LEVEL_M + 0.3, 1);
+      }
+    }
     if (click) {
       click.ageS += dt;
       if (click.ageS > BURST_S || (game.gear !== 'smg' && game.sinceShotS === 0)) this.click = null;
@@ -941,7 +949,7 @@ export class PortoEngine {
         break;
       case 'wasted':
         soundEngine.playBusted();
-        this.events.onNotice({ text: event.lostEur > 0 ? `Wasted · lost €${event.lostEur.toLocaleString('en-GB')} of loot` : `Wasted · clinic -€${event.feeEur.toLocaleString('en-GB')}`, tone: 'bad' });
+        this.events.onNotice({ text: event.lostEur > 0 ? `Wasted · lost €${event.lostEur.toLocaleString('en-GB')} of loot` : event.feeEur > 0 ? `Wasted · clinic -€${event.feeEur.toLocaleString('en-GB')}` : 'Wasted', tone: 'bad' });
         break;
       case 'stalled':
         effects.burst(event.emp ? 'emp' : 'metal', event.at, event.elevationM + 1.2, 1);
@@ -980,12 +988,13 @@ export class PortoEngine {
       }
       case 'busted':
         soundEngine.playBusted();
-        this.events.onNotice({ text: event.lostEur > 0 ? `Busted · loot seized, -€${(event.fineEur + event.lostEur).toLocaleString('en-GB')}` : `Busted · -€${event.fineEur.toLocaleString('en-GB')}`, tone: 'bad' });
+        this.events.onNotice({ text: event.lostEur > 0 ? `Busted · loot seized, -€${(event.fineEur + event.lostEur).toLocaleString('en-GB')}` : event.fineEur > 0 ? `Busted · -€${event.fineEur.toLocaleString('en-GB')}` : 'Busted', tone: 'bad' });
         break;
       case 'splash':
         effects.burst('splash', event.at, event.elevationM + 0.3, event.strength);
         effects.burst('splash', event.at, event.elevationM + 1.1, event.strength);
-        effects.smoke('dust', event.at, event.elevationM + 0.6, event.strength);
+        effects.smoke('spray', event.at, event.elevationM + 0.4, event.strength);
+        effects.smoke('foam', event.at, event.elevationM + 0.3, event.strength);
         this.rig.jolt(event.strength);
         soundEngine.playThud(event.strength, 'water');
         break;
@@ -1136,7 +1145,7 @@ export class PortoEngine {
           ? this.drone
           : this.fitting
             ? this.fittingRoom(this.fitting)
-            : this.rig.follow(this.game.pose, this.rigId(), dt, this.subject(), this.cameraGround, this.sightline);
+            : this.rig.follow(this.poseToFollow(), this.rigId(), dt, this.subject(), this.cameraGround, this.sightline);
     if (!this.blend) {
       this.pose = live;
       return;
@@ -1145,6 +1154,12 @@ export class PortoEngine {
     const t = Math.min(1, this.blend.time / this.blend.duration);
     this.pose = blendPose(this.blend.from, live, t, this.blend.hump);
     if (t >= 1) this.blend = null;
+  }
+
+  /** What sinks is watched from above the water. */
+  private poseToFollow(): Readonly<GeoScooterState> {
+    const { pose, inRiver } = this.game;
+    return inRiver && pose.elevationM < WATER_LEVEL_M ? { ...pose, elevationM: WATER_LEVEL_M } : pose;
   }
 
   /** The camera keeps above the bridge it is on, too. */

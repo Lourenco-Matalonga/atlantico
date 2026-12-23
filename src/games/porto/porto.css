@@ -380,6 +380,22 @@ p.porto-hint {
   background: #1d4c9f;
 }
 
+/* News, where the eye already is: just above the line for hints. */
+.porto-news {
+  position: absolute;
+  z-index: 24;
+  bottom: calc(var(--p-safe-bottom) + 90px);
+  left: 50%;
+  translate: -50% 0;
+  width: max-content;
+  max-width: calc(100vw - 720px);
+  pointer-events: none;
+}
+
+.porto-news .porto-prompts {
+  justify-items: center;
+}
+
 /* What the map is waiting for, whenever it is waiting. */
 .porto-mapnote {
   position: absolute;

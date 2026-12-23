@@ -41,7 +41,7 @@ export const PIT_STARS = 3;
 export const ROADBLOCK_STARS = 3;
 export const GUNFIRE_STARS = 3;
 /** Between one shot from anywhere and the next, seconds, at three, four and five stars: a fight, not a firing squad. */
-const VOLLEY_S = [1.7, 1.15, 0.75] as const;
+const VOLLEY_S = [1.7, 1.2, 0.95] as const;
 /** The first shot comes after a warning: the player has been in plain view for this long. */
 const WARNING_S = 2.5;
 
@@ -255,7 +255,7 @@ const STREET_PACE_MS = [12.5, 14.5, 17, 19.5, 23] as const;
 /** And how fast they take its corners, against what the car could do. */
 const CORNERING = [0.7, 0.74, 0.77, 0.83, 0.92] as const;
 /** Nobody keeps that up for ever. Stay ahead for this long without another crime, by stars, and over the next minute or so they start to drop back, down to this share of the pace. */
-const FRESH_S = [20, 25, 30, 45, 60] as const;
+const FRESH_S = [20, 25, 30, 40, 50] as const;
 const TIRING_S = 70;
 const TIRED = 0.68;
 /** Lose a cruiser and the next one takes this long to come, by stars: shaking one off is worth something. */

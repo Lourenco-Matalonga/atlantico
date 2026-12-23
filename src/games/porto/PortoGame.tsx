@@ -588,8 +588,12 @@ export function PortoGame(props: GameComponentProps) {
           {arrival && <ArrivalPlate key={arrival.id} arrival={arrival.card} leaving={arrival.leaving} />}
           {hint && !wardrobeOpen && !(arrival && touch) && <HintLine hint={hint} touch={touch} onOpenMap={openMap} />}
           {!touch && (
-            <div className="porto-action">
+            <div className="porto-news">
               <Notice hud={hud} notice={notice} />
+            </div>
+          )}
+          {!touch && (
+            <div className="porto-action">
               <Prompts hud={hud} actions={actions} onAct={act} />
               <GearBar gear={hud.gear} onSelect={(id) => engineRef.current?.selectGear(id)} />
             </div>

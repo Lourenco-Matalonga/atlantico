@@ -14,12 +14,14 @@ const SPARK_GRAVITY = 14;
 /** A muzzle flash lights the street for this long. */
 const FLASH_S = 0.07;
 
-export type SmokeStyle = 'tyre' | 'engine' | 'dust';
+export type SmokeStyle = 'tyre' | 'engine' | 'dust' | 'spray' | 'foam';
 
 /** How each kind of smoke leaves, hangs and thins. Sizes in metres, across. */
-const SMOKE: Record<SmokeStyle, { color: string; count: number; life: number; from: number; to: number; rise: number; drift: number; alpha: number }> = {
+const SMOKE: Record<SmokeStyle, { color: string; count: number; life: number; from: number; to: number; rise: number; drift: number; alpha: number; /** Share of gravity it feels. */ weight?: number; /** Metres around the origin it starts from. */ spread?: number }> = {
   tyre: { color: '#d9d6d0', count: 1, life: 1.5, from: 0.55, to: 2.6, rise: 0.7, drift: 0.8, alpha: 0.42 },
   engine: { color: '#2b2a29', count: 1, life: 2.3, from: 0.5, to: 2.4, rise: 1.9, drift: 0.5, alpha: 0.6 },
+  spray: { color: '#dfeaed', count: 16, life: 1, from: 0.3, to: 1.7, rise: 5.6, drift: 3.6, alpha: 0.34, weight: 0.85, spread: 0.9 },
+  foam: { color: '#d3e2e5', count: 4, life: 2.2, from: 0.5, to: 2, rise: 0.05, drift: 2.2, alpha: 0.3, spread: 0.8 },
   dust: { color: '#b3a590', count: 4, life: 1.15, from: 0.5, to: 1.9, rise: 0.5, drift: 1.4, alpha: 0.38 },
 };
 
@@ -36,6 +38,8 @@ interface SparkLook {
   drag?: number;
   /** Flat and tumbling rather than drawn out along its path. */
   flake?: boolean;
+  /** Lit by the day rather than glowing by itself. Flakes always are. */
+  lit?: boolean;
   /** Metres around the origin it starts from. */
   spread?: number;
 }
@@ -45,7 +49,7 @@ const SPARKS: Record<SparkStyle, SparkLook> = {
   scrape: { colors: ['#ffe2a0', '#ffb04a', '#fff6dc'], count: 5, speed: 6, life: 0.32, size: 0.06 },
   bark: { colors: ['#6e5a43', '#8a755b', '#4c3d2d'], count: 14, speed: 4.6, life: 0.8, size: 0.1, flake: true },
   leaves: { colors: ['#5d7a33', '#7c9440', '#476127', '#a08a3a'], count: 34, speed: 1.6, life: 2.6, size: 0.15, weight: 0.12, drag: 1.6, flake: true, spread: 1.9 },
-  splash: { colors: ['#c8dfe4', '#eef8fa', '#9cc0c9'], count: 20, speed: 5.5, life: 0.7, size: 0.11 },
+  splash: { colors: ['#c8dfe4', '#eef8fa', '#9cc0c9'], count: 34, speed: 6, life: 0.85, size: 0.034, lit: true },
   dust: { colors: ['#b9ad9b', '#cfc4b2', '#a1968a'], count: 9, speed: 2.4, life: 0.7, size: 0.09, weight: 0.4, drag: 2.5, flake: true },
   stone: { colors: ['#e9dcc4', '#ffd9a0', '#c9b99c'], count: 8, speed: 5, life: 0.4, size: 0.1 },
   emp: { colors: ['#6ff0ff', '#3f9bff', '#ffd76a'], count: 26, speed: 9, life: 0.75, size: 0.13 },
@@ -81,6 +85,7 @@ interface Puff {
   to: number;
   alpha: number;
   spin: number;
+  weight: number;
 }
 
 interface Tracer {
@@ -170,13 +175,13 @@ export class Effects {
   /** Smoke from tyres, a dying engine, or the dust a bullet knocks out of a wall. @param strength 0..1 */
   smoke(style: SmokeStyle, at: LngLat, elevationM: number, strength = 1): void {
     this.reanchor(at);
-    const { color, count, life, from, to, rise, drift, alpha } = SMOKE[style];
+    const { color, count, life, from, to, rise, drift, alpha, weight = 0, spread = 0.2 } = SMOKE[style];
     const origin = this.local(at, elevationM);
     for (let i = 0; i < count && this.puffs.length < MAX_PUFFS; i += 1) {
       const angle = Math.random() * Math.PI * 2;
       const shade = (0.82 + Math.random() * 0.3) * (0.25 + 0.75 * this.daylight);
       this.puffs.push({
-        position: origin.clone().add(new THREE.Vector3((Math.random() - 0.5) * 0.4, Math.random() * 0.15, (Math.random() - 0.5) * 0.4)),
+        position: origin.clone().add(new THREE.Vector3((Math.random() - 0.5) * spread * 2, Math.random() * 0.15, (Math.random() - 0.5) * spread * 2)),
         velocity: new THREE.Vector3(Math.cos(angle) * drift * Math.random(), rise * (0.6 + Math.random() * 0.7), Math.sin(angle) * drift * Math.random()),
         color: new THREE.Color(color).multiplyScalar(shade),
         age: 0,
@@ -185,6 +190,7 @@ export class Effects {
         to: to * (0.7 + Math.random() * 0.6) * (0.6 + 0.4 * strength),
         alpha: alpha * (0.45 + 0.55 * strength),
         spin: Math.random() * Math.PI * 2,
+        weight,
       });
     }
   }
@@ -202,7 +208,7 @@ export class Effects {
 
   burst(style: SparkStyle, at: LngLat, elevationM: number, strength = 1): void {
     this.reanchor(at);
-    const { colors, count, speed, life, size, weight = 1, drag = 0, flake = false, spread = 0 } = SPARKS[style];
+    const { colors, count, speed, life, size, weight = 1, drag = 0, flake = false, lit = flake, spread = 0 } = SPARKS[style];
     const origin = this.local(at, elevationM);
     for (let i = 0; i < Math.ceil(count * strength) && this.sparks.length < MAX_SPARKS; i += 1) {
       const angle = Math.random() * Math.PI * 2;
@@ -211,7 +217,7 @@ export class Effects {
       this.sparks.push({
         position: origin.clone().add(new THREE.Vector3((Math.random() - 0.5) * spread * 2, (Math.random() - 0.5) * spread, (Math.random() - 0.5) * spread * 2)),
         velocity: new THREE.Vector3(Math.cos(angle), up, Math.sin(angle)).multiplyScalar(pace),
-        color: new THREE.Color(colors[i % colors.length]).multiplyScalar(flake ? this.daylight : 1),
+        color: new THREE.Color(colors[i % colors.length]).multiplyScalar(lit ? this.daylight : 1),
         age: 0,
         life: life * (0.6 + Math.random() * 0.6),
         size: size * (0.7 + Math.random() * 0.7),
@@ -287,6 +293,7 @@ export class Effects {
         this.puffs.splice(i, 1);
         continue;
       }
+      puff.velocity.y -= SPARK_GRAVITY * puff.weight * dt;
       puff.velocity.multiplyScalar(Math.exp(-1.1 * dt));
       puff.position.addScaledVector(puff.velocity, dt);
     }

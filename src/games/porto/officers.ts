@@ -7,6 +7,8 @@ import { positionOf, type World } from './world';
 /** A hand on the shoulder: this near, on the same level, and it is only a matter of a moment. */
 export const GRAB_M = 1.7;
 const GRAB_HEIGHT_M = 2.5;
+/** Close enough to lay hands on somebody without standing in their shoes. */
+const ARM_M = 0.8;
 /** Faster than anybody jogs, slower than anybody sprints: a fresh runner gets away, one who is out of breath does not. */
 const OFFICER_MS = 6;
 const OFFICER_MS_PER_STAR = 0.25;
@@ -155,7 +157,7 @@ export class FootPatrol {
     officer.asideS = Math.max(0, officer.asideS - dt);
     const heading = bearingBetween(at, to) + (officer.asideS > 0 ? officer.aside * 62 : 0);
     const pace = (OFFICER_MS + OFFICER_MS_PER_STAR * (stars - 1)) * (officer.runS > FRESH_S ? TIRED : 1) * (officer.returning ? 0.85 : 1);
-    const stride = Math.min(pace * dt, Math.max(0, metersBetween(at, to)));
+    const stride = Math.min(pace * dt, Math.max(0, metersBetween(at, to) - (to === goal && !officer.returning ? ARM_M : 0)));
     const moved = world.obstacles(at, travel(at, heading, stride), elevationM, 0.35);
     // Into a wall: feel along it, and the other way the next time.
     if (moved.kept < 0.35 && officer.asideS === 0) {
