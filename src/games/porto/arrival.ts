@@ -61,7 +61,7 @@ export function arriveOnStreet(city: ArrivalCity, name: string, door: LngLat, dr
   }
   const nearest = driving ? city.roads.nearest(spot, PARK_REACH_M) : null;
   const park = nearest ? createScooter(nearest.at, nearest.segment.bearingDeg, height(nearest.at)) : null;
-  const at = road ? pavement(city, road, door, facing, height(road.at)) : spot;
+  const at = road ? pavement(city, names, street.name, road, door, facing, height) : spot;
   return { pose: createScooter(at, facing, height(at)), onFoot: true, park, street: street.name };
 }
 
@@ -90,13 +90,31 @@ function along(network: RoadNetwork, at: LngLat, bearingDeg: number): SegmentSpo
   return best;
 }
 
+/** Where a tree, a parked skip or a house leaves no room, a few steps up or down the street usually do. */
+const STEPS_M = [0, 4, -4, 8, -8, 13, -13, 20, -20] as const;
+/** Room to walk off in, not a wall in the face. */
+const FREE_AHEAD_M = 3;
+
 /** On the pavement, on the side the house is on; on the other when something stands there. */
-function pavement(city: ArrivalCity, { at, segment }: SegmentSpot, door: LngLat, facing: number, height: number): LngLat {
-  const { sidewalkM } = ROAD_SPECS[segment.kind];
-  const outM = segment.widthM / 2 + (sidewalkM > 0 ? sidewalkM * 0.5 : -0.6);
-  const right = metersBetween(travel(at, facing + 90, 4), door) <= metersBetween(travel(at, facing - 90, 4), door) ? 90 : -90;
-  const sides = [right, -right].map((side) => clear(city, at, facing + side, outM, height, BODY_M));
-  return sides.find((spot) => metersBetween(spot, at) > outM - 0.35) ?? sides[0]!;
+function pavement(city: ArrivalCity, names: readonly NamedStreet[], name: string, road: SegmentSpot, door: LngLat, facing: number, height: (at: LngLat) => number): LngLat {
+  const right = metersBetween(travel(road.at, facing + 90, 4), door) <= metersBetween(travel(road.at, facing - 90, 4), door) ? 90 : -90;
+  let fallback: LngLat | null = null;
+  for (const step of STEPS_M) {
+    const up = step === 0 ? road.at : namedStreetAt(names, travel(road.at, facing, step), name, 3)?.at;
+    const here = up && (step === 0 ? road : along(city.roads, up, road.segment.bearingDeg));
+    if (!here) continue;
+    const { at, segment } = here;
+    const { sidewalkM } = ROAD_SPECS[segment.kind];
+    const outM = segment.widthM / 2 + (sidewalkM > 0 ? sidewalkM * 0.5 : -0.6);
+    for (const side of [right, -right]) {
+      const spot = clear(city, at, facing + side, outM, height(at), BODY_M);
+      fallback ??= spot;
+      // The far side of one carriageway may be the middle of the next.
+      if ([...city.roads.near(spot, 9)].some((other) => city.roads.spotOn(other, spot).distanceM < other.widthM / 2 - 0.7)) continue;
+      if (metersBetween(spot, at) > outM - 0.35 && metersBetween(spot, clear(city, spot, facing, FREE_AHEAD_M, height(spot), BODY_M)) > FREE_AHEAD_M - 0.4) return spot;
+    }
+  }
+  return fallback ?? road.at;
 }
 
 /** As far that way as there is room for a body this wide. */
