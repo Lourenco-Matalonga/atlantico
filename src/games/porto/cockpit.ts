@@ -125,7 +125,12 @@ function carBench(kind: 'supercar' | 'taxi' | 'police' | 'armored', sleeve: stri
   const deck = kind === 'armored' ? 1.27 : low ? 0.71 : 0.9;
   // Bonnet, falling away to the nose
   fixed.add('paint', loft([[ez + 0.95, half + 0.12, deck - 0.3, deck], [ez + 1.3, half + 0.11, deck - 0.3, deck - 0.02], [(ez + 1.3 + nose) / 2, half + 0.09, deck - 0.34, deck - 0.07], [nose - 0.1, half - 0.02, deck - 0.4, deck - 0.2], [nose, half - 0.2, deck - 0.4, deck - 0.3]], 6, 36), [0, 0, 0], '#ffffff');
-  if (kind === 'supercar') for (const s of [-1, 1]) fixed.beam('gloss', [s * 0.15, deck + 0.004, ez + 1], [s * 0.15, deck - 0.05, (ez + 1.3 + nose) / 2], 0.012, '#f7f4ec', 0.12);
+  if (kind === 'supercar') {
+    // Twin stripes laid on the bonnet: the same sections as the paint under them, a few millimetres proud, so they never fight it.
+    const stripe = loft([[ez + 0.95, 0.06, deck - 0.02, deck + 0.004], [ez + 1.3, 0.06, deck - 0.04, deck - 0.016], [(ez + 1.3 + nose) / 2, 0.06, deck - 0.09, deck - 0.066], [nose - 0.1, 0.06, deck - 0.22, deck - 0.196]], 14, 12);
+    for (const s of [-1, 1]) fixed.add('gloss', stripe.clone(), [s * 0.15, 0, 0], '#e9e5da');
+    stripe.dispose();
+  }
   // Dashboard with a padded brow over the dials, vents and a stitched seam
   fixed.add('leather', loft([[ez + 1.0, half, dash - 0.22, dash - 0.03], [ez + 0.86, half, dash - 0.3, dash + 0.0], [ez + 0.66, half, dash - 0.34, dash - 0.05], [ez + 0.6, half - 0.02, dash - 0.32, dash - 0.14]], 8, 36), [0, 0, 0], LEATHER);
   fixed.add('leather', loft([[ez + 0.72, 0.17, dash - 0.1, dash + 0.03], [ez + 0.6, 0.19, dash - 0.12, dash + 0.045], [ez + 0.56, 0.18, dash - 0.1, dash + 0.03]], 4, 28), [ex, 0, 0], LEATHER);
@@ -134,10 +139,19 @@ function carBench(kind: 'supercar' | 'taxi' | 'police' | 'armored', sleeve: stri
     fixed.box('gloss', [0.13, 0.055, 0.02], [x, dash - 0.115, ez + 0.6], '#0b0c0e');
     for (let k = 0; k < 4; k += 1) fixed.box('matte', [0.12, 0.004, 0.024], [x, dash - 0.135 + k * 0.013, ez + 0.598], '#3a3d42');
   }
-  // Pillars, header rail and mirror frame the road
-  for (const s of [-1, 1]) fixed.beam('leather', [s * (half + 0.03), dash - 0.02, ez + 0.98], [s * (half - 0.12), ey + 0.3, ez + 0.22], 0.05, low ? LEATHER : '#8f8b82', 0.05);
-  fixed.box('leather', [half * 1.8, 0.05, 0.1], [0, ey + 0.31, ez + 0.2], low ? LEATHER : '#a5a197');
-  fixed.beam('matte', [0, ey + 0.3, ez + 0.32], [0, ey + 0.215, ez + 0.36], 0.014, LEATHER);
+  // Slim pillars at the corners of the screen, a header rail above it and the mirror: they frame the road and never cross it.
+  // Each pillar stands outboard of the dashboard's end and leans back to the roof beside the driver's shoulder, so from the
+  // seat it is a narrow post at the very edge of a wide view, forty degrees and more off the road ahead.
+  const lining = low ? '#1d1f23' : '#8f8b82';
+  for (const s of [-1, 1]) {
+    const foot: Vec3 = [s * (half + 0.16), dash - 0.04, ez + 0.74];
+    const head: Vec3 = [s * (half + 0.08), ey + 0.36, ez + 0.3];
+    fixed.beam('leather', foot, head, 0.034, lining, 0.03);
+    // The rubber seal of the screen, a finger's width inside the pillar.
+    fixed.beam('matte', [foot[0] - s * 0.024, foot[1], foot[2] + 0.004], [head[0] - s * 0.024, head[1], head[2] + 0.004], 0.01, '#08090a', 0.012);
+  }
+  fixed.box('leather', [half * 2.2, 0.04, 0.09], [0, ey + 0.372, ez + 0.3], low ? '#1d1f23' : '#a5a197');
+  fixed.beam('matte', [0, ey + 0.355, ez + 0.32], [0, ey + 0.215, ez + 0.36], 0.014, LEATHER);
   fixed.add('gloss', ellipsoid(0.125, 0.036, 0.02, 18), [0, ey + 0.2, ez + 0.36], LEATHER);
   fixed.add('mirror', new THREE.CircleGeometry(1, 28).scale(0.112, 0.029, 1).rotateY(Math.PI), [0, ey + 0.2, ez + 0.338], '#ffffff');
 

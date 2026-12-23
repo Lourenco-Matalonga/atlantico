@@ -15,7 +15,7 @@ import type { SignSheet } from './signPainter';
 import { SignalMap } from './signals';
 import { CrossingMap, crossingsOf, polesOf } from './streetFurniture';
 import { SurfaceMap } from './surfaceMap';
-import type { LngLat } from './types';
+import type { LngLat, MapStatus } from './types';
 import { WallMap } from './walls';
 import { WaterMap } from './water';
 
@@ -23,6 +23,19 @@ const TILE_JSON = 'https://tiles.openfreemap.org/planet';
 /** The release to use when the index itself is down. */
 const FALLBACK_TEMPLATE = 'https://tiles.openfreemap.org/planet/20261220_080001_pt/{z}/{x}/{y}.pbf';
 const RETRY_MS = 5000;
+/** No answer for this long while a request is out counts as no connection. Building what has arrived may take longer, and does not. */
+const STALL_MS = 20_000;
+
+/**
+ * What the intro tells the player about the map. "Can't reach the map" is said only when the map really cannot be reached:
+ * a request failed, or one has gone unanswered. A slow machine still building what it was sent is loading, however long it takes.
+ */
+export function nextMapStatus(now: MapStatus, { ready, failing, stalled }: { ready: boolean; failing: boolean; stalled: boolean }): MapStatus {
+  if (failing || stalled) return 'offline';
+  if (ready) return 'ready';
+  // Once there is a city to stand on, a quiet moment between two tiles is not news.
+  return now === 'ready' ? 'ready' : 'loading';
+}
 /** Tiles this close feed the streets that traffic, police and pedestrians use. */
 const STREETS_M = 700;
 /** Old streets are dropped once this many tiles' worth have piled up. */
@@ -90,6 +103,9 @@ export class CityStream {
   private jobs = 0;
   private disposed = false;
   private failedAt = 0;
+  /** When the oldest request still out was sent, and when the map last answered at all. */
+  private askedAt = 0;
+  private answeredAt = 0;
   /** Heights are being worked out a little every frame: worth coming back at once. */
   private waiting = false;
 
@@ -120,6 +136,11 @@ export class CityStream {
     return this.failedAt > 0;
   }
 
+  /** A request has been out for a long time and nothing has come back since: the line is dead, whatever the browser says. */
+  get isStalled(): boolean {
+    return this.askedAt > 0 && performance.now() - Math.max(this.askedAt, this.answeredAt) > STALL_MS;
+  }
+
   /** Everything within `radiusM` is on screen. */
   isBuilt(at: LngLat, radiusM: number): boolean {
     const wanted = this.piecesAround(at, CHUNKS, radiusM);
@@ -145,8 +166,10 @@ export class CityStream {
     }
   }
 
-  /** The street someone is on, or null. */
-  streetName(at: LngLat): string | null {
+  /** The street someone is on, or null. Where two meet, the one that was asked for by name is the one they are on. */
+  streetName(at: LngLat, prefer: string | null = null): string | null {
+    const asked = prefer === null ? null : namedStreetAt(this.names(), at, prefer, NAME_REACH_M);
+    if (asked) return asked.name;
     let best: { name: string; distanceM: number } | null = null;
     for (const { summary, origin, widthM, depthM } of this.tiles.values()) {
       const here = local(origin, at);
@@ -204,6 +227,7 @@ export class CityStream {
 
   private async load(tile: Tile): Promise<void> {
     tile.loading = true;
+    if (this.askedAt === 0) this.askedAt = performance.now();
     try {
       this.template ??= resolveTemplate();
       const url = (await this.template).replace('{z}', String(DATA_ZOOM)).replace('{x}', String(tile.id.x)).replace('{y}', String(tile.id.y));
@@ -211,6 +235,7 @@ export class CityStream {
       if (this.disposed) return;
       tile.summary = summary;
       this.failedAt = 0;
+      this.answeredAt = performance.now();
       const key = `${tile.id.x}/${tile.id.y}`;
       this.water.set(key, summary.water);
       this.signals.set(key, summary.signals);
@@ -222,6 +247,8 @@ export class CityStream {
       this.template = null;
     } finally {
       tile.loading = false;
+      // The clock runs only while something is still out.
+      this.askedAt = [...this.tiles.values()].some((other) => other.loading) ? performance.now() : 0;
     }
   }
 
@@ -361,6 +388,26 @@ export class CityStream {
       },
     );
   }
+}
+
+/**
+ * A street by its name, where it passes a point: how far off it runs, and which way. An address asked for by its street is on
+ * that street even when it stands at the corner of another, which is where the middle of a long street often is.
+ */
+export function namedStreetAt(names: Iterable<NamedStreet>, at: LngLat, name: string, reachM: number): { name: string; distanceM: number; bearingDeg: number } | null {
+  const wanted = name.toLocaleLowerCase('pt');
+  let best: { name: string; distanceM: number; bearingDeg: number } | null = null;
+  for (const street of names) {
+    if (street.name.toLocaleLowerCase('pt') !== wanted) continue;
+    const near = nearestOnLine(
+      street.path.map((p) => local(at, p)),
+      [0, 0],
+    );
+    if (!near || near.distanceM >= (best?.distanceM ?? reachM)) continue;
+    // East is +x and south is +z here, and a bearing is read clockwise from north.
+    best = { name: street.name, distanceM: near.distanceM, bearingDeg: ((Math.atan2(near.direction[0], -near.direction[1]) * 180) / Math.PI + 360) % 360 };
+  }
+  return best;
 }
 
 function local(origin: LngLat, [lng, lat]: LngLat): Point {

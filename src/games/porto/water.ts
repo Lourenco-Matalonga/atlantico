@@ -59,6 +59,13 @@ export class WaterMap {
     if (this.bodies.delete(key)) this.shore.remove(key);
   }
 
+  /** The outline of every piece of water that reaches into a box, for whoever wants to draw it. */
+  *outlines(west: number, south: number, east: number, north: number): Iterable<readonly LngLat[]> {
+    for (const bodies of this.bodies.values()) {
+      for (const body of bodies) if (body.east >= west && body.west <= east && body.north >= south && body.south <= north) yield body.rings[0]!;
+    }
+  }
+
   contains(at: LngLat): boolean {
     for (const bodies of this.bodies.values()) {
       for (const { rings, west, east, south, north } of bodies) {

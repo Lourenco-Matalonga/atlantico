@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
-import { ArrowUp, Camera, CarFront, Crosshair, DoorOpen, Info, KeyRound, MapPin, Moon, Plane, Shirt, Sun, Sunset, Zap } from 'lucide-react';
+import { ArrowUp, Camera, CarFront, Crosshair, DoorOpen, Focus, Info, KeyRound, LifeBuoy, MapPin, Megaphone, Moon, MoonStar, Plane, RotateCw, Shirt, Smartphone, Sun, Sunset, Zap } from 'lucide-react';
 import { soundEngine } from '../../shared/audio';
 import { GameShell, GameStage, HudPill, type ControlsHelp } from '../../shared/components/GameShell';
 import {
@@ -12,7 +12,8 @@ import { isTouchDevice } from '../../shared/quality';
 import { PORTO_LANDMARK_COUNT, type GameComponentProps } from '../../shared/types';
 import { CitySheet, type CityTab } from './CitySheet';
 import { PortoEngine, type PortoControls, type PortoNotice, type PortoSession } from './PortoEngine';
-import { Dashboard, GEAR_ICONS, GearBar, Prompts, StatusCorner } from './SandboxHud';
+import { Minimap } from './Minimap';
+import { GEAR_ICONS, GearBar, PhoneMenu, Prompts, Sights, StatusCorner, Telemetry, type PhoneItem } from './SandboxHud';
 import { WardrobePanel } from './WardrobePanel';
 import { GEAR, getGear } from './combat';
 import { restoreDiscoveries } from './landmarks';
@@ -24,38 +25,43 @@ import './porto.css';
 const CONTROLS: ControlsHelp = {
   desktop: [
     { keys: ['W', 'A', 'S', 'D'], action: 'Drive, or walk where you look' },
-    { keys: ['Shift'], action: 'Boost / sprint' },
-    { keys: ['Space'], action: 'Jump on foot, hop on two wheels, handbrake in cars' },
-    { keys: ['E'], action: 'Get in, steal or get out' },
-    { keys: ['G'], action: 'Rob a golden ring or an armored van' },
+    { keys: ['Shift'], action: 'Boost / sprint (watch your breath)' },
+    { keys: ['Space'], action: 'Jump on foot, hop on two wheels, handbrake in cars: hold it into a corner to drift' },
+    { keys: ['E'], action: 'Get in, steal or get out (at speed: bail out)' },
+    { keys: ['G'], action: 'Crack a vault on foot at its floor mark, or rob an armored van' },
+    { keys: ['Right click', 'Z'], action: 'Aim over the shoulder' },
     { keys: ['X', 'J', 'Click'], action: 'Fire' },
+    { keys: ['R'], action: 'Reload' },
     { keys: ['1', '2', '3', '4'], action: 'Pick gear (Q for the next one)' },
-    { keys: ['U'], action: 'Wardrobe' },
-    { keys: ['V'], action: 'Call any vehicle' },
-    { keys: ['M'], action: 'Find any street, places & fast travel' },
+    { keys: ['P'], action: 'Phone: everything below, one tap each' },
+    { keys: ['M'], action: 'Map: find any street, places & fast travel' },
+    { keys: ['V'], action: 'Garage: call any vehicle' },
     { keys: ['C'], action: 'Camera: chase, first person, wide' },
-    { keys: ['F'], action: 'Drone on / off (Q / E turn, scroll zooms)' },
+    { keys: ['O'], action: 'Wardrobe' },
     { keys: ['T'], action: 'Time of day' },
-    { keys: ['H', 'R'], action: 'Horn, back onto the nearest street' },
+    { keys: ['F'], action: 'Drone on / off (Q / E turn, scroll zooms)' },
+    { keys: ['H', 'B'], action: 'Horn, back onto the nearest street' },
     { keys: ['Drag'], action: 'Look around' },
   ],
   mobile: [
     { keys: ['Left stick'], action: 'Steer, or walk where you look' },
     { keys: ['GAS', 'BRAKE'], action: 'Drive, slow down, reverse' },
     { keys: ['Boost', 'Sprint'], action: 'Hold for extra speed' },
+    { keys: ['Drift'], action: 'Hold the handbrake into a corner' },
     { keys: ['Exit', 'Enter', 'Steal'], action: 'Get out, or into the nearest vehicle' },
-    { keys: ['Fire'], action: 'Hold to shoot; Gear switches weapon' },
-    { keys: ['Rob'], action: 'Tap the golden pill beside a ring or an armored van' },
+    { keys: ['Aim', 'Fire', 'Load'], action: 'Over the shoulder, shoot, reload; Gear switches weapon' },
+    { keys: ['Rob'], action: 'Tap the golden pill at a vault’s floor mark or beside an armored van' },
     { keys: ['Drone'], action: 'Fly: drag, pinch, tilt with two fingers, then Drop Here' },
-    { keys: ['Shirt', 'Places'], action: 'Wardrobe, street search, fast travel and vehicles, from the top bar' },
+    { keys: ['Phone'], action: 'Map, garage, camera, wardrobe and time of day, from the top bar' },
   ],
-  tip: 'Shake off the police by staying 200 m ahead for ten seconds, or change outfit where they cannot see you.',
+  tip: 'Loot is hot until you lose the police: break their line of sight and stay out of it, or change outfit where they cannot see you. Get busted and it is gone.',
 };
 
 const MOODS: Record<LightingMood, { label: string; next: LightingMood }> = {
-  golden: { label: 'Golden', next: 'noon' },
+  golden: { label: 'Golden hour', next: 'noon' },
   noon: { label: 'Noon', next: 'dusk' },
-  dusk: { label: 'Dusk', next: 'golden' },
+  dusk: { label: 'Dusk', next: 'night' },
+  night: { label: 'Night', next: 'golden' },
 };
 
 const CAMERAS: Record<RideCamera, string> = { chase: 'Chase', fpv: 'First person', wide: 'Wide' };
@@ -74,10 +80,21 @@ const FIRST_FRAME: PortoHudSnapshot = {
   mode: 'drive',
   vehicle: 'scooter',
   cashEur: 0,
+  hotEur: 0,
   stars: 0,
+  sighted: false,
   escape: 0,
   pinned: 0,
   gear: 'unarmed',
+  rounds: 0,
+  magazine: 0,
+  reloading: 0,
+  aiming: false,
+  bloom: 0,
+  health: 100,
+  armor: 0,
+  stamina: 1,
+  carHealth: 1,
   enter: null,
   rob: null,
 };
@@ -108,11 +125,16 @@ export function PortoGame(props: GameComponentProps) {
   const [hud, setHud] = useState<PortoHudSnapshot>(FIRST_FRAME);
   const [cityTab, setCityTab] = useState<CityTab | null>(null);
   const [wardrobeOpen, setWardrobeOpen] = useState(false);
+  const [phoneOpen, setPhoneOpen] = useState(false);
   const [look, setLook] = useState<Look>(() => restoreLook(progress.porto));
   const [notice, setNotice] = useState<(PortoNotice & { id: number }) | null>(null);
   /** Bumped when the browser drops the WebGL context, to rebuild the city in place. */
   const [generation, setGeneration] = useState(0);
   const pauses = useRef(new Set<Overlay>());
+  const phoneOpenRef = useRef(false);
+  useEffect(() => {
+    phoneOpenRef.current = phoneOpen;
+  }, [phoneOpen]);
   const releaseKeysRef = useRef<() => void>(() => undefined);
 
   // Latest props for engine callbacks without rebuilding the city.
@@ -237,6 +259,11 @@ export function PortoGame(props: GameComponentProps) {
   }, []);
 
   const nearby = useCallback((): SearchEntry[] => streetEntries(engineRef.current?.streetNames() ?? []), []);
+  const readRadar = useCallback((rangeM: number) => engineRef.current?.radar(rangeM) ?? null, []);
+  const togglePhone = useCallback(() => {
+    soundEngine.playUiTap();
+    setPhoneOpen((open) => !open);
+  }, []);
 
   // ---- keyboard -------------------------------------------------------------------
   useEffect(() => {
@@ -298,11 +325,19 @@ export function PortoGame(props: GameComponentProps) {
         case 'KeyG':
           if (first) engine.rob();
           break;
+        case 'KeyO':
         case 'KeyU':
           if (first) showWardrobe(true);
           break;
         case 'KeyV':
           if (first) showCity('vehicles');
+          break;
+        case 'KeyP':
+        case 'Tab':
+          if (first) togglePhone();
+          break;
+        case 'KeyZ':
+          if (first) engine.toggleAim();
           break;
         case 'Enter':
           if (first && phase !== 'ride') dropIn();
@@ -330,7 +365,14 @@ export function PortoGame(props: GameComponentProps) {
           if (first) cycleMood();
           break;
         case 'KeyR':
+          if (first) engine.reload();
+          break;
+        case 'KeyB':
           if (first) engine.recover();
+          break;
+        case 'Escape':
+          if (!phoneOpenRef.current) handled = false;
+          else setPhoneOpen(false);
           break;
         default:
           handled = false;
@@ -358,13 +400,21 @@ export function PortoGame(props: GameComponentProps) {
       window.removeEventListener('blur', release);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [cycleMood, dropIn, showCity, showWardrobe]);
+  }, [cycleMood, dropIn, showCity, showWardrobe, togglePhone]);
 
   const found = hud.discovered.length;
   const riding = hud.phase === 'ride';
   const flying = hud.phase === 'drone';
-  const moodIcon = hud.mood === 'golden' ? <Sunset size={14} /> : hud.mood === 'noon' ? <Sun size={14} /> : <Moon size={14} />;
+  const moodIcon = hud.mood === 'golden' ? <Sunset size={20} /> : hud.mood === 'noon' ? <Sun size={20} /> : hud.mood === 'dusk' ? <Moon size={20} /> : <MoonStar size={20} />;
   const cameraLabel = flying ? 'Drone' : CAMERAS[hud.camera];
+  const apps: PhoneItem[] = [
+    { id: 'map', icon: <MapPin size={20} />, label: 'Map', value: `${found}/${PORTO_LANDMARK_COUNT}`, hotkey: 'M', onPick: () => showCity('places') },
+    { id: 'garage', icon: <CarFront size={20} />, label: 'Garage', hotkey: 'V', onPick: () => showCity('vehicles') },
+    { id: 'camera', icon: <Camera size={20} />, label: 'Camera', value: cameraLabel, hotkey: 'C', onPick: () => engineRef.current?.cycleCamera(), cycles: true },
+    { id: 'wardrobe', icon: <Shirt size={20} />, label: 'Wardrobe', hotkey: 'O', onPick: () => showWardrobe(true) },
+    { id: 'time', icon: moodIcon, label: 'Time', value: MOODS[hud.mood].label, hotkey: 'T', onPick: cycleMood, cycles: true },
+    { id: 'rescue', icon: <LifeBuoy size={20} />, label: 'Unstick', hotkey: 'B', onPick: () => engineRef.current?.recover() },
+  ];
 
   const onFoot = hud.mode === 'foot';
   const GearIcon = GEAR_ICONS[hud.gear];
@@ -390,25 +440,9 @@ export function PortoGame(props: GameComponentProps) {
         controls={CONTROLS}
         onHelpOpenChange={(open) => setPause('help', open)}
       >
-        <HudPill icon={moodIcon} value={MOODS[hud.mood].label} tone="gold" onClick={cycleMood} title="Time of day (T)" />
-        <HudPill icon={<Camera size={14} />} value={cameraLabel} onClick={() => engineRef.current?.cycleCamera()} title="Camera: chase, first person, wide (C)" />
         <HudPill
-          icon={<CarFront size={14} />}
-          value={<span className="porto-pill-word">Vehicles</span>}
-          tone="terracotta"
-          onClick={() => showCity('vehicles')}
-          title="Switch vehicle / cars (V)"
-        />
-        <HudPill
-          icon={<Shirt size={14} />}
-          value={<span className="porto-pill-word">Wardrobe</span>}
-          tone="seafoam"
-          onClick={() => showWardrobe(true)}
-          title="Wardrobe (U)"
-        />
-        <HudPill
-          icon={<MapPin size={14} />}
-          label="Places"
+          icon={<Smartphone size={14} />}
+          label="Phone"
           value={
             // Remounting on a new count replays the pulse: the only sign of a discovery.
             <span key={found} className="porto-count" data-pulse={found > 0 && riding ? '' : undefined}>
@@ -416,8 +450,8 @@ export function PortoGame(props: GameComponentProps) {
             </span>
           }
           tone="azure"
-          onClick={() => showCity('places')}
-          title="Places (M) and vehicles (V)"
+          onClick={togglePhone}
+          title="Phone: map, garage, camera, wardrobe, time of day (P)"
         />
       </GameShell>
 
@@ -435,10 +469,16 @@ export function PortoGame(props: GameComponentProps) {
         </section>
       )}
 
+      <PhoneMenu open={phoneOpen && hud.phase !== 'intro'} items={apps} keys={!touch} onClose={() => setPhoneOpen(false)} />
+
       {riding && (
         <>
-          <Dashboard hud={hud} />
+          <div className="porto-corner" data-wanted={hud.stars > 0 ? '' : undefined}>
+            <Minimap read={readRadar} label={`Map around you, ${hud.street ?? hud.district}`} />
+            <Telemetry hud={hud} />
+          </div>
           <StatusCorner hud={hud}>{touch && prompts}</StatusCorner>
+          <Sights hud={hud} />
           {!touch && (
             <div className="porto-action">
               {prompts}
@@ -479,7 +519,7 @@ export function PortoGame(props: GameComponentProps) {
         }
         right={
           <div className="porto-pad">
-            <div className="porto-pad__row porto-pad__tools">
+            <div className="porto-pad__tools">
               {onFoot ? (
                 <TouchActionButton label={hud.enter?.steal ? 'Steal' : 'Enter'} icon={<KeyRound size={16} />} active={hud.enter !== null} onPress={enterOrExit} />
               ) : (
@@ -487,6 +527,17 @@ export function PortoGame(props: GameComponentProps) {
               )}
               <TouchActionButton label={getGear(hud.gear).short} icon={<GearIcon size={16} />} onPress={() => engineRef.current?.cycleGear()} />
               <TouchActionButton label="Drone" icon={<Plane size={16} />} onPress={() => engineRef.current?.toggleDrone()} />
+              {onFoot ? (
+                <>
+                  <TouchActionButton label="Aim" icon={<Focus size={16} />} active={hud.aiming} onPress={() => engineRef.current?.toggleAim()} />
+                  <TouchActionButton label="Load" icon={<RotateCw size={16} />} active={hud.reloading > 0} onPress={() => engineRef.current?.reload()} />
+                </>
+              ) : (
+                <>
+                  <TouchActionButton label="Horn" icon={<Megaphone size={16} />} onPress={() => engineRef.current?.honk()} />
+                  <TouchHoldButton label="Drift" size="sm" variant="ghost" onChange={(handbrake) => set({ handbrake })} />
+                </>
+              )}
               <TouchHoldButton label="Fire" size="sm" variant="ghost" icon={<Crosshair size={16} />} onChange={(fire) => set({ fire })} />
             </div>
             {onFoot ? (
@@ -521,12 +572,13 @@ export function PortoGame(props: GameComponentProps) {
           soundEngine.playUiTap();
           engineRef.current?.travelTo(id);
         }}
-        onFind={({ at, place }) => {
+        onFind={({ at, place, name }) => {
           showCity(null);
           soundEngine.unlock();
           soundEngine.playUiTap();
           if (place) engineRef.current?.travelTo(place);
-          else engineRef.current?.travelToPoint(at);
+          // "Rua das Flores 123" is on Rua das Flores.
+          else engineRef.current?.travelToPoint(at, name.replace(/[\s,]+\d+\s*\w?$/, ''));
         }}
         onSummon={summon}
       />

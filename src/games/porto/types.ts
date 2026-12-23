@@ -3,7 +3,7 @@
 /** `[longitude, latitude]` in degrees (GeoJSON order). */
 export type LngLat = readonly [lng: number, lat: number];
 
-export type LightingMood = 'golden' | 'noon' | 'dusk';
+export type LightingMood = 'golden' | 'noon' | 'dusk' | 'night';
 export type RideCamera = 'chase' | 'fpv' | 'wide';
 /** `intro` = opening orbit, `ride` = in the city on foot or at a wheel, `drone` = free flight. */
 export type PortoPhase = 'intro' | 'ride' | 'drone';
@@ -58,18 +58,39 @@ export interface SandboxHud {
   mode: PlayerMode;
   /** The vehicle under the player, or null on foot. */
   vehicle: VehicleId | null;
+  /** Money in the bank. */
   cashEur: number;
+  /** Loot still on the player: lost if caught, banked once the police give up. */
+  hotEur: number;
   /** 0..5 */
   stars: number;
+  /** The police have eyes on the player right now; otherwise they are searching. */
+  sighted: boolean;
   /** 0..1: how close the player is to shaking the police off. */
   escape: number;
   /** 0..1: how close the police are to an arrest. */
   pinned: number;
   gear: GearId;
+  /** Rounds left in the magazine, and what a full one holds: both 0 for bare hands. */
+  rounds: number;
+  magazine: number;
+  /** 0..1 through a reload; 0 when the weapon is ready. */
+  reloading: number;
+  /** Looking down the sights. */
+  aiming: boolean;
+  /** 0..1: how far the crosshair has opened. */
+  bloom: number;
+  /** 0..100 */
+  health: number;
+  armor: number;
+  /** 0..1: breath left for sprinting. */
+  stamina: number;
+  /** 0..1 of the vehicle under the player; null on foot. */
+  carHealth: number | null;
   /** A vehicle within reach, while on foot. */
   enter: { vehicle: VehicleId; steal: boolean } | null;
-  /** A robbery within reach or under way (`progress` 0..1). */
-  rob: { name: string; amountEur: number; progress: number } | null;
+  /** A robbery within reach or under way (`progress` 0..1). `needs` says what is missing to start it. */
+  rob: { name: string; amountEur: number; progress: number; silent: boolean; needs: 'foot' | null } | null;
 }
 
 export interface PortoHudSnapshot extends SandboxHud {

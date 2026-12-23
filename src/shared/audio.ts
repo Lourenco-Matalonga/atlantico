@@ -19,18 +19,26 @@ export interface PortoAudioParams {
   /** Drone flyover camera: motor fades out, rotors + high wind fade in. */
   isFlying: boolean;
   /** What is under the bonnet; `none` on foot. */
-  motor: 'scooter' | 'car' | 'sport' | 'truck' | 'none';
+  motor: 'scooter' | 'car' | 'sport' | 'bike' | 'truck' | 'none';
   /** 0..1 — how close the nearest police siren is. */
   siren: number;
+  /** -1..1 — the siren's side of the view: left to right. */
+  sirenPan?: number;
+  /** 0..1 — how hard the tyres are sliding. */
+  squeal?: number;
 }
 
-/** Each motor as a variation on the scooter's: pitch, brightness and weight. */
-const MOTORS: Record<PortoAudioParams['motor'], { pitch: number; bright: number; level: number; chug: number }> = {
-  scooter: { pitch: 1, bright: 1, level: 1, chug: 1 },
-  car: { pitch: 1.12, bright: 0.72, level: 0.8, chug: 0.35 },
-  sport: { pitch: 1.75, bright: 1.7, level: 1, chug: 0.5 },
-  truck: { pitch: 0.62, bright: 0.6, level: 1.35, chug: 1.1 },
-  none: { pitch: 1, bright: 1, level: 0, chug: 0 },
+/**
+ * Each of Porto's motors: a two-stroke Vespa's buzz, a taxi's four, a V10's roar, a superbike's howl, a diesel's rumble.
+ * `wave` and `harm` are the two voices of the exhaust and how far apart they sing; `revs` is how much the note climbs with speed.
+ */
+const MOTORS: Record<PortoAudioParams['motor'], { pitch: number; bright: number; level: number; chug: number; wave: OscillatorType; top: OscillatorType; harm: number; revs: number }> = {
+  scooter: { pitch: 1.18, bright: 1.25, level: 1, chug: 1.15, wave: 'square', top: 'triangle', harm: 2.005, revs: 1 },
+  car: { pitch: 1.1, bright: 0.72, level: 0.8, chug: 0.35, wave: 'sawtooth', top: 'triangle', harm: 2.005, revs: 1 },
+  sport: { pitch: 1.5, bright: 1.6, level: 1.12, chug: 0.6, wave: 'sawtooth', top: 'sawtooth', harm: 2.52, revs: 1.5 },
+  bike: { pitch: 2.25, bright: 2.3, level: 0.95, chug: 0.2, wave: 'sawtooth', top: 'square', harm: 2.01, revs: 2.1 },
+  truck: { pitch: 0.56, bright: 0.55, level: 1.4, chug: 1.5, wave: 'sawtooth', top: 'triangle', harm: 1.5, revs: 0.7 },
+  none: { pitch: 1, bright: 1, level: 0, chug: 0, wave: 'sawtooth', top: 'triangle', harm: 2.005, revs: 1 },
 };
 
 export interface NazareAudioParams {
@@ -74,6 +82,9 @@ interface PortoGraph extends LoopGraph {
   droneB: OscillatorNode;
   droneGain: GainNode;
   sirenGain: GainNode;
+  sirenPan: StereoPannerNode | null;
+  squealFilter: BiquadFilterNode;
+  squealGain: GainNode;
 }
 
 interface NazareGraph extends LoopGraph {
@@ -245,9 +256,11 @@ export class SoundEngine {
       const motor = MOTORS[params.motor];
 
       // Motor: CVT-style — revs jump with throttle, then climb with road speed.
-      const hz = (34 + 46 * Math.pow(speed, 0.8) + 20 * throttle) * motor.pitch;
+      const hz = (34 + 46 * motor.revs * Math.pow(speed, 0.8) + 20 * throttle) * motor.pitch;
+      if (g.motorA.type !== motor.wave) g.motorA.type = motor.wave;
+      if (g.motorB.type !== motor.top) g.motorB.type = motor.top;
       g.motorA.frequency.setTargetAtTime(hz, now, SMOOTH);
-      g.motorB.frequency.setTargetAtTime(hz * 2.005, now, SMOOTH);
+      g.motorB.frequency.setTargetAtTime(hz * motor.harm, now, SMOOTH);
       g.motorSub.frequency.setTargetAtTime(hz * 0.5, now, SMOOTH);
       g.motorFilter.frequency.setTargetAtTime((280 + 760 * throttle + 420 * speed) * motor.bright, now, SMOOTH);
       const motorLevel = riding * motor.level * (0.085 + 0.075 * throttle + 0.04 * Math.min(speed, 1));
@@ -282,6 +295,13 @@ export class SoundEngine {
 
       // Police siren: quiet even right behind you, gone when they are.
       g.sirenGain.gain.setTargetAtTime(0.045 * clamp01(params.siren) ** 1.5, now, 0.25);
+      const pan = params.sirenPan ?? 0;
+      g.sirenPan?.pan.setTargetAtTime(Number.isFinite(pan) ? Math.max(-1, Math.min(1, pan)) * 0.85 : 0, now, 0.18);
+
+      // Tyres letting go: a howl that rises with how far the car is sideways.
+      const squeal = riding * clamp01(params.squeal ?? 0);
+      g.squealGain.gain.setTargetAtTime(squeal > 0.02 ? 0.035 + 0.075 * squeal : 0, now, squeal > 0.02 ? 0.05 : 0.12);
+      g.squealFilter.frequency.setTargetAtTime(1250 + 900 * squeal + 180 * Math.min(speed, 1), now, 0.08);
     });
   }
 
@@ -343,17 +363,18 @@ export class SoundEngine {
     });
   }
 
-  /** Arcade gunshot: a dry crack, a low thump and a little street echo. */
-  playGunshot(kind: 'pistol' | 'smg'): void {
+  /** A gunshot in a stone street: a dry crack, a low thump and the echo off the houses. `level` 0..1 for one fired further off. */
+  playGunshot(kind: 'pistol' | 'smg', level = 1): void {
     this.oneShot((ctx, out) => {
       const t0 = ctx.currentTime + 0.003;
       const heavy = kind === 'pistol';
+      const loud = clamp01(level);
       this.noiseBurst({
         brown: false,
         at: t0,
         attack: 0.001,
         decay: heavy ? 0.13 : 0.07,
-        gain: heavy ? 0.3 : 0.17,
+        gain: (heavy ? 0.3 : 0.17) * loud,
         filterType: 'lowpass',
         freq: heavy ? 5200 : 6400,
         freqTo: 700,
@@ -368,10 +389,35 @@ export class SoundEngine {
         at: t0,
         attack: 0.001,
         decay: heavy ? 0.12 : 0.06,
-        gain: heavy ? 0.3 : 0.15,
+        gain: (heavy ? 0.3 : 0.15) * loud,
         dest: out,
         echo: heavy,
       });
+    });
+  }
+
+  /** A magazine out, a magazine in, and the slide let go. */
+  playReload(): void {
+    this.oneShot((ctx, out) => {
+      const t0 = ctx.currentTime + 0.004;
+      const clicks: ReadonlyArray<readonly [at: number, freq: number, gain: number]> = [
+        [0, 2400, 0.07],
+        [0.34, 1500, 0.09],
+        [0.58, 3100, 0.1],
+      ];
+      for (const [at, freq, gain] of clicks) {
+        this.noiseBurst({ brown: false, at: t0 + at, attack: 0.001, decay: 0.035, gain, filterType: 'bandpass', q: 2.4, freq, dest: out });
+        this.tone({ type: 'triangle', freq: freq * 0.32, at: t0 + at, attack: 0.001, decay: 0.03, gain: gain * 0.6, dest: out });
+      }
+    });
+  }
+
+  /** A tyre shot out: the bang, then the air leaving. */
+  playTyreBurst(): void {
+    this.oneShot((ctx, out) => {
+      const t0 = ctx.currentTime + 0.003;
+      this.tone({ type: 'sine', freq: 170, glideTo: 60, glideTime: 0.09, at: t0, attack: 0.001, decay: 0.16, gain: 0.3, dest: out });
+      this.noiseBurst({ brown: false, at: t0, attack: 0.002, decay: 0.5, gain: 0.12, filterType: 'bandpass', q: 0.8, freq: 2600, freqTo: 900, sweepTime: 0.45, dest: out });
     });
   }
 
@@ -1287,11 +1333,27 @@ export class SoundEngine {
     sirenDepth.connect(siren.frequency);
     siren.connect(sirenFilter);
     sirenFilter.connect(sirenGain);
-    sirenGain.connect(out);
+    // Heard from the side it comes from, where the browser can place a sound at all.
+    const sirenPan = typeof ctx.createStereoPanner === 'function' ? ctx.createStereoPanner() : null;
+    if (sirenPan) {
+      sirenGain.connect(sirenPan);
+      sirenPan.connect(out);
+    } else {
+      sirenGain.connect(out);
+    }
+
+    // --- tyres sliding: a narrow band of noise, sung rather than hissed ---
+    const squealNoise = this.noiseSource(false);
+    const squealFilter = this.filter('bandpass', 1500, 9);
+    const squealGain = this.gain(0);
+    squealNoise.connect(squealFilter);
+    squealFilter.connect(squealGain);
+    squealGain.connect(out);
 
     const sources: AudioScheduledSourceNode[] = [
       siren,
       sirenSweep,
+      squealNoise,
       motorA,
       motorB,
       motorSub,
@@ -1333,6 +1395,9 @@ export class SoundEngine {
         sirenDepth,
         sirenFilter,
         sirenGain,
+        squealFilter,
+        squealGain,
+        ...(sirenPan ? [sirenPan] : []),
       ],
       motorA,
       motorB,
@@ -1350,6 +1415,9 @@ export class SoundEngine {
       droneB,
       droneGain,
       sirenGain,
+      sirenPan,
+      squealFilter,
+      squealGain,
     };
   }
 

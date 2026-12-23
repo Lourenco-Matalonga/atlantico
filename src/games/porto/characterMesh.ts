@@ -46,6 +46,8 @@ export interface CharacterMotion {
   aim: number;
   /** Handlebar position, -1..1. */
   steer: number;
+  /** Sights up and held there, both hands on the weapon. */
+  aiming?: boolean;
 }
 
 const pairOf = (): readonly [left: THREE.Group, right: THREE.Group] => [new THREE.Group(), new THREE.Group()];
@@ -59,6 +61,8 @@ export class CharacterMesh {
   private readonly hips = new THREE.Group();
   private readonly torso = new THREE.Group();
   private readonly head = new THREE.Group();
+  private raised = 0;
+  private braced = 0;
   private readonly arms = pairOf();
   private readonly forearms = pairOf();
   private readonly thighs = pairOf();
@@ -102,7 +106,7 @@ export class CharacterMesh {
     }
     this.grip.position.set(0, -BODY.forearmM - 0.055, 0.008);
     this.forearms[1].add(this.grip);
-    this.flash = new THREE.Mesh(new THREE.OctahedronGeometry(0.16), new THREE.MeshBasicMaterial({ color: '#ffe9a8', toneMapped: false }));
+    this.flash = muzzleFlash();
     this.flash.visible = false;
     this.grip.add(this.flash);
     this.wear(look);
@@ -167,24 +171,44 @@ export class CharacterMesh {
       this.grip.add(mesh);
     }
 
-    const aiming = m.sinceShotS < 0.7;
+    const sighted = m.aiming === true && armed;
+    const aiming = sighted || m.sinceShotS < 0.7;
     const riding = m.stance !== 'foot';
-    const running = !riding && Math.abs(m.speedMs) > 3;
-    this.hold(riding || running || (aiming && !armed), riding || running || armed || aiming);
+    const running = !riding && !sighted && Math.abs(m.speedMs) > 3;
+    // The weapon comes up and goes down again over a few frames; it never jumps between the two.
+    this.raised = dt > 0 ? damp(this.raised, aiming ? 1 : 0, 16, dt) : aiming ? 1 : 0;
+    this.braced = dt > 0 ? damp(this.braced, sighted && !riding ? 1 : 0, 12, dt) : sighted && !riding ? 1 : 0;
+    this.hold(riding || running || (aiming && !armed) || this.braced > 0.5, riding || running || armed || aiming);
     if (aiming || (armed && !riding)) {
-      const lowered = aiming ? 0 : 0.5;
+      const lowered = 0.5 * (1 - this.raised);
       // On foot the whole body has already turned; in the saddle only the arm and shoulders can.
       const turn = riding ? clamp(-m.aim, -2.4, 2.4) : 0;
-      this.torso.rotation.y = turn * 0.3;
-      const [, right] = this.arms;
+      // Each shot throws the muzzle up and the shoulder back; both settle before the next.
+      const kick = armed ? Math.max(0, 1 - m.sinceShotS * 9) : 0;
+      this.torso.rotation.y = turn * 0.3 - this.braced * 0.38;
+      this.torso.rotation.x -= kick * 0.025;
+      const [left, right] = this.arms;
       const punch = !armed ? Math.max(0, 1 - m.sinceShotS * 4) : 0;
-      right.rotation.set(-Math.PI / 2 + lowered - this.torso.rotation.x - (armed ? 0 : 0.1), turn * 0.7, 0, 'YXZ');
-      this.forearms[1].rotation.x = armed ? -0.05 : -1.5 * (1 - punch);
+      right.rotation.set(-Math.PI / 2 + lowered - this.torso.rotation.x - (armed ? 0 : 0.1) - kick * 0.13, turn * 0.7 + this.braced * 0.34, 0, 'YXZ');
+      this.forearms[1].rotation.x = armed ? -0.05 - this.braced * 0.12 : -1.5 * (1 - punch);
+      if (this.braced > 0.01) {
+        // The other hand comes across to the weapon: a square, two-handed hold with the shoulders turned into it.
+        const across = this.braced;
+        left.rotation.set(mix(left.rotation.x, -Math.PI / 2 + 0.2 - this.torso.rotation.x - kick * 0.1, across), mix(left.rotation.y, -0.62, across), mix(left.rotation.z, 0, across), 'YXZ');
+        this.forearms[0].rotation.x = mix(this.forearms[0].rotation.x, m.gear === 'pistol' ? -0.42 : -0.72, across);
+        this.head.rotation.y = mix(this.head.rotation.y, 0.3, across);
+      }
     }
     this.flash.visible = armed && m.sinceShotS < 0.05;
     if (this.flash.visible) {
-      this.flash.position.set(0, m.gear === 'pistol' ? -0.24 : -0.4, 0.05);
-      this.flash.scale.setScalar(m.gear === 'emp' ? 1.7 : 0.8 + (m.distanceM % 0.4));
+      // No two alike: each shot turns the burst about the barrel and makes it a little longer or shorter.
+      const shot = Math.abs(Math.sin(m.distanceM * 12.9898 + m.sinceShotS * 78.233 + this.raised * 37.7)) * 43758.5453;
+      const odd = shot - Math.floor(shot);
+      this.flash.position.set(0, MUZZLE_M[m.gear], 0.045);
+      this.flash.rotation.y = odd * Math.PI;
+      const size = m.gear === 'emp' ? 1.5 : m.gear === 'smg' ? 0.85 : 1;
+      this.flash.scale.set(size, size * (0.75 + odd * 0.6), size);
+      (this.flash.material as THREE.MeshBasicMaterial).color.set(m.gear === 'emp' ? '#7fe9ff' : '#ffffff');
     }
   }
 
@@ -459,28 +483,127 @@ function peak(): THREE.BufferGeometry {
   return moon;
 }
 
-/** Weapons point down the forearm (-y), so a raised arm aims them. */
+/**
+ * The burst at the muzzle: a small star across the bore and two crossed tongues of flame along it, all of them only light added to
+ * what is behind. A hand's length, as a real one is, so it reads as a flash and not as a thing held in front of the gun.
+ */
+function muzzleFlash(): THREE.Mesh {
+  // Worked out point by point rather than painted on a canvas: a figure can be built where there is no page to paint on.
+  const SIZE = 64;
+  const pixels = new Uint8Array(SIZE * SIZE * 4);
+  for (let y = 0; y < SIZE; y += 1) {
+    for (let x = 0; x < SIZE; x += 1) {
+      const dx = ((x + 0.5) / SIZE) * 2 - 1;
+      const dy = ((y + 0.5) / SIZE) * 2 - 1;
+      const r = Math.hypot(dx, dy);
+      const core = Math.exp(-r * r * 16);
+      const glow = Math.max(0, 1 - r) ** 2 * 0.3;
+      // Six thin rays, every other one shorter.
+      const turn = Math.atan2(dy, dx) - 0.31;
+      const reach = Math.cos(turn * 3) > 0 ? 0.96 : 0.7;
+      const ray = Math.abs(Math.cos(turn * 3)) ** 46 * Math.max(0, 1 - r / reach) * 0.85;
+      const light = Math.min(1, core + glow + ray);
+      const heat = Math.min(1, core * 1.6 + ray * 0.5);
+      pixels.set([255 * light, 255 * light * (0.6 + 0.4 * heat), 255 * light * (0.22 + 0.78 * heat), 255], (y * SIZE + x) * 4);
+    }
+  }
+  const burst = new THREE.DataTexture(pixels, SIZE, SIZE, THREE.RGBAFormat);
+  burst.colorSpace = THREE.SRGBColorSpace;
+  burst.magFilter = burst.minFilter = THREE.LinearFilter;
+  burst.needsUpdate = true;
+  const star = new THREE.PlaneGeometry(0.2, 0.2).rotateX(Math.PI / 2).translate(0, -0.015, 0);
+  const tongue = new THREE.PlaneGeometry(0.1, 0.3).translate(0, -0.1, 0);
+  const cross = tongue.clone().rotateY(Math.PI / 2);
+  const geometry = mergeGeometries([star, tongue, cross]);
+  for (const part of [star, tongue, cross]) part.dispose();
+  const mesh = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial({ map: burst, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, toneMapped: false, fog: false }));
+  mesh.renderOrder = 5;
+  return mesh;
+}
+
+/** How far down the forearm each muzzle is: where its flash goes. */
+const MUZZLE_M: Record<GearId, number> = { unarmed: 0, pistol: -0.215, smg: -0.385, emp: -0.36 };
+
+function mix(from: number, to: number, share: number): number {
+  return from + (to - from) * share;
+}
+
+/**
+ * Weapons point down the forearm (-y), so a raised arm aims them; +z is the top of the gun and the grip hangs towards -z.
+ * Built to be read at arm's length in first person: slides, sights, guards and magazines are separate parts.
+ */
 export function buildWeapon(gear: GearId): THREE.Group {
   const b = new GeoBatch();
-  const steel = '#2a2d33';
+  const steel = '#24272c';
+  const polymer = '#131417';
+  const worn = '#3a3e45';
+  /** A part given as length along the barrel, height and width, placed by how far forward and how high it is. */
+  const part = (material: string, [long, high, wide]: readonly [number, number, number], forward: number, up: number, color: string, rake = 0): void => {
+    b.add(material, new THREE.BoxGeometry(wide, long, high), [0, -forward, up], color, [rake, 0, 0]);
+  };
+  const tube = (material: string, radius: number, long: number, forward: number, up: number, color: string, sides = 12): void => {
+    b.cylinder(material, [radius, radius, long], [0, -forward, up], color, sides);
+  };
+  /** Grip with a baseplate, raked back like a hand holds it, and the guard round the trigger. */
+  const grip = (wide: number, long: number): void => {
+    part('polymer', [0.048, long, wide], -0.012, -0.036, polymer, 0.22);
+    part('gloss', [0.052, 0.008, wide + 0.004], -0.022, -0.036 - long / 2, steel, 0.22);
+    part('polymer', [0.05, 0.005, 0.008], 0.048, -0.022, polymer);
+    part('polymer', [0.005, 0.03, 0.008], 0.072, -0.008, polymer);
+    part('gloss', [0.006, 0.02, 0.005], 0.04, -0.006, worn, -0.35);
+  };
+
   if (gear === 'pistol') {
-    b.box('gloss', [0.032, 0.2, 0.045], [0, -0.09, 0.035], steel);
-    b.box('gloss', [0.03, 0.05, 0.11], [0, 0, 0.0], '#17181b');
+    // A service nine: steel slide over a polymer frame.
+    part('gloss', [0.186, 0.028, 0.027], 0.086, 0.046, steel);
+    part('gloss', [0.19, 0.004, 0.019], 0.086, 0.062, worn);
+    for (let k = 0; k < 6; k += 1) part('polymer', [0.004, 0.022, 0.0285], -0.002 + k * 0.008, 0.046, '#0c0d0f');
+    part('polymer', [0.034, 0.012, 0.0275], 0.11, 0.05, '#0a0a0b');
+    tube('polymer', 0.0065, 0.012, 0.182, 0.047, '#050505');
+    part('polymer', [0.15, 0.02, 0.026], 0.076, 0.024, polymer);
+    part('polymer', [0.05, 0.007, 0.022], 0.135, 0.012, '#0c0d0f');
+    part('gloss', [0.005, 0.007, 0.004], 0.172, 0.0655, '#d8d8d2');
+    for (const x of [-0.007, 0.007]) b.box('gloss', [0.005, 0.006, 0.007], [x, 0.004, 0.0655], '#0c0d0f');
+    grip(0.028, 0.095);
   } else if (gear === 'smg') {
-    b.box('gloss', [0.045, 0.3, 0.07], [0, -0.1, 0.04], steel);
-    b.cylinder('gloss', [0.014, 0.014, 0.12], [0, -0.31, 0.05], '#17181b', 8);
-    b.box('gloss', [0.03, 0.05, 0.2], [0, -0.12, -0.06], '#17181b');
-    b.box('gloss', [0.03, 0.05, 0.11], [0, 0.0, 0.0], '#17181b');
+    // A compact machine pistol: boxy receiver, stick magazine ahead of the guard, stub of a stock.
+    part('gloss', [0.25, 0.056, 0.04], 0.1, 0.048, steel);
+    part('polymer', [0.21, 0.008, 0.022], 0.1, 0.08, '#0c0d0f');
+    for (let k = 0; k < 9; k += 1) part('gloss', [0.008, 0.005, 0.024], 0.012 + k * 0.022, 0.0855, worn);
+    part('polymer', [0.11, 0.05, 0.046], 0.19, 0.044, polymer);
+    for (let k = 0; k < 3; k += 1) part('polymer', [0.022, 0.012, 0.048], 0.158 + k * 0.03, 0.05, '#050505');
+    tube('gloss', 0.017, 0.07, 0.275, 0.05, steel, 14);
+    tube('gloss', 0.021, 0.036, 0.33, 0.05, worn, 14);
+    tube('polymer', 0.009, 0.01, 0.35, 0.05, '#050505');
+    part('polymer', [0.036, 0.16, 0.024], 0.125, -0.06, '#0e0f11', -0.12);
+    part('gloss', [0.04, 0.008, 0.027], 0.135, -0.141, steel, -0.12);
+    part('polymer', [0.03, 0.07, 0.028], 0.215, -0.012, polymer, -0.1);
+    part('gloss', [0.012, 0.016, 0.006], 0.215, 0.097, steel);
+    for (const x of [-0.009, 0.009]) b.box('gloss', [0.004, 0.01, 0.014], [x, 0.005, 0.094], steel);
+    b.cylinder('gloss', [0.006, 0.006, 0.03], [0.03, -0.13, 0.062], worn, 8, [0, 0, Math.PI / 2]);
+    part('gloss', [0.07, 0.036, 0.03], -0.05, 0.05, steel);
+    part('polymer', [0.012, 0.07, 0.034], -0.088, 0.04, polymer);
+    grip(0.03, 0.1);
   } else {
-    b.cylinder('gloss', [0.05, 0.042, 0.3], [0, -0.12, 0.04], '#e8ecf0', 14);
-    for (const y of [-0.05, -0.14, -0.23]) b.add('glow', new THREE.TorusGeometry(0.054, 0.01, 6, 18).rotateX(Math.PI / 2), [0, y, 0.04], '#47e4ff');
-    b.add('glow', ellipsoid(0.034, 0.034, 0.034, 10), [0, -0.29, 0.04], '#ffd76a');
-    b.box('gloss', [0.03, 0.05, 0.11], [0, 0.0, 0.0], '#17181b');
+    // A pulse emitter: capacitor block and coils round a ceramic barrel, a dish at the mouth.
+    part('gloss', [0.2, 0.064, 0.058], 0.085, 0.05, '#2b2f35');
+    part('polymer', [0.13, 0.03, 0.05], 0.06, 0.094, '#16181b');
+    for (let k = 0; k < 4; k += 1) part('glow', [0.018, 0.006, 0.03], 0.02 + k * 0.028, 0.111, '#47e4ff');
+    tube('gloss', 0.03, 0.17, 0.25, 0.05, '#c9ced4', 16);
+    for (const forward of [0.19, 0.235, 0.28]) b.add('glow', new THREE.TorusGeometry(0.036, 0.007, 6, 20).rotateX(Math.PI / 2), [0, -forward, 0.05], '#47e4ff');
+    b.add('gloss', new THREE.CylinderGeometry(0.03, 0.056, 0.03, 18, 1, true), [0, -0.345, 0.05], '#2b2f35');
+    b.add('glow', ellipsoid(0.022, 0.012, 0.022, 10), [0, -0.338, 0.05], '#bff6ff');
+    part('polymer', [0.03, 0.07, 0.03], 0.19, -0.008, polymer, -0.1);
+    part('gloss', [0.06, 0.03, 0.03], -0.04, 0.05, '#2b2f35');
+    grip(0.03, 0.1);
   }
-  return b.build({
-    gloss: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.35, metalness: 0.4 }),
+  const weapon = b.build({
+    gloss: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.34, metalness: 0.72 }),
+    polymer: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.78, metalness: 0.05 }),
     glow: new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: false }),
   });
+  for (const mesh of weapon.children) mesh.castShadow = true;
+  return weapon;
 }
 
 function shade(color: string, factor: number): string {

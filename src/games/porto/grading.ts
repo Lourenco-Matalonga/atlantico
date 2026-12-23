@@ -36,14 +36,19 @@ const EARTHWORK_M = 6;
 /** Streets run on into the next tile, which sees them differently; both leave them on the natural ground at the seam. */
 const SEAM_M = 24;
 
+/** A height some point of a street must keep, and how firmly: 1 = exactly, 0 = not at all. Null = free. */
+export type Pin = (at: Point) => { levelM: number; hold: number } | null;
+
 /**
  * Level the streets of a tile along their length.
  *
  * Streets that meet share their height there. Wherever a stretch is too steep the climb is spread over
  * the streets on either side of it, cutting into the top of the slope and filling its foot; wide
  * streets give way less than lanes do.
+ *
+ * @param pin where streets must keep a given height, as at the end of a bridge
  */
-export function gradeStreets(streets: readonly LocalStreet[], natural: Ground, bounds: Rect): Profile[] {
+export function gradeStreets(streets: readonly LocalStreet[], natural: Ground, bounds: Rect, pin?: Pin): Profile[] {
   const nodes: { at: Point; natural: number; mass: number; loose: number }[] = [];
   const cells = new Map<string, number[]>();
   const nodeAt = (at: Point, mass: number): number => {
@@ -59,7 +64,11 @@ export function gradeStreets(streets: readonly LocalStreet[], natural: Ground, b
       }
     }
     const inside = Math.min(at[0] - bounds.x0, bounds.x1 - at[0], at[1] - bounds.z0, bounds.z1 - at[1]);
-    nodes.push({ at, natural: natural.at(...at), mass, loose: Math.min(1, Math.max(0, inside / SEAM_M)) });
+    const ground = natural.at(...at);
+    const held = pin?.(at) ?? null;
+    // Held to a bridge: the street starts at the deck's height there and may not be argued out of it.
+    const level = held ? ground + (held.levelM - ground) * held.hold : ground;
+    nodes.push({ at, natural: level, mass, loose: Math.min(1, Math.max(0, inside / SEAM_M)) * (1 - (held?.hold ?? 0)) });
     const key = `${cx}/${cz}`;
     const cell = cells.get(key);
     if (cell) cell.push(nodes.length - 1);
@@ -177,8 +186,15 @@ export class GradedGround implements Ground {
 
 const smooth = (t: number): number => t * t * (3 - 2 * t);
 
-/** @param profiles from `gradeStreets`, one for each street */
-export function gradeGround(streets: readonly LocalStreet[], profiles: readonly Profile[], rect: Rect, cells: number, natural: Ground): GradedGround {
+/** The most a floor lifts the ground it is given. */
+const FLOOR_REACH_M = 2.5;
+
+/**
+ * @param profiles from `gradeStreets`, one for each street
+ * @param ceiling the highest the ground may stand at a point, as under a bridge deck; Infinity elsewhere
+ * @param floor the lowest it may lie, as in the mouth of one; -Infinity elsewhere
+ */
+export function gradeGround(streets: readonly LocalStreet[], profiles: readonly Profile[], rect: Rect, cells: number, natural: Ground, ceiling?: (x: number, z: number) => number, floor?: (x: number, z: number) => number): GradedGround {
   const stepX = (rect.x1 - rect.x0) / cells;
   const stepZ = (rect.z1 - rect.z0) / cells;
   const margin = Math.ceil(MARGIN_M / Math.min(stepX, stepZ));
@@ -221,8 +237,15 @@ export function gradeGround(streets: readonly LocalStreet[], profiles: readonly 
   for (let j = 0; j < side; j += 1) {
     for (let i = 0; i < side; i += 1) {
       const node = j * side + i;
-      const ground = natural.at(left + i * stepX, top + j * stepZ);
-      heights[node] = weight[node]! > 0 ? ground + (total[node]! / weight[node]! - ground) * (1 - smooth(beyond[node]! / SHOULDER_M)) : ground;
+      const [x, z] = [left + i * stepX, top + j * stepZ];
+      const ground = natural.at(x, z);
+      const built = weight[node]! > 0 ? ground + (total[node]! / weight[node]! - ground) * (1 - smooth(beyond[node]! / SHOULDER_M)) : ground;
+      // A street cut off at an abutment would otherwise carry its road bed on under the deck, and up through it;
+      // and the open ground of an abutment is level with its deck until here, where the bed is cut into it.
+      const capped = ceiling ? Math.min(built, ceiling(x, z)) : built;
+      // The floor mends what a street's verges took away; it does not raise an abutment where the hill never came.
+      const least = floor ? floor(x, z) : -Infinity;
+      heights[node] = least > capped && least - capped < FLOOR_REACH_M ? least : capped;
     }
   }
   return new GradedGround(heights, rect, cells, margin, natural);

@@ -17,6 +17,10 @@ export interface World {
   walkerAhead?(at: LngLat, headingDeg: number, lookM: number): number | null;
   /** Knock over whoever a moving vehicle has just run into. */
   strike?(kind: VehicleId, pose: Readonly<GeoScooterState>): { at: LngLat; elevationM: number }[];
+  /** Is anybody on foot within `withinM` of a spot, to see or hear what happens there? */
+  witness?(at: LngLat, withinM: number): boolean;
+  /** Is the road here paved with granite setts rather than asphalt? */
+  cobbled?(at: LngLat): boolean;
   roads: RoadNetwork;
   /** Streets for people alone. */
   walks?: RoadNetwork;

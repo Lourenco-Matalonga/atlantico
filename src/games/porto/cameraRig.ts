@@ -52,16 +52,23 @@ interface RideRig {
   onFoot: boolean;
 }
 
-export type RigId = RideCamera | `foot-${RideCamera}`;
+export type RigId = RideCamera | `foot-${RideCamera}` | 'foot-aim';
 
 const RIDE_RIGS: Record<RigId, RideRig> = {
-  chase: { pitch: 77, near: 5.6, far: 8.4, leadNear: 1, leadFar: 3, fullSpeedMs: 85 / 3.6, onFoot: false },
+  // Flat out the eye falls back from the car faster than its aim runs ahead of it, or the car slides off the bottom of the picture.
+  chase: { pitch: 77, near: 5.6, far: 8.6, leadNear: 1, leadFar: 1.7, fullSpeedMs: 85 / 3.6, onFoot: false },
   fpv: { pitch: 84, near: 2, far: 2, leadNear: 0, leadFar: 0, fullSpeedMs: 85 / 3.6, onFoot: false },
   wide: { pitch: 66, near: 40, far: 62, leadNear: 6, leadFar: 20, fullSpeedMs: 85 / 3.6, onFoot: false },
   'foot-chase': { pitch: 80, near: 4, far: 5, leadNear: 0.4, leadFar: 0.9, fullSpeedMs: 8, onFoot: true },
   'foot-fpv': { pitch: 88, near: 2, far: 2, leadNear: 0, leadFar: 0, fullSpeedMs: 8, onFoot: true },
   'foot-wide': { pitch: 64, near: 26, far: 30, leadNear: 2, leadFar: 4, fullSpeedMs: 8, onFoot: true },
+  // Down the sights: close in over the right shoulder, looking where the barrel points.
+  'foot-aim': { pitch: 85, near: 2.25, far: 2.25, leadNear: 1.1, leadFar: 1.1, fullSpeedMs: 8, onFoot: true },
 };
+
+/** Over the shoulder the camera stands this far to the player's right, and looks from this high. */
+const SHOULDER_M = 0.62;
+const SHOULDER_HEIGHT_M = 1.52;
 
 /** Furthest the chase camera stretches past its normal reach in the fastest vehicles. */
 const OVERSPEED = 1.5;
@@ -92,6 +99,8 @@ export class RideCameraRig {
   /** What is left of the last blow, 0..1, and how long ago it landed. */
   private shock = 0;
   private shockS = 0;
+  /** The muzzle climbing after a shot, degrees still to come down. */
+  private recoil = 0;
 
   /** Compass bearing the player looks along. */
   get viewBearing(): number {
@@ -104,8 +113,15 @@ export class RideCameraRig {
     this.speed = 0;
     this.reach = 1;
     this.shock = 0;
+    this.recoil = 0;
     this.orbitBearing = 0;
     this.orbitPitch = 0;
+  }
+
+  /** A shot went off: the view climbs with the barrel and settles again by itself. */
+  kick(degrees: number): void {
+    this.recoil = Math.min(9, this.recoil + degrees);
+    this.orbitBearing += (Math.random() - 0.5) * degrees * 0.35;
   }
 
   /** Something hit the player, or the other way round. @param strength 0..1 */
@@ -129,7 +145,9 @@ export class RideCameraRig {
    * @param sightline how far the view is clear of buildings
    */
   follow(state: Readonly<GeoScooterState>, camera: RigId, dt: number, subject: Subject, groundAt: (at: LngLat) => number | null, sightline: Sightline | null = null): CameraPose {
-    return this.shaken(this.steady(state, camera, dt, subject, groundAt, sightline), dt);
+    this.recoil = damp(this.recoil, 0, 7.5, dt);
+    const steady = this.steady(state, camera, dt, subject, groundAt, sightline);
+    return this.shaken(this.recoil > 0.01 ? { ...steady, pitch: steady.pitch + this.recoil } : steady, dt);
   }
 
   private steady(state: Readonly<GeoScooterState>, camera: RigId, dt: number, subject: Subject, groundAt: (at: LngLat) => number | null, sightline: Sightline | null): CameraPose {
@@ -142,7 +160,7 @@ export class RideCameraRig {
       this.bearing = this.viewBearing;
       this.orbitBearing = 0;
       // Swing round gently behind someone walking sideways; let them run towards the camera.
-      turnRate = firstPerson ? 0 : Math.min(speed / 3, 1) * 1.3 * Math.abs(Math.sin(bearingDelta(this.bearing, state.bearingDeg) * DEG));
+      turnRate = firstPerson || camera === 'foot-aim' ? 0 : Math.min(speed / 3, 1) * 1.3 * Math.abs(Math.sin(bearingDelta(this.bearing, state.bearingDeg) * DEG));
     } else if (speed > 1.5) {
       this.orbitBearing = damp(this.orbitBearing, 0, 1.4, dt);
       this.orbitPitch = damp(this.orbitPitch, 0, 1.4, dt);
@@ -155,10 +173,12 @@ export class RideCameraRig {
     const fullDistance = length + rig.near + (rig.far - rig.near) * this.speed;
     const lead = rig.leadNear + (rig.leadFar - rig.leadNear) * this.speed;
     // Over the roof of a van rather than into its back doors.
-    const altitudeM = state.elevationM + TARGET_HEIGHT_M + Math.max(0, length - 2.4) * 1.1 + state.grade * lead * 0.6;
-    const [lng, lat] = travel([state.lng, state.lat], this.bearing, lead);
+    const aiming = camera === 'foot-aim';
+    const altitudeM = state.elevationM + state.hopHeight * (aiming ? 1 : 0) + (aiming ? SHOULDER_HEIGHT_M : TARGET_HEIGHT_M) + Math.max(0, length - 2.4) * 1.1 + state.grade * lead * 0.6;
+    const ahead = travel([state.lng, state.lat], this.bearing, lead);
+    const [lng, lat] = aiming ? travel(ahead, bearing + 90, SHOULDER_M) : ahead;
 
-    let pitch = clamp(rig.pitch + (Math.atan(state.grade) / DEG) * 0.6 + this.orbitPitch, 35, 84);
+    let pitch = clamp(rig.pitch + (Math.atan(state.grade) / DEG) * 0.6 + this.orbitPitch * (aiming ? 1.6 : 1), 35, aiming ? 112 : 84);
     // Between tall houses the wide view climbs until it can see down into the street.
     if (sightline && (camera === 'wide' || camera === 'foot-wide')) {
       const sees = (degrees: number): boolean => {
@@ -170,13 +190,13 @@ export class RideCameraRig {
     }
     // Narrow streets: come in closer rather than look through a house.
     let free = 1;
-    if (sightline && (camera === 'chase' || camera === 'foot-chase')) {
+    if (sightline && (camera === 'chase' || camera === 'foot-chase' || aiming)) {
       const back = fullDistance * Math.sin(pitch * DEG);
       const height = altitudeM - state.elevationM;
       const eye = travel([lng, lat], bearing, -back);
       const clear = sightline([state.lng, state.lat], eye, height, height + fullDistance * Math.cos(pitch * DEG));
       const wanted = metersBetween([state.lng, state.lat], eye);
-      if (clear < wanted) free = clamp((back - (wanted - clear) - 0.45) / back, (rig.onFoot ? CLOSEST_ON_FOOT_M : CLOSEST_EYE_M) / fullDistance, 1);
+      if (clear < wanted) free = clamp((back - (wanted - clear) - 0.45) / back, (aiming ? 0.9 : rig.onFoot ? CLOSEST_ON_FOOT_M : CLOSEST_EYE_M) / fullDistance, 1);
     }
     this.reach = damp(this.reach, free, free < this.reach ? 14 : 1.8, dt);
     const distanceM = fullDistance * this.reach;

@@ -160,76 +160,204 @@
   pointer-events: none;
 }
 
-.porto-dash {
+/* Down the sights: four ticks that open as the weapon climbs. */
+.porto-sights {
+  --gap: calc(5px + var(--bloom, 0) * 24px);
+  position: absolute;
+  z-index: 21;
+  top: 50%;
+  left: 50%;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+  transition: opacity 0.15s ease;
+}
+
+.porto-sights::before {
+  content: '';
+  position: absolute;
+  width: 2px;
+  height: 2px;
+  translate: -50% -50%;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 0.6);
+}
+
+.porto-sights i {
+  position: absolute;
+  background: var(--p-porcelain);
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 0.55);
+}
+
+.porto-sights i:nth-child(1),
+.porto-sights i:nth-child(2) {
+  left: -1px;
+  width: 2px;
+  height: 9px;
+}
+
+.porto-sights i:nth-child(3),
+.porto-sights i:nth-child(4) {
+  top: -1px;
+  width: 9px;
+  height: 2px;
+}
+
+.porto-sights i:nth-child(1) {
+  bottom: var(--gap);
+}
+
+.porto-sights i:nth-child(2) {
+  top: var(--gap);
+}
+
+.porto-sights i:nth-child(3) {
+  right: var(--gap);
+}
+
+.porto-sights i:nth-child(4) {
+  left: var(--gap);
+}
+
+.porto-sights[data-reloading] {
+  opacity: 0.35;
+}
+
+/* Radar and telemetry ------------------------------------------------------------- */
+
+.porto-corner {
+  --p-radar: 184px;
   position: absolute;
   z-index: 24;
   left: calc(var(--p-safe-left) + 18px);
   bottom: calc(var(--p-safe-bottom) + 18px);
   display: flex;
-  align-items: center;
-  gap: 18px;
-  padding: 9px 16px;
-  border-radius: 18px;
+  align-items: flex-end;
+  gap: 14px;
   pointer-events: none;
 }
 
-.porto-dash__speed {
+.porto-radar {
+  flex: none;
+  width: var(--p-radar);
+  height: var(--p-radar);
+  border-radius: 50%;
+  box-shadow:
+    0 16px 34px -14px rgb(0 0 0 / 0.9),
+    0 0 0 1px rgb(0 0 0 / 0.55);
+  transition: box-shadow 0.4s ease;
+}
+
+.porto-corner[data-wanted] .porto-radar {
+  box-shadow:
+    0 16px 34px -14px rgb(0 0 0 / 0.9),
+    0 0 0 1px rgb(0 0 0 / 0.55),
+    0 0 28px -4px rgb(255 77 61 / 0.5);
+}
+
+.porto-tele {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  padding-bottom: 4px;
+  color: var(--p-ink);
+  text-shadow:
+    0 1px 2px rgb(0 0 0 / 0.95),
+    0 0 14px rgb(0 0 0 / 0.6);
+}
+
+.porto-tele__speed {
   margin: 0;
-  min-width: 2.6ch;
-  font-size: 2.5rem;
-  line-height: 1;
+  font-size: 2.3rem;
+  line-height: 0.9;
   letter-spacing: -0.05em;
   transition: color 0.25s ease;
 }
 
-.porto-dash[data-boost] .porto-dash__speed {
+.porto-tele[data-boost] .porto-tele__speed {
   color: var(--p-gold);
 }
 
-.porto-dash__unit {
+.porto-tele__unit {
   margin-left: 6px;
-  font-size: 0.68rem;
-  letter-spacing: 0.02em;
+  font-size: 0.6rem;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
   color: var(--p-ink-soft);
 }
 
-.porto-dash__place {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 3px;
-  min-width: 0;
-  max-width: 260px;
+.porto-tele__place {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 250px;
+  margin: 0;
+  font: 700 0.8rem/1.2 'Plus Jakarta Sans', system-ui, sans-serif;
 }
 
-.porto-dash__ride,
-.porto-dash__height,
-.porto-dash__height .porto-num {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
+.porto-tele__place svg {
+  flex: none;
+  filter: drop-shadow(0 1px 2px rgb(0 0 0 / 0.9));
+}
+
+.porto-tele__street {
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.porto-dash__ride {
-  font-size: 0.84rem;
-  font-weight: 700;
-  line-height: 1.2;
+.porto-tele__bars {
+  display: grid;
+  gap: 4px;
+  width: 138px;
 }
 
-.porto-dash__height {
-  gap: 8px;
-  font-size: 0.74rem;
-  color: var(--p-ink-soft);
+.porto-bar {
+  --p-bar: #5fd38d;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--p-bar);
 }
 
-.porto-dash__ride svg {
+.porto-bar svg {
   flex: none;
+  filter: drop-shadow(0 1px 1px rgb(0 0 0 / 0.9));
 }
 
-.porto-dash__street,
-.porto-dash__district {
+.porto-bar__track {
+  flex: 1;
+  height: 5px;
+  border-radius: 3px;
+  background: rgb(4 7 10 / 0.62);
+  box-shadow: 0 0 0 1px rgb(247 244 236 / 0.18);
   overflow: hidden;
-  text-overflow: ellipsis;
+}
+
+.porto-bar__track i {
+  display: block;
+  height: 100%;
+  background: var(--p-bar);
+  transform-origin: left;
+  transition: scale 0.18s linear;
+}
+
+.porto-bar[data-tone='armor'] {
+  --p-bar: #6aa7ff;
+}
+
+.porto-bar[data-tone='stamina'] {
+  --p-bar: #e9e4d6;
+}
+
+.porto-bar[data-tone='car'] {
+  --p-bar: #f5bd60;
+}
+
+.porto-bar[data-low] {
+  --p-bar: #ff5a4a;
+  animation: porto-wanted 0.9s ease-in-out infinite;
 }
 
 /* Money and trouble ------------------------------------------------------------- */
@@ -248,21 +376,85 @@
 .porto-status__card {
   display: grid;
   justify-items: end;
-  gap: 5px;
-  padding: 8px 13px;
-  border-radius: 16px;
+  gap: 6px;
+  padding: 9px 13px;
+  border-radius: 14px;
+  transition:
+    border-color 0.3s ease,
+    box-shadow 0.3s ease;
+}
+
+/* Eyes on the player: the card burns and the stars flash. */
+.porto-status__card[data-wanted='seen'] {
+  border-color: rgb(255 77 61 / 0.75);
+  box-shadow:
+    0 0 0 1px rgb(255 77 61 / 0.35),
+    0 0 26px -6px rgb(255 77 61 / 0.65),
+    var(--p-shadow-float);
+}
+
+.porto-status__money {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
 }
 
 .porto-status__cash {
   font-size: 1.12rem;
   line-height: 1;
-  color: var(--p-seafoam);
+  color: #7fd9a8;
+}
+
+/* In the bag, not in the bank. */
+.porto-status__hot {
+  font-size: 0.82rem;
+  line-height: 1;
+  color: var(--p-gold);
+}
+
+.porto-status__ammo {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 0 3px;
+  border-top: 1px solid var(--p-line);
+  font-size: 0.86rem;
+  line-height: 1;
+  color: var(--p-ink);
+}
+
+.porto-status__ammo small {
+  font-size: 0.72em;
+  font-weight: 600;
+  color: var(--p-ink-mute);
+}
+
+.porto-status__ammo[data-low] .porto-num {
+  color: #ff8a7a;
+}
+
+.porto-status__gear {
+  font: 700 0.62rem/1 'Plus Jakarta Sans', system-ui, sans-serif;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--p-ink-soft);
+}
+
+.porto-status__reload {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: 2px;
+  background: var(--p-gold);
+  transform-origin: left;
 }
 
 .porto-stars {
   display: inline-flex;
   gap: 2px;
-  color: rgb(247 244 236 / 0.34);
+  color: rgb(247 244 236 / 0.3);
 }
 
 .porto-stars svg[data-on] {
@@ -270,13 +462,19 @@
   fill: currentcolor;
 }
 
-.porto-stars[data-wanted] svg[data-on] {
-  animation: porto-wanted 1.5s ease-in-out infinite;
+/* In their sights: the row flashes as one, so a glance still counts the stars. */
+.porto-status__card[data-wanted='seen'] .porto-stars {
+  animation: porto-sighted 0.5s steps(2, jump-none) infinite;
 }
 
-/* Losing them: the stars fade while the bar below runs full. */
-.porto-stars[data-escaping] svg[data-on] {
-  color: var(--p-porcelain);
+.porto-status__card[data-wanted='seen'] .porto-stars svg[data-on] {
+  color: #ffd27a;
+}
+
+/* Losing them: the stars dim while the bar below runs out. */
+.porto-status__card[data-wanted='hunted'] .porto-stars svg[data-on] {
+  color: rgb(247 244 236 / 0.6);
+  animation: porto-wanted 1.6s ease-in-out infinite;
 }
 
 .porto-status__escape {
@@ -290,9 +488,15 @@
 .porto-status__escape i {
   display: block;
   height: 100%;
-  background: var(--p-seafoam);
+  background: #8cb4ff;
   transform-origin: left;
   transition: scale 0.2s linear;
+}
+
+@keyframes porto-sighted {
+  50% {
+    opacity: 0.5;
+  }
 }
 
 @keyframes porto-wanted {
@@ -459,9 +663,13 @@
 .porto-pad {
   display: grid;
   justify-items: end;
-  gap: 14px;
+  gap: 12px;
   /* The gaps between buttons stay click-through. */
   pointer-events: none !important;
+}
+
+.porto .tc-cluster--right {
+  max-width: none;
 }
 
 .porto-pad__row,
@@ -479,8 +687,33 @@
   pointer-events: auto;
 }
 
-.porto-pad .tc-btn--action {
+/* Six small things to do, three to a row: one size, so a thumb learns the grid. */
+.porto-pad__tools {
+  display: grid;
+  grid-template-columns: repeat(3, auto);
+  gap: 9px;
+}
+
+.porto-pad .porto-pad__tools .tc-btn {
   --tc-size: 50px;
+}
+
+.porto-pad .porto-pad__tools .tc-btn::before {
+  inset: -4px;
+}
+
+/* Switched on, or ready to use: dark glass with a gold rim, legible over sunlit paving as over a night street. */
+.porto-pad .tc-btn--action[data-active] {
+  --tc-fill: rgb(52 37 8 / 0.86);
+  --tc-ring: var(--p-gold);
+  --tc-ink: #ffd98c;
+}
+
+.porto-pad .porto-pad__tools .tc-btn__label {
+  font-family: var(--p-font-mono);
+  font-size: 0.5625rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
 }
 
 @media (max-width: 420px) {
@@ -501,10 +734,6 @@
     gap: 8px;
   }
 
-  .porto-pad .tc-btn--action {
-    --tc-size: 44px;
-  }
-
   .porto-pad .tc-btn--hold[data-size='sm'] {
     --tc-size: 54px;
   }
@@ -512,42 +741,48 @@
   .porto-pad .tc-btn--hold[data-size='lg'] {
     --tc-size: 76px;
   }
+
+  .porto-pad__tools {
+    gap: 8px;
+  }
+
+  .porto-pad .porto-pad__tools .tc-btn {
+    --tc-size: 46px;
+  }
 }
 
 @media (pointer: coarse) {
-  /* Thumbs own the bottom corners, so the readout sits under the top bar. */
-  .porto-dash {
-    top: calc(var(--p-safe-top) + 104px);
+  /* Thumbs own the bottom corners, so the radar sits under the top bar with the readout below it. */
+  .porto-corner {
+    --p-radar: 104px;
+    top: calc(var(--p-safe-top) + 64px);
     bottom: auto;
     left: calc(var(--p-safe-left) + 12px);
-    gap: 10px;
-    padding: 7px 12px;
-    border-radius: 16px;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 7px;
   }
 
-  /* Leaves room for a seven-figure fortune in the other corner. */
-  .porto-dash {
-    max-width: calc(100vw - 172px);
+  .porto-tele {
+    gap: 5px;
+    padding: 0;
   }
 
-  .porto-dash__unit {
-    display: block;
-    margin: 2px 0 0;
-    font-size: 0.6rem;
-    letter-spacing: 0;
+  .porto-tele__speed {
+    font-size: 1.5rem;
   }
 
-  .porto-dash__ride {
-    font-size: 0.76rem;
+  .porto-tele__place {
+    max-width: 150px;
+    font-size: 0.72rem;
   }
 
-  .porto-dash__height {
-    gap: 6px;
-    font-size: 0.68rem;
+  .porto-tele__bars {
+    width: 104px;
   }
 
   .porto-status {
-    top: calc(var(--p-safe-top) + 104px);
+    top: calc(var(--p-safe-top) + 64px);
   }
 
   .porto-prompt {
@@ -559,27 +794,49 @@
     min-height: 44px;
   }
 
-  .porto-dash__speed {
-    font-size: 1.5rem;
+  /* Everything a finger lands on is at least 44 px. */
+  .porto .hud-pill--button {
+    height: 44px;
   }
 
-  /* Credits fold into a small "i" under the readout, clear of every control. */
+  /* The bar's own buttons are drawn 40 px and stay so; what a thumb can hit reaches 2 px past them on every side. */
+  .porto .shell-bar :is(.shell-home, .pill-btn, .icon-btn),
+  .porto :is(.help-sheet, .porto-sheet) .icon-btn {
+    position: relative;
+  }
+
+  .porto .shell-bar :is(.shell-home, .pill-btn, .icon-btn)::after,
+  .porto :is(.help-sheet, .porto-sheet) .icon-btn::after {
+    content: '';
+    position: absolute;
+    inset: -2px;
+  }
+
+  .porto-sheet .porto-tab {
+    min-height: 44px;
+  }
+
+  /* Credits fold into a small "i" under the readout, clear of every control: a 26 px disc in a 44 px place to tap. */
   .porto-credits {
-    top: calc(var(--p-safe-top) + 164px);
+    top: calc(var(--p-safe-top) + 246px);
     right: auto;
     bottom: auto;
-    left: calc(var(--p-safe-left) + 12px);
+    left: calc(var(--p-safe-left) + 3px);
   }
 
   .porto-credits summary {
     display: grid;
     place-items: center;
-    width: 26px;
-    height: 26px;
-    border-radius: 13px;
-    background: rgb(9 22 36 / 0.5);
+    width: 44px;
+    height: 44px;
+    background: radial-gradient(circle, rgb(9 22 36 / 0.5) 0 13px, transparent 13.5px);
     list-style: none;
     cursor: pointer;
+  }
+
+  .porto-credits a {
+    display: inline-block;
+    padding-block: 15px;
   }
 
   .porto-credits summary::-webkit-details-marker {
@@ -592,13 +849,13 @@
 
   .porto-credits p {
     max-width: 190px;
-    margin-top: 4px;
-    padding: 5px 9px;
+    margin: 0 0 0 9px;
+    padding: 0 9px;
     border-radius: 8px;
   }
 }
 
-/* Narrow bars: the switch button keeps its icon, the pills keep their words. */
+/* One pill up here, so the bar is a single row on every screen. */
 @media (max-width: 760px) {
   .porto .pill-btn--switch .pill-btn__value {
     display: none;
@@ -611,53 +868,25 @@
   }
 }
 
-@media (max-width: 1080px) {
-  .porto .porto-pill-word {
-    display: none;
-  }
-
-  .porto .hud-pill:has(.porto-pill-word) {
-    gap: 0;
-  }
-}
-
-/* Landscape phones share one row with the shell's own buttons: words only, set tight. */
-@media (min-width: 621px) and (max-width: 860px) {
+@media (max-width: 620px) {
   .porto .shell-bar {
     grid-template-columns: auto minmax(0, 1fr) auto;
   }
 
   .porto .shell-bar__slot {
+    grid-column: 2;
+    grid-row: 1;
     flex-wrap: nowrap;
     justify-content: center;
+  }
+
+  .porto .shell-bar__group--right {
+    grid-column: 3;
+  }
+
+  .porto .hud-pill {
     gap: 5px;
-  }
-
-  .porto .hud-pill {
-    gap: 4px;
-    padding: 0 9px;
-  }
-
-  .porto .hud-pill__value {
-    font-size: 0.72rem;
-  }
-}
-
-@media (max-width: 420px), (min-width: 621px) and (max-width: 860px) {
-  .porto .hud-pill:not([data-tone='azure'], :has(.porto-pill-word)) .hud-pill__icon {
-    display: none;
-  }
-}
-
-@media (max-width: 420px) {
-  .porto .shell-bar__slot {
-    flex-wrap: nowrap;
-    gap: 4px;
-  }
-
-  .porto .hud-pill {
-    gap: 4px;
-    padding: 0 9px;
+    padding: 0 10px;
   }
 
   .porto .hud-pill__value {
@@ -666,15 +895,35 @@
   }
 }
 
-/* Landscape phones: one-row top bar, so everything moves up. */
+/* Landscape phones: a slimmer bar, the readout beside the radar, the pad's tools in two columns. */
 @media (pointer: coarse) and (max-height: 480px) {
-  .porto-dash,
+  .porto-corner {
+    --p-radar: 96px;
+    top: calc(var(--p-safe-top) + 58px);
+    flex-direction: row;
+    align-items: flex-start;
+    gap: 10px;
+  }
+
   .porto-status {
-    top: calc(var(--p-safe-top) + 62px);
+    top: calc(var(--p-safe-top) + 58px);
   }
 
   .porto-credits {
-    top: calc(var(--p-safe-top) + 122px);
+    top: calc(var(--p-safe-top) + 151px);
+  }
+
+  /*
+   * Opened, the credits go to the clear band along the top, between the readout and the money: below the "i" is where the left
+   * thumb lives, and beside it the pad begins.
+   */
+  .porto-credits p {
+    position: absolute;
+    top: -93px;
+    left: 233px;
+    width: max-content;
+    max-width: calc(100vw - 236px - 132px - var(--p-safe-left) - var(--p-safe-right));
+    margin: 0;
   }
 
   /* The pad climbs to just under the money, so prompts line up beside it instead of below. */
@@ -706,42 +955,29 @@
   .porto-pad {
     grid-auto-flow: column;
     align-items: end;
+    gap: 12px;
   }
 
-  .porto-pad__row:first-child {
-    flex-direction: column;
+  .porto-pad__tools {
+    grid-template-columns: repeat(2, auto);
     gap: 7px;
   }
 
-  .porto-pad .tc-btn--action {
+  .porto-pad .porto-pad__tools .tc-btn {
     --tc-size: 44px;
+  }
+
+  .porto-pad .tc-btn--hold[data-size='sm'] {
+    --tc-size: 60px;
+  }
+
+  .porto-pad__row,
+  .porto-pad__stack {
+    gap: 8px;
   }
 }
 
-/* The smallest phones held sideways: icons only, so the bar still fits one row. */
 @media (max-width: 620px) and (max-height: 480px) and (orientation: landscape) {
-  .porto .shell-bar {
-    grid-template-columns: auto minmax(0, 1fr) auto;
-  }
-
-  .porto .shell-bar__slot {
-    grid-column: 2;
-    grid-row: 1;
-    flex-wrap: nowrap;
-    justify-content: center;
-    gap: 5px;
-  }
-
-  .porto .shell-bar__group--right {
-    grid-column: 3;
-  }
-
-  .porto .hud-pill {
-    gap: 4px;
-    padding: 0 10px;
-  }
-
-  .porto .hud-pill:not([data-tone='azure']) .hud-pill__value,
   .porto-status .porto-prompt svg {
     display: none;
   }
@@ -750,14 +986,142 @@
     padding: 0 9px;
     font-size: 0.7rem;
   }
+}
 
-  .porto-pad .porto-pad__tools {
-    gap: 4px;
+/* Tablets have the room for a radar that reads at arm's length. */
+@media (pointer: coarse) and (min-width: 700px) and (min-height: 600px) {
+  .porto-corner {
+    --p-radar: 150px;
   }
 
-  .porto-pad__tools .tc-btn--hold[data-size='sm'] {
-    --tc-size: 54px;
+  .porto-credits {
+    top: calc(var(--p-safe-top) + 291px);
   }
+}
+
+/* The phone ------------------------------------------------------------------------------ */
+
+.porto-phone {
+  position: absolute;
+  z-index: 31;
+  top: calc(var(--p-safe-top) + 64px);
+  left: 50%;
+  translate: -50% 0;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  width: min(330px, calc(100vw - 24px));
+  padding: 10px;
+  border-radius: 24px;
+  background: rgb(10 14 19 / 0.88);
+  animation: porto-drop 0.22s var(--p-ease-out);
+}
+
+.porto-phone__app {
+  position: relative;
+  display: grid;
+  justify-items: center;
+  align-content: start;
+  gap: 5px;
+  min-width: 0;
+  min-height: 84px;
+  padding: 10px 4px 8px;
+  border: 0;
+  border-radius: 16px;
+  background: transparent;
+  color: var(--p-ink);
+  font: 700 0.74rem/1.1 'Plus Jakarta Sans', system-ui, sans-serif;
+  cursor: pointer;
+  transition: background-color 0.14s ease;
+}
+
+.porto-phone__app:hover {
+  background: rgb(247 244 236 / 0.08);
+}
+
+.porto-phone__app:active {
+  background: rgb(247 244 236 / 0.14);
+}
+
+.porto-phone__icon {
+  --app: linear-gradient(160deg, #5c6672, #2d343d);
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  border-radius: 13px;
+  background: var(--app);
+  color: #fff;
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.22),
+    0 8px 14px -8px rgb(0 0 0 / 0.85);
+}
+
+.porto-phone__icon[data-app='map'] {
+  --app: linear-gradient(160deg, #3d8bd8, #1d4a86);
+}
+
+.porto-phone__icon[data-app='garage'] {
+  --app: linear-gradient(160deg, #d99a3c, #96581a);
+}
+
+.porto-phone__icon[data-app='wardrobe'] {
+  --app: linear-gradient(160deg, #b84f74, #702542);
+}
+
+.porto-phone__icon[data-app='time'] {
+  --app: linear-gradient(160deg, #d8703c, #83361e);
+}
+
+.porto-phone__icon[data-app='rescue'] {
+  --app: linear-gradient(160deg, #2f9f88, #175c4d);
+}
+
+.porto-phone__value {
+  max-width: 100%;
+  overflow: hidden;
+  font: 600 0.62rem/1.1 var(--p-font-mono);
+  color: var(--p-ink-mute);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.porto-phone__app kbd {
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  font: 700 0.6rem/1 var(--p-font-mono);
+  color: var(--p-ink-mute);
+}
+
+@keyframes porto-drop {
+  from {
+    opacity: 0;
+    transform: translateY(-10px) scale(0.97);
+  }
+}
+
+@media (pointer: coarse) and (max-height: 480px) {
+  .porto-phone {
+    top: calc(var(--p-safe-top) + 54px);
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    width: min(520px, calc(100vw - 24px));
+    padding: 6px;
+  }
+
+  .porto-phone__app {
+    min-height: 72px;
+    padding: 7px 2px 6px;
+  }
+}
+
+/* Lower tiers have no grading pass, so the picture is closed in here instead. */
+.porto-canvas:not([data-graded])::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(120% 95% at 50% 46%, transparent 52%, rgb(5 8 12 / 0.34) 100%);
+  pointer-events: none;
 }
 
 /* Places and vehicles ---------------------------------------------------------------------- */
@@ -1209,6 +1573,7 @@
 .porto-sheet :is(button, input):focus-visible,
 .porto-color--custom:focus-within,
 .porto-prompt:focus-visible,
+.porto-phone__app:focus-visible,
 .porto-gear__slot:focus-visible {
   outline: 2px solid var(--p-azure);
   outline-offset: 2px;
@@ -1250,7 +1615,10 @@
 
 @media (prefers-reduced-motion: reduce) {
   .porto-count[data-pulse],
+  .porto-stars,
   .porto-stars svg[data-on],
+  .porto-bar[data-low],
+  .porto-phone,
   .porto-prompt,
   .porto-intro,
   .porto-drone {

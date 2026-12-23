@@ -70,6 +70,25 @@ const GRAVITY = 9.81;
 const REVERSE_ACCEL = 3.2;
 const HANDBRAKE_DECEL = 5.5;
 const HOP_GRAVITY = 12;
+/** Road falling away by more than this under the wheels is a drop, not a slope: the vehicle flies. */
+const LEDGE_M = 0.7;
+/** Granite setts hold a tyre this much worse than asphalt. */
+export const COBBLE_GRIP = 0.78;
+/** The longest stretch of time simulated in one call; a frame that took longer is a hitch, not motion. */
+export const MAX_FRAME_S = 0.25;
+/** With the rear wheels locked the nose swings this much faster than the car changes direction. */
+const SLIDE_YAW = 2.1;
+const SLIDE_TURN = 0.78;
+/** How quickly rolling tyres pull the direction of travel round to where the nose points, per second. */
+const BITE = 3.6;
+const BITE_LOCKED = 0.45;
+const BITE_POWER = 1.25;
+/** Steering into the slide catches it. */
+const COUNTER_BITE = 3.2;
+/** Tyres going sideways eat speed: metres per second squared at a right angle. */
+const SCRUB_DECEL = 7.5;
+/** Past this the car has spun, and nobody holds a slide. */
+export const MAX_SLIP_DEG = 62;
 /** Steeper than any street, for whoever drives off one. */
 const MAX_GRADE = 0.45;
 const MAX_CAMBER = 0.3;
@@ -81,6 +100,9 @@ const CRASH_KEPT = 0.75;
 /** A bumper gives back this share of the blow, up to a walking pace or so. */
 const RECOIL = 0.2;
 const MAX_RECOIL_MS = 3.4;
+/** A wall met flatter than this, and barely slowing the move, turns a vehicle along itself. */
+const GLANCE_DEG = 38;
+const GLANCE_KEPT = 0.55;
 
 export interface ScooterInput {
   /** 0..1 */
@@ -93,6 +115,10 @@ export interface ScooterInput {
   hop: boolean;
   /** Locks the rear wheels: sheds speed and swings the tail out. */
   handbrake?: boolean;
+  /** How well the road holds the tyres: 1 on dry asphalt, less on granite setts. */
+  grip?: number;
+  /** Share of its power the motor still has; a wrecked one limps. Default 1. */
+  power?: number;
 }
 
 export interface GeoScooterState {
@@ -171,6 +197,11 @@ export function bearingDelta(from: number, to: number): number {
   return delta > 180 ? delta - 360 : delta;
 }
 
+/** The number on every speedometer: whole km/h, never negative, the same on the dashboard as in the corner of the screen. */
+export function shownKmh(speedMs: number): number {
+  return Math.round(Math.abs(speedMs) * 3.6);
+}
+
 export function kmh(speedMs: number): number {
   return Math.abs(speedMs) * 3.6;
 }
@@ -237,17 +268,21 @@ function nextSpeed(speed: number, input: ScooterInput, h: Handling, grade: numbe
   const throttle = input.boost && input.brake === 0 ? 1 : clamp(input.throttle, 0, 1);
   const brake = clamp(input.brake, 0, 1);
   const slope = -GRAVITY * (grade / Math.hypot(1, grade));
+  const grip = clamp(input.grip ?? 1, 0.3, 1);
+  const power = clamp(input.power ?? 1, 0, 1);
 
   if (brake > 0) {
-    if (speed > 0.05) return Math.max(0, speed - (h.brakeDecel * brake - slope) * dt);
+    if (speed > 0.05) return Math.max(0, speed - (h.brakeDecel * brake * grip - slope) * dt);
     return Math.max(-h.reverseSpeedMs * brake, speed - REVERSE_ACCEL * brake * dt);
   }
-  if (input.handbrake && speed > 0.35) return Math.max(0, speed - (HANDBRAKE_DECEL - slope) * dt);
-  if (throttle > 0) {
-    const top = input.boost ? h.boostSpeedMs : h.topSpeedMs;
+  if (input.handbrake && speed > 0.35) return Math.max(0, speed - (HANDBRAKE_DECEL * grip - slope) * dt);
+  if (throttle > 0 && power > 0) {
+    const top = (input.boost ? h.boostSpeedMs : h.topSpeedMs) * (0.45 + 0.55 * power);
     const ratio = Math.max(speed, 0) / top;
     // Past the limiter the motor drags the vehicle back down to its top speed.
-    const drive = (input.boost ? h.boostAccel : h.driveAccel) * clamp(throttle - ratio * ratio, -1, 1);
+    const pull = clamp(throttle - ratio * ratio, -1, 1);
+    // Setts spin a wheel that asphalt would hold: only the push suffers, never the limiter.
+    const drive = (input.boost ? h.boostAccel : h.driveAccel) * pull * (pull > 0 ? power * (0.55 + 0.45 * grip) : 1);
     return speed + (drive + slope) * dt;
   }
   // Coasting. A parked vehicle holds itself on any hill.
@@ -326,7 +361,7 @@ function slideLong(from: LngLat, to: LngLat, heightM: number, obstacles: Obstacl
  * How a vehicle stands on the ground: every wheel feels for the road, the body rests on all of them,
  * and nothing is ever below the surface. Falling behind a crest is eased; climbing is not.
  */
-export function standOnWheels(s: Readonly<GeoScooterState>, at: LngLat, bearingDeg: number, speedMs: number, { halfBaseM, halfTrackM }: Handling, dt: number, ground: GroundSampler): Pick<GeoScooterState, 'elevationM' | 'grade' | 'camber'> {
+export function standOnWheels(s: Readonly<GeoScooterState>, at: LngLat, bearingDeg: number, speedMs: number, { halfBaseM, halfTrackM }: Handling, dt: number, ground: GroundSampler): Pick<GeoScooterState, 'elevationM' | 'grade' | 'camber'> & { dropM?: number } {
   const feel = (ahead: number, aside: number): number | null => {
     const axle = travel(at, bearingDeg, ahead);
     return ground(...(aside === 0 ? axle : travel(axle, bearingDeg + 90, aside)), s.elevationM);
@@ -339,6 +374,8 @@ export function standOnWheels(s: Readonly<GeoScooterState>, at: LngLat, bearingD
   const rise = clamp((fl + fr - rl - rr) / (4 * halfBaseM), -MAX_GRADE, MAX_GRADE);
   const fall = halfTrackM === 0 ? 0 : clamp((fl + rl - fr - rr) / (4 * halfTrackM), -MAX_CAMBER, MAX_CAMBER);
   const floor = Math.max(centre, (fl + fr + rl + rr) / 4);
+  // Off the edge of a quay, a stair or a bridge that ended: the road is suddenly far below, and the fall is a fall.
+  if (elevationM - floor > LEDGE_M && elevationM - Math.max(fl, fr, rl, rr) > LEDGE_M) return { elevationM: floor, grade: damp(grade, 0, 6, dt), camber: damp(camber, 0, 6, dt), dropM: elevationM - floor };
   return {
     elevationM: Math.max(floor, damp(elevationM + rise * speedMs * dt, floor, 32, dt)),
     grade: damp(grade, rise, 32, dt),
@@ -349,18 +386,41 @@ export function standOnWheels(s: Readonly<GeoScooterState>, at: LngLat, bearingD
 function substep(s: GeoScooterState, input: ScooterInput, h: Handling, dt: number, ground: GroundSampler, obstacles: Obstacles | null): GeoScooterState {
   const airborne = s.hopHeight > 0 || s.hopVel > 0;
   const steer = damp(s.steer, clamp(input.steer, -1, 1), 9, dt);
-  const sliding = input.handbrake === true && !airborne && h.driftDeg > 0;
+  const grip = clamp(input.grip ?? 1, 0.3, 1);
+  const drifts = h.driftDeg > 0 && !airborne;
+  const sliding = input.handbrake === true && drifts && s.speedMs > 2.5;
 
   let speed = airborne ? s.speedMs : nextSpeed(s.speedMs, input, h, s.grade, dt);
+  // Tyres pushed sideways across the road eat speed.
+  if (drifts && speed > 0) speed = Math.max(0, speed - Math.abs(Math.sin(s.slipDeg * DEG)) * SCRUB_DECEL * grip * dt);
   const accel = (speed - s.speedMs) / dt;
 
-  const yawRate = steer * fullLockYawRate(Math.abs(speed), h) * Math.sign(speed) * (airborne ? 0.35 : sliding ? 1.4 : 1);
-  let bearingDeg = wrapBearing(s.bearingDeg + (yawRate * dt) / DEG);
+  const lock = steer * fullLockYawRate(Math.abs(speed), h) * Math.sign(speed);
+  // The nose answers the wheel; the direction of travel follows as far as the tyres hold.
+  const noseRate = lock * (airborne ? 0.35 : sliding ? SLIDE_YAW : 1);
+  const yawRate = lock * (airborne ? 0.35 : sliding ? SLIDE_TURN : 1) * (drifts ? 0.62 + 0.38 * grip : 1);
+  let slipDeg = s.slipDeg;
+  let caught = 0;
+  if (drifts) {
+    // The tail steps out a little in any fast corner, and a long way with the rear wheels locked or spinning.
+    const easy = steer * h.driftDeg * clamp((speed - 6) / 14, 0, 1) * (2 - grip);
+    const powered = !sliding && Math.abs(slipDeg) > 9 && speed > 7 && clamp(input.throttle, 0, 1) > 0.6 && h.driftDeg >= 9;
+    const countering = Math.sign(steer) === -Math.sign(slipDeg) && Math.abs(steer) > 0.15;
+    const bite = (sliding ? BITE_LOCKED : powered ? BITE_POWER : BITE) * grip + (countering ? COUNTER_BITE * Math.abs(steer) : 0);
+    slipDeg += ((noseRate - yawRate) * dt) / DEG;
+    // Where the nose points is where the car goes, once the tyres bite again.
+    caught = (slipDeg - easy) * (1 - Math.exp(-bite * dt));
+    slipDeg = clamp(slipDeg - caught, -MAX_SLIP_DEG, MAX_SLIP_DEG);
+    if (Math.abs(speed) < 1.2) slipDeg = damp(slipDeg, 0, 8, dt);
+  } else if (slipDeg !== 0) {
+    slipDeg = damp(slipDeg, 0, 5, dt);
+  }
+  let bearingDeg = wrapBearing(s.bearingDeg + (yawRate * dt) / DEG + (speed > 0 ? caught : 0));
 
   // Ride along the mean bearing of the step, so arcs stay arcs at any frame rate.
   const heading = s.bearingDeg + bearingDelta(s.bearingDeg, bearingDeg) / 2;
   const from: LngLat = [s.lng, s.lat];
-  const step = advance(from, heading, (speed * dt) / Math.hypot(1, s.grade), s.elevationM + s.hopHeight, obstacles, h.clearanceM, { reachM: h.reachM, fromDeg: s.bearingDeg, toDeg: bearingDeg });
+  const step = advance(from, heading, (speed * dt) / Math.hypot(1, s.grade), s.elevationM + s.hopHeight, obstacles, h.clearanceM, { reachM: h.reachM, fromDeg: s.bearingDeg + s.slipDeg, toDeg: bearingDeg + slipDeg });
   const [lng, lat] = step.at;
   let impact: Impact | null = null;
   if (step.kept < 1) {
@@ -371,30 +431,37 @@ function substep(s: GeoScooterState, input: ScooterInput, h: Handling, dt: numbe
       // The blow takes all the speed that went into it and gives a little back; what ran along it is kept.
       impact = { kind: step.hit.kind, speedMs: into, normal };
       speed += facing * (into + Math.min(MAX_RECOIL_MS, into * RECOIL));
+      slipDeg *= 0.4;
     } else {
       // Scrape along a wall and be turned with it; lean on it square on and stop.
       speed = step.kept < 0.25 ? damp(speed, 0, 20, dt) : damp(speed, speed * step.kept, 5, dt);
     }
-    if (speed > 0 && step.kept >= 0.25) bearingDeg = wrapBearing(bearingDeg + bearingDelta(bearingDeg, bearingBetween(from, step.at)) * (1 - Math.exp(-4 * dt)));
+    // Only a glancing touch steers: whoever meets a wall at an angle is stopped by it, not lined up with it.
+    const along = bearingDelta(bearingDeg, bearingBetween(from, step.at));
+    if (speed > 0 && step.kept >= GLANCE_KEPT && Math.abs(along) < GLANCE_DEG) bearingDeg = wrapBearing(bearingDeg + along * (1 - Math.exp(-4 * dt)));
   }
   if (step.atEdge) speed = Math.sign(speed) * Math.min(Math.abs(speed), step.movedM / dt + 2);
 
-  const { hopHeight, hopVel } = airtime(s, input.hop && !airborne ? h.hopSpeedMs : 0, dt);
+  const stance = standOnWheels(s, step.at, bearingDeg, speed, h, dt, ground);
+  // A drop becomes height above the road below, and gravity does the rest.
+  const dropped = stance.dropM ?? 0;
+  const { hopHeight, hopVel } = airtime(dropped > 0 ? { ...s, hopHeight: s.hopHeight + dropped } : s, input.hop && !airborne ? h.hopSpeedMs : 0, dt);
   const cornering = Math.atan((Math.abs(speed) * yawRate) / GRAVITY);
   const limit = Math.abs(h.maxLean);
-  const drift = steer * h.driftDeg * clamp((speed - 6) / 14, 0, 1) * (sliding ? 2.6 : 1);
   return {
     lng,
     lat,
     bearingDeg,
     speedMs: speed,
-    ...standOnWheels(s, step.at, bearingDeg, speed, h, dt, ground),
+    elevationM: stance.elevationM,
+    grade: stance.grade,
+    camber: stance.camber,
     steer,
     lean: damp(s.lean, clamp(Math.sign(h.maxLean) * cornering, -limit, limit), 8, dt),
     pitch: damp(s.pitch, airborne ? 0.06 : clamp(accel * 0.011, -0.085, 0.06), 9, dt),
     hopHeight,
     hopVel,
-    slipDeg: damp(s.slipDeg, drift, 5, dt),
+    slipDeg,
     wheelSpin: s.wheelSpin + (sliding ? 0 : (speed * dt) / h.wheelRadiusM),
     distanceM: s.distanceM + step.movedM,
     // The hardest blow of the whole step is the one worth telling.
@@ -403,7 +470,7 @@ function substep(s: GeoScooterState, input: ScooterInput, h: Handling, dt: numbe
 }
 
 /** Height above the road after `dt`, taking off at `launchMs` if that is not zero. */
-export function airtime(s: Readonly<GeoScooterState>, launchMs: number, dt: number): { hopHeight: number; hopVel: number } {
+export function airtime(s: Pick<GeoScooterState, 'hopHeight' | 'hopVel'>, launchMs: number, dt: number): { hopHeight: number; hopVel: number } {
   if (launchMs === 0 && s.hopVel === 0 && s.hopHeight === 0) return { hopHeight: 0, hopVel: 0 };
   const hopVel = (launchMs || s.hopVel) - HOP_GRAVITY * dt;
   const hopHeight = s.hopHeight + hopVel * dt;
@@ -419,10 +486,18 @@ export function stepScooter(
   obstacles: Obstacles | null = null,
   handling: Handling = CLASSIC_SCOOTER,
 ): GeoScooterState {
-  const steps = Math.max(1, Math.ceil(dt / MAX_STEP - 1e-9));
+  // No time, no motion: a frame of zero length must leave the pose exactly as it was, not divide by it.
+  if (!(dt > 0)) return { ...state, impact: null };
+  const span = Math.min(dt, MAX_FRAME_S);
+  const steps = Math.max(1, Math.ceil(span / MAX_STEP - 1e-9));
   let next: GeoScooterState = { ...state, impact: null };
   for (let i = 0; i < steps; i += 1) {
-    next = substep(next, i === 0 ? input : { ...input, hop: false }, handling, dt / steps, ground, obstacles);
+    next = substep(next, i === 0 ? input : { ...input, hop: false }, handling, span / steps, ground, obstacles);
   }
-  return next;
+  return isFinitePose(next) ? next : { ...state, speedMs: 0, impact: null };
+}
+
+/** Every number a pose is drawn from. One NaN among them and the vehicle is gone from the picture. */
+export function isFinitePose(s: Readonly<GeoScooterState>): boolean {
+  return Number.isFinite(s.lng + s.lat + s.bearingDeg + s.speedMs + s.elevationM + s.grade + s.camber + s.steer + s.lean + s.pitch + s.hopHeight + s.hopVel + s.slipDeg + s.wheelSpin + s.distanceM);
 }

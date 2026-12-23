@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import type { ResolvedQuality } from '../../shared/types';
 import { Atmosphere } from './atmosphere';
@@ -12,8 +13,8 @@ import { CharacterMesh, easeAngle, type CharacterMotion } from './characterMesh'
 import { Cockpit } from './cockpit';
 import { CrowdMesh, contactShadow } from './crowdMesh';
 import { WATER_LEVEL_M } from './demLoader';
-import { Effects, HeistBeacons } from './effects';
-import { METERS_PER_DEG_LAT, METERS_PER_DEG_LNG, clamp, kmh, travel, type GeoScooterState } from './geoPhysics';
+import { Effects, HeistBeacons, Skidmarks } from './effects';
+import { METERS_PER_DEG_LAT, METERS_PER_DEG_LNG, clamp, travel, type GeoScooterState } from './geoPhysics';
 import { disposeTree } from './geometry';
 import { buildLandmarks, type PlacedLandmark } from './landmarkMesh';
 import type { CitySink } from './osmTileStream';
@@ -21,11 +22,11 @@ import { CityMaterials } from './pbrMaterials';
 import type { CityTextures } from './pbrTextures';
 import type { Walker } from './pedestrians';
 import { AIM_SECONDS, type Sandbox } from './sandbox';
-import { PropKit } from './streetProps';
+import { LAMP_HEADS, PropKit } from './streetProps';
 import { assembleBlock, assembleChunk, type CityPiece } from './tileMeshBuilder';
 import type { LightingMood, LngLat } from './types';
 import { HIP_HEIGHT_M, SEATS, VehicleFactory, type VehicleLook, type VehicleMesh } from './vehicleMeshes';
-import { getVehicle, type Vehicle } from './vehicles';
+import { SMOKING_WEAR, getVehicle, type Vehicle } from './vehicles';
 import { OUTFITS, wearOutfit } from './wardrobe';
 
 const DEG = Math.PI / 180;
@@ -47,12 +48,59 @@ export interface PlayerAction {
   fitting: boolean;
   /** The picture is taken from the player's own eyes. */
   firstPerson: boolean;
+  /** 0..1: how hard the tyres are sliding. */
+  skid: number;
+  /** What the speedometers say: the same number as in the corner of the screen. */
+  speedKmh: number;
 }
+
+/** The last word on the picture: a film's contrast, the shade cooled, the light warmed, the corners held back. */
+const GRADE = {
+  uniforms: { tDiffuse: { value: null }, uNight: { value: 0 } },
+  vertexShader: /* glsl */ `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4( position, 1.0 );
+    }`,
+  fragmentShader: /* glsl */ `
+    uniform sampler2D tDiffuse;
+    uniform float uNight;
+    varying vec2 vUv;
+    void main() {
+      vec4 texel = texture2D( tDiffuse, vUv );
+      vec3 c = texel.rgb;
+      float luma = dot( c, vec3( 0.2126, 0.7152, 0.0722 ) );
+      // A gentle S: blacks that are black, without clipping the sky.
+      vec3 curved = c * c * ( 3.0 - 2.0 * c );
+      c = mix( c, curved, 0.34 );
+      // Shade leans to blue-green, sunlit stone to amber, and nothing is as loud as paint from the tin.
+      c = mix( vec3( luma ), c, 0.9 - 0.06 * uNight );
+      c *= mix( vec3( 0.93, 0.99, 1.05 ), vec3( 1.045, 1.0, 0.94 ), smoothstep( 0.12, 0.72, luma ) );
+      vec2 q = vUv - 0.5;
+      float corner = smoothstep( 0.42, 0.98, length( q * vec2( 1.0, 0.86 ) ) * 1.42 );
+      c *= 1.0 - corner * ( 0.3 + 0.16 * uNight );
+      // Finer than eight bits, so the dusk does not band.
+      float grain = fract( sin( dot( gl_FragCoord.xy, vec2( 12.9898, 78.233 ) ) ) * 43758.5453 ) - 0.5;
+      gl_FragColor = vec4( c + grain / 255.0, texel.a );
+    }`,
+};
+
+/** Lamps close enough to the player to throw real light, and how far that light carries. */
+const LAMP_LIGHT_M = 46;
+const LAMP_REACH_M = 21;
+const LAMP_LIGHTS = { low: 2, medium: 3, high: 5 } as const;
+/** How often the nearest lamps are looked for. */
+const LAMP_SEARCH_S = 0.2;
+const SIREN_LIGHT_M = 90;
 
 interface Piece {
   origin: LngLat;
   piece: CityPiece;
 }
+
+/** Where a chunk's street lamps shine from: metres east, up and south of its origin. */
+type LampHeads = readonly (readonly [x: number, y: number, z: number])[];
 
 export class WorldScene implements CitySink {
   readonly effects = new Effects();
@@ -70,14 +118,22 @@ export class WorldScene implements CitySink {
   private readonly crowd: CrowdMesh;
   private readonly sea: THREE.Mesh;
   private readonly composer: EffectComposer | null;
-  private readonly chunks = new Map<string, Piece & { cell: readonly [number, number] }>();
+  private readonly chunks = new Map<string, Piece & { cell: readonly [number, number]; lamps: LampHeads }>();
   private readonly blocks = new Map<string, Piece>();
   private readonly vehicles = new Map<number, VehicleMesh>();
   private readonly fleers = new Map<number, CharacterMesh>();
   private player: CharacterMesh | null = null;
   /** Under the player's own feet; everyone else on foot gets a copy. */
   private readonly footing = contactShadow();
-  private readonly headlight = new THREE.SpotLight('#ffe2b4', 0, 60, 0.55, 0.85, 1);
+  private readonly headlight = new THREE.SpotLight('#ffe6c2', 0, 70, 0.5, 0.8, 1);
+  /** The lamps nearest the player light the street for real; the rest are painted pools. */
+  private readonly lampLights: THREE.PointLight[];
+  private lampTimer = 0;
+  private readonly sirenLights = [new THREE.PointLight('#ff2a2a', 0, 34, 1.5), new THREE.PointLight('#2a55ff', 0, 34, 1.5)] as const;
+  private readonly skids = new Skidmarks();
+  private readonly grade: ShaderPass | null = null;
+  private smokeTimer = 0;
+  private clock = 0;
   private night = 0;
   private heading = 0;
   private zero: LngLat = HOME;
@@ -102,18 +158,25 @@ export class WorldScene implements CitySink {
     this.crowd = new CrowdMesh(crowdSize);
     this.sea = new THREE.Mesh(new THREE.PlaneGeometry(SEA_REACH_M * 2, SEA_REACH_M * 2).rotateX(-Math.PI / 2), this.materials.sea);
     this.sea.receiveShadow = true;
-    scene.add(this.headlight, this.headlight.target, this.sea, this.crowd.mesh, this.effects.group, this.beacons.group, this.cockpit.group, ...this.bridges.map(({ group }) => group), ...this.landmarks.map(({ group }) => group));
+    this.lampLights = Array.from({ length: LAMP_LIGHTS[quality.tier] }, () => new THREE.PointLight('#ffad62', 0, LAMP_REACH_M, 1.35));
+    scene.add(this.headlight, this.headlight.target, ...this.lampLights, ...this.sirenLights, this.skids.mesh, this.sea, this.crowd.mesh, this.effects.group, this.beacons.group, this.cockpit.group, ...this.bridges.map(({ group }) => group), ...this.landmarks.map(({ group }) => group));
     this.settle();
 
-    this.composer = post ? this.buildComposer() : null;
+    if (post) {
+      this.grade = new ShaderPass(GRADE);
+      this.composer = this.buildComposer(this.grade);
+    } else {
+      this.composer = null;
+    }
   }
 
-  private buildComposer(): EffectComposer {
+  private buildComposer(grade: ShaderPass): EffectComposer {
     const target = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 });
     const composer = new EffectComposer(this.renderer, target);
     composer.addPass(new RenderPass(this.scene, this.camera));
     composer.addPass(new UnrealBloomPass(new THREE.Vector2(1, 1), 0.2, 0.5, 1.15));
     composer.addPass(new OutputPass());
+    composer.addPass(grade);
     return composer;
   }
 
@@ -129,6 +192,7 @@ export class WorldScene implements CitySink {
     this.factory.setNight(light.night);
     this.night = light.night;
     this.effects.daylight = 1 - light.night * 0.78;
+    if (this.grade) this.grade.uniforms.uNight!.value = light.night;
   }
 
   resize(width: number, height: number, pixelRatio: number): void {
@@ -143,7 +207,14 @@ export class WorldScene implements CitySink {
 
   addChunk: CitySink['addChunk'] = (key, origin, cell, chunk) => {
     const piece = assembleChunk(chunk, this.materials, this.kit);
-    this.chunks.set(key, { origin, piece, cell });
+    const { lamps } = chunk;
+    const heads: (readonly [number, number, number])[] = [];
+    for (let row = 0; row < lamps.length; row += 5) {
+      const { y, out } = LAMP_HEADS[lamps[row + 4] === 1 ? 1 : 0];
+      const yaw = lamps[row + 3]!;
+      heads.push([lamps[row]! + Math.sin(yaw) * out, lamps[row + 1]! + y - 0.35, lamps[row + 2]! + Math.cos(yaw) * out]);
+    }
+    this.chunks.set(key, { origin, piece, cell, lamps: heads });
     this.stand(piece.group, origin);
     this.scene.add(piece.group);
     this.materials.setShown(cell, true);
@@ -206,9 +277,34 @@ export class WorldScene implements CitySink {
     const near = (state: Readonly<GeoScooterState>): boolean =>
       Math.hypot((state.lng - pose.lng) * METERS_PER_DEG_LNG, (state.lat - pose.lat) * METERS_PER_DEG_LAT) < ACTOR_RANGE_M;
 
+    this.clock += dt;
+    this.skids.step();
+    this.smokeTimer -= dt;
+    const puffing = this.smokeTimer <= 0;
+    if (puffing) this.smokeTimer = 0.12;
+    let wailing: Readonly<GeoScooterState> | null = null;
     const seen = new Set<number>();
     const show = (vehicle: Vehicle, state: Readonly<GeoScooterState>, look: Omit<VehicleLook, 'slope'>): VehicleMesh => {
       seen.add(vehicle.id);
+      const { halfLengthM, open, handling } = getVehicle(vehicle.kind);
+      // An engine on its way out: grey at first, black and thick at the end.
+      if (puffing && dt > 0 && vehicle.wear > SMOKING_WEAR) {
+        const nose = travel([state.lng, state.lat], state.bearingDeg + state.slipDeg, open ? 0 : halfLengthM * 0.72);
+        this.effects.smoke(vehicle.wear > 0.85 ? 'engine' : 'tyre', nose, state.elevationM + state.hopHeight + (open ? 0.5 : 0.95), (vehicle.wear - SMOKING_WEAR) / (1 - SMOKING_WEAR));
+      }
+      // Rubber on the road wherever a car goes sideways.
+      const sliding = vehicle === car ? action.skid : clamp((Math.abs(state.slipDeg) - 12) / 22, 0, 1);
+      if (dt > 0 && sliding > 0.05 && state.hopHeight === 0 && Math.abs(state.speedMs) > 4) {
+        const heading = state.bearingDeg + state.slipDeg;
+        const axle = travel([state.lng, state.lat], heading, -handling.halfBaseM);
+        // On the road under each tyre: across a camber or a hill that is not the height under the middle of the car.
+        const mark = (key: number, tyre: LngLat): void => {
+          const ground = groundAt(tyre);
+          this.skids.lay(key, tyre, ground !== null && Math.abs(ground - state.elevationM) < 0.6 ? ground : state.elevationM, sliding);
+        };
+        if (open) mark(vehicle.id * 2, axle);
+        else for (const side of [-1, 1]) mark(vehicle.id * 2 + (side > 0 ? 1 : 0), travel(axle, heading + 90, side * handling.halfTrackM));
+      }
       let mesh = this.vehicles.get(vehicle.id);
       if (!mesh) {
         mesh = this.factory.create(vehicle.kind, vehicle.paint, vehicle.id);
@@ -220,18 +316,26 @@ export class WorldScene implements CitySink {
       return mesh;
     };
 
-    const ridden = car ? show(car, pose, { braking: action.braking, boosting: action.boosting, siren: car.kind === 'police', rider: false }) : null;
+    // Whoever drives a car is seen through its glass; on two wheels the player's own figure sits in the saddle.
+    const ridden = car ? show(car, pose, { braking: action.braking, boosting: action.boosting, siren: car.kind === 'police', rider: !SEATS[car.kind], reversing: pose.speedMs < -0.3 }) : null;
     ridden?.seenFrom(action.firstPerson ? 'inside' : 'behind');
     for (const { car: other, pose: state, occupied, stunS, haltS } of game.traffic.vehicles) {
       if (!near(state)) continue;
-      show(other, state, { braking: occupied && (haltS > 0 || state.speedMs < 0.5), boosting: false, siren: false, rider: occupied }).seenFrom('street');
+      show(other, state, { braking: occupied && (haltS > 0 || state.speedMs < 0.5), boosting: false, siren: false, rider: occupied, reversing: occupied && state.speedMs < -0.3 }).seenFrom('street');
       if (stunS > 0) this.crackle(state, dt);
     }
     for (const { car: other, pose: state, stunS } of game.police.cruisers) {
       if (!near(state)) continue;
-      show(other, state, { braking: stunS > 0 || state.speedMs < 0.5, boosting: false, siren: stunS === 0, rider: false }).seenFrom('street');
+      show(other, state, { braking: stunS > 0 || Math.abs(state.speedMs) < 0.5, boosting: false, siren: stunS === 0, rider: true, reversing: state.speedMs < -0.3 }).seenFrom('street');
       if (stunS > 0) this.crackle(state, dt);
+      else {
+        const away = (other: Readonly<GeoScooterState>): number => Math.hypot((other.lng - pose.lng) * METERS_PER_DEG_LNG, (other.lat - pose.lat) * METERS_PER_DEG_LAT);
+        if (away(state) < (wailing ? away(wailing) : SIREN_LIGHT_M)) wailing = state;
+      }
     }
+    if (car?.kind === 'police') wailing = pose;
+    this.flashSirens(wailing);
+    this.lightLamps(here, pose.elevationM, dt);
     for (const [id, mesh] of this.vehicles) {
       if (seen.has(id)) continue;
       // Geometry and materials are shared, so there is nothing to free.
@@ -244,7 +348,7 @@ export class WorldScene implements CitySink {
     this.updateCockpit(game, action);
     this.updateFleers(game, dt);
     this.crowd.update(walkers, this.place);
-    this.beacons.update(dt, here, (id) => game.heists.isReady(id), groundAt);
+    this.beacons.update(dt, here, (id) => (!game.heists.isReady(id) ? 'spent' : game.heists.isSilenced(id) ? 'silent' : 'ready'), groundAt, this.night);
     this.effects.update(dt);
     for (const landmark of this.landmarks) {
       const ground = groundAt(landmark.at);
@@ -256,13 +360,61 @@ export class WorldScene implements CitySink {
   /** The player's headlights light the street for real. Always in the scene, so dusk needs no new shaders. */
   private shine(car: Vehicle | null, { lng, lat, elevationM, hopHeight, bearingDeg, slipDeg, grade }: Readonly<GeoScooterState>): void {
     const { headlight } = this;
-    headlight.intensity = car ? this.night * 13 : 0;
+    headlight.intensity = car ? this.night * 24 : 0;
     if (!car) return;
     const { halfLengthM } = getVehicle(car.kind);
     const heading = bearingDeg + slipDeg;
-    this.place(travel([lng, lat], heading, halfLengthM - 0.1), elevationM + hopHeight + 0.75 + halfLengthM * grade, headlight.position);
-    this.place(travel([lng, lat], heading, halfLengthM + 14), elevationM + hopHeight + 14 * grade, headlight.target.position);
+    // Dipped: from the lamps, down onto the road a few car lengths ahead.
+    this.place(travel([lng, lat], heading, halfLengthM - 0.1), elevationM + hopHeight + 0.7 + halfLengthM * grade, headlight.position);
+    this.place(travel([lng, lat], heading, halfLengthM + 16), elevationM + hopHeight - 0.2 + 16 * grade, headlight.target.position);
     headlight.target.updateMatrixWorld();
+  }
+
+  /** Red and blue on the walls around the nearest cruiser with its lights going, by day as a hint and by night as the whole street. */
+  private flashSirens(cruiser: Readonly<GeoScooterState> | null): void {
+    const [red, blue] = this.sirenLights;
+    const power = cruiser ? 5 + this.night * 26 : 0;
+    // The bar on the roof: one side, then the other, twice over each time.
+    const beat = (this.clock * 2.6) % 1;
+    const strobe = (from: number): number => (beat >= from && beat < from + 0.38 && Math.floor((beat - from) * 10.5) % 2 === 0 ? 1 : 0.04);
+    red.intensity = power * strobe(0);
+    blue.intensity = power * strobe(0.5);
+    if (!cruiser) return;
+    const { lng, lat, elevationM, hopHeight, bearingDeg } = cruiser;
+    this.place(travel([lng, lat], bearingDeg - 90, 0.45), elevationM + hopHeight + 1.85, red.position);
+    this.place(travel([lng, lat], bearingDeg + 90, 0.45), elevationM + hopHeight + 1.85, blue.position);
+  }
+
+  /** Give the few real lamp lights to the lamps nearest the player. Each fades in as it is approached, so none is seen to switch. */
+  private lightLamps(here: LngLat, elevationM: number, dt: number): void {
+    this.lampTimer -= dt;
+    if (this.night < 0.05) {
+      for (const light of this.lampLights) light.intensity = 0;
+      return;
+    }
+    if (this.lampTimer > 0 && dt > 0) return;
+    this.lampTimer = LAMP_SEARCH_S;
+    const nearest: { x: number; y: number; z: number; distance: number }[] = [];
+    for (const { origin, lamps } of this.chunks.values()) {
+      const east = (origin[0] - here[0]) * METERS_PER_DEG_LNG;
+      const south = (here[1] - origin[1]) * METERS_PER_DEG_LAT;
+      for (const [x, y, z] of lamps) {
+        const distance = Math.hypot(east + x, south + z, (y - elevationM) * 2);
+        if (distance > LAMP_LIGHT_M) continue;
+        nearest.push({ x: east + x, y, z: south + z, distance });
+      }
+    }
+    nearest.sort((a, b) => a.distance - b.distance);
+    const [hx, , hz] = this.place(here, 0, this.lookAt).toArray();
+    this.lampLights.forEach((light, i) => {
+      const lamp = nearest[i];
+      if (!lamp) {
+        light.intensity = 0;
+        return;
+      }
+      light.position.set(hx + lamp.x, lamp.y, hz + lamp.z);
+      light.intensity = this.night * 34 * THREE.MathUtils.smoothstep(LAMP_LIGHT_M - lamp.distance, 0, 14);
+    });
   }
 
   private updatePlayer(game: Sandbox, dt: number, action: PlayerAction, ridden: VehicleMesh | null): void {
@@ -282,6 +434,7 @@ export class WorldScene implements CitySink {
       sinceShotS: action.fitting ? Infinity : sinceShotS,
       aim: Math.atan2(Math.sin(turn), Math.cos(turn)),
       steer: action.steer,
+      aiming: game.aiming && !action.fitting,
     };
 
     const { group } = player;
@@ -297,19 +450,22 @@ export class WorldScene implements CitySink {
       group.visible = (!car || action.fitting) && !action.firstPerson;
       const beside = car ? travel([pose.lng, pose.lat], pose.bearingDeg - 90, getVehicle(car.kind).halfWidthM + 0.9) : null;
       this.place(beside ?? [pose.lng, pose.lat], pose.elevationM + pose.hopHeight, group.position);
-      const facing = !car && sinceShotS < AIM_SECONDS ? aimedAt : pose.bearingDeg;
+      const facing = !car && (sinceShotS < AIM_SECONDS || game.aiming) ? aimedAt : pose.bearingDeg;
       this.heading = easeAngle(this.heading, Math.PI - facing * DEG, 18, dt);
-      group.rotation.y = this.heading;
+      // Thrown off at speed: down on the road, sliding, then up again.
+      const down = car ? 0 : clamp(game.tumbleS / 0.3, 0, 1);
+      group.rotation.set(1.38 * down, this.heading, 0, 'YXZ');
+      group.position.y += 0.24 * down;
     }
     player.update(motion, dt);
   }
 
-  private updateCockpit(game: Sandbox, { firstPerson, steer, boosting }: PlayerAction): void {
+  private updateCockpit(game: Sandbox, { firstPerson, steer, boosting, speedKmh }: PlayerAction): void {
     const { group } = this.cockpit;
     group.visible = firstPerson;
     if (!firstPerson) return;
     const { pose, car, look, gear, sinceShotS } = game;
-    this.cockpit.update({ kind: car?.kind ?? null, paint: car?.paint ?? '#ffffff', look, gear, sinceShotS, steer: car ? pose.steer || steer * 0.4 : 0, speedKmh: kmh(Math.abs(pose.speedMs)), boosting, distanceM: pose.distanceM, speedMs: pose.speedMs });
+    this.cockpit.update({ kind: car?.kind ?? null, paint: car?.paint ?? '#ffffff', look, gear, sinceShotS, steer: car ? pose.steer || steer * 0.4 : 0, speedKmh, boosting, distanceM: pose.distanceM, speedMs: pose.speedMs });
   }
 
   private updateFleers(game: Sandbox, dt: number): void {
@@ -371,11 +527,14 @@ export class WorldScene implements CitySink {
       else group.rotation.set(0, Math.PI - bearing, 0, 'YXZ');
     }
     this.place(this.effects.anchor, 0, this.effects.group.position);
+    this.effects.face.copy(camera.quaternion);
+    this.place(this.skids.origin, 0, this.skids.mesh.position);
     this.beacons.place((at) => this.place(at, 0, this.lookAt));
     this.place(focus, focusM, this.focus);
     this.sea.position.set(camera.position.x, WATER_LEVEL_M, camera.position.z);
     this.atmosphere.update(this.focus, camera.position, pose.distanceM, timeS);
     this.materials.tick(timeS);
+    this.kit.tick(timeS);
     for (const { piece } of this.chunks.values()) piece.tick(timeS);
   }
 
@@ -405,6 +564,8 @@ export class WorldScene implements CitySink {
     for (const key of [...this.chunks.keys()]) this.removeChunk(key);
     for (const key of [...this.blocks.keys()]) this.removeBlock(key);
     this.cockpit.dispose();
+    this.beacons.dispose();
+    this.skids.dispose();
     this.crowd.dispose();
     this.atmosphere.dispose();
     disposeTree(this.scene);

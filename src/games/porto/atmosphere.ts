@@ -1,7 +1,7 @@
 /** Sun, sky and haze: a physically based sky with drifting clouds, the light it sheds, and shadows in two reaches. */
 import * as THREE from 'three';
 import { Sky } from 'three/examples/jsm/objects/Sky.js';
-import type { MoodLight } from './pbrMaterials';
+import type { MoodAir, MoodLight } from './pbrMaterials';
 import type { LightingMood } from './types';
 
 interface Mood extends MoodLight {
@@ -21,12 +21,20 @@ interface Mood extends MoodLight {
   /** And from sunlit walls and pavements, which warms the shade. */
   bounce: { color: string; strength: number };
   exposure: number;
+  /** How many stars are out, 0..1. */
+  stars: number;
 }
 
+/**
+ * The sun does the lighting and the shade is left dark: about five to one between a sunlit wall and the one across the street,
+ * as a camera sees a southern city. What fills the shade is the sky and the little that bounces off the pavement.
+ */
 const MOODS: Record<LightingMood, Mood> = {
-  golden: { sun: { azimuth: 236, altitude: 33, color: '#ffd6a0', strength: 4.3 }, discAltitude: 33, turbidity: 3.2, rayleigh: 1.25, mie: 0.004, haze: '#d9cfc3', thickness: 1.05, cloud: '#fff1dc', skylight: 0.6, bounce: { color: '#ffd3a4', strength: 0.95 }, exposure: 0.92, night: 0.05, indoors: 0.11 },
-  noon: { sun: { azimuth: 196, altitude: 58, color: '#fff3e0', strength: 4.8 }, discAltitude: 58, turbidity: 2, rayleigh: 1, mie: 0.003, haze: '#c3d6e6', thickness: 0.85, cloud: '#ffffff', skylight: 0.7, bounce: { color: '#ffe2bd', strength: 0.85 }, exposure: 0.72, night: 0, indoors: 0.13 },
-  dusk: { sun: { azimuth: 262, altitude: 7, color: '#ff9a5c', strength: 1.5 }, discAltitude: 1.6, turbidity: 7, rayleigh: 2.6, mie: 0.006, haze: '#a98a8c', thickness: 1.15, cloud: '#e59a7c', skylight: 0.85, bounce: { color: '#ffb48c', strength: 0.42 }, exposure: 1.3, night: 1, indoors: 0.03 },
+  golden: { sun: { azimuth: 236, altitude: 31, color: '#ffcf96', strength: 4.9 }, discAltitude: 31, turbidity: 3.6, rayleigh: 1.3, mie: 0.0045, haze: '#d3bfa6', thickness: 1.2, cloud: '#ffeeda', skylight: 0.38, bounce: { color: '#f2c79c', strength: 0.52 }, exposure: 0.98, night: 0.04, indoors: 0.08, wet: 0, stars: 0 },
+  noon: { sun: { azimuth: 196, altitude: 58, color: '#fff1dc', strength: 5.3 }, discAltitude: 58, turbidity: 2.2, rayleigh: 1, mie: 0.003, haze: '#c2ccd2', thickness: 0.9, cloud: '#fbfbf8', skylight: 0.44, bounce: { color: '#f0dcbd', strength: 0.48 }, exposure: 0.76, night: 0, indoors: 0.09, wet: 0, stars: 0 },
+  dusk: { sun: { azimuth: 262, altitude: 6, color: '#ff8f52', strength: 1.5 }, discAltitude: 1.4, turbidity: 7.5, rayleigh: 2.7, mie: 0.007, haze: '#8d7078', thickness: 1.25, cloud: '#d98a70', skylight: 0.58, bounce: { color: '#e79c7c', strength: 0.26 }, exposure: 1.22, night: 0.85, indoors: 0.025, wet: 0.55, stars: 0.15 },
+  // The moon stands in for the sun; the streets are lit by their own lamps and windows.
+  night: { sun: { azimuth: 148, altitude: 44, color: '#8ea8e6', strength: 0.62 }, discAltitude: -16, turbidity: 2, rayleigh: 0.35, mie: 0.002, haze: '#0c111c', thickness: 1.3, cloud: '#1a2233', skylight: 0.5, bounce: { color: '#2c3a66', strength: 0.3 }, exposure: 1.18, night: 1, indoors: 0.012, wet: 1, stars: 1 },
 };
 
 const SHADOW = { nearM: 46, farM: 360, reachM: 520 } as const;
@@ -66,11 +74,62 @@ function shareSunBetweenCascades(): void {
   );
 }
 
+/**
+ * Haze that lies in the valley: thick over the river, thin on the hills, and glowing where the eye looks towards the sun.
+ * Like the cascades, it only takes over in a scene with two shadow-casting suns, which is this one; everything else keeps
+ * three's own fog to the letter.
+ */
+function thickenAirInValleys(): void {
+  const chunks = THREE.ShaderChunk;
+  if (chunks.fog_fragment.includes('PORTO AIR')) return;
+  const ours = 'defined( FOG_EXP2 ) && NUM_DIR_LIGHT_SHADOWS == 2';
+  chunks.fog_pars_vertex += /* glsl */ `
+#ifdef USE_FOG
+  #if ${ours}
+    varying float vFogRise;
+  #endif
+#endif`;
+  chunks.fog_vertex += /* glsl */ `
+#ifdef USE_FOG
+  #if ${ours}
+    // Metres above the eye: the second column of the view matrix is the world's up, seen from the camera.
+    vFogRise = dot( viewMatrix[ 1 ].xyz, mvPosition.xyz );
+  #endif
+#endif`;
+  chunks.fog_pars_fragment += /* glsl */ `
+#ifdef USE_FOG
+  #if ${ours}
+    varying float vFogRise;
+  #endif
+#endif`;
+  const plain = chunks.fog_fragment;
+  chunks.fog_fragment = /* glsl */ `
+#ifdef USE_FOG
+  #if ${ours}
+    // PORTO AIR: the haze thins with height, so a line of sight is as thick as the air it crosses on the way.
+    float airEye = exp( -0.011 * max( cameraPosition.y, 0.0 ) );
+    float airThere = exp( -0.011 * max( cameraPosition.y + vFogRise, 0.0 ) );
+    float airMean = abs( vFogRise ) < 0.5 ? airEye : ( airEye - airThere ) / ( 0.011 * vFogRise );
+    float airDepth = vFogDepth * mix( 0.5, 1.55, clamp( airMean, 0.0, 1.0 ) );
+    float fogFactor = 1.0 - exp( - fogDensity * fogDensity * airDepth * airDepth );
+    vec3 airColor = fogColor;
+    #if defined( RE_Direct ) && NUM_DIR_LIGHTS > 0
+      // Looking into the light the haze itself is lit.
+      float towardsSun = max( dot( normalize( -vViewPosition ), directionalLights[ 0 ].direction ), 0.0 );
+      airColor *= 1.0 + 0.6 * pow( towardsSun, 5.0 ) * clamp( directionalLights[ 0 ].color.r * 0.5, 0.0, 1.0 );
+    #endif
+    gl_FragColor.rgb = mix( gl_FragColor.rgb, airColor, fogFactor );
+  #else
+    ${plain.replace('#ifdef USE_FOG', '').replace(/#endif\s*$/, '')}
+  #endif
+#endif`;
+}
+
 /** three's Sky, fading into the haze at the horizon and with clouds of our own. */
 function buildSky(): Sky {
   const sky = new Sky();
   const { material } = sky;
-  Object.assign(material.uniforms, { uHaze: { value: new THREE.Color() }, uCloud: { value: new THREE.Color() }, uTime: { value: 0 } });
+  Object.assign(material.uniforms, { uHaze: { value: new THREE.Color() }, uCloud: { value: new THREE.Color() }, uTime: { value: 0 }, uStars: { value: 0 } });
   const swap = (find: string, put: string): void => {
     if (!material.fragmentShader.includes(find)) throw new Error(`Sky shader has changed: ${find}`);
     material.fragmentShader = material.fragmentShader.replace(find, put);
@@ -81,6 +140,7 @@ function buildSky(): Sky {
     uniform vec3 uHaze;
     uniform vec3 uCloud;
     uniform float uTime;
+    uniform float uStars;
     float hash( vec2 p ) {
       vec3 q = fract( vec3( p.xyx ) * 0.1031 );
       q += dot( q, q.yzx + 33.33 );
@@ -109,6 +169,15 @@ function buildSky(): Sky {
     /* glsl */ `
     // The disc itself is left to the lights and the bloom; unchecked it would blind the reflections.
     retColor = min( retColor, vec3( 14.0 ) );
+    if ( uStars > 0.0 && direction.y > 0.02 ) {
+      // A night sky is not black: deep blue overhead, and stars that the haze near the horizon puts out.
+      retColor += vec3( 0.012, 0.02, 0.045 ) * uStars * ( 0.35 + 0.65 * direction.y );
+      vec2 cellAt = direction.xz / ( direction.y + 0.35 ) * 190.0;
+      vec2 inCell = fract( cellAt ) - 0.5;
+      float chance = hash( floor( cellAt ) );
+      float star = step( 0.988, chance ) * smoothstep( 0.24, 0.0, length( inCell ) ) * ( 0.4 + 0.6 * hash( floor( cellAt ) + 17.0 ) );
+      retColor += vec3( 0.95, 0.97, 1.0 ) * star * uStars * smoothstep( 0.03, 0.3, direction.y ) * 2.4;
+    }
     if ( direction.y > 0.015 ) {
       vec2 at = direction.xz / ( direction.y + 0.09 ) * 1.15 + uTime * vec2( 0.0021, 0.0012 );
       float body = billow( at );
@@ -165,6 +234,7 @@ export class Atmosphere {
     private readonly reachM: number,
   ) {
     shareSunBetweenCascades();
+    thickenAirInValleys();
     scene.fog = this.fog;
     scene.add(this.sky, this.bounced, this.sun, this.sun.target);
     this.prepare(this.sun, budget.near, SHADOW.nearM, 0.02, 0.05);
@@ -186,8 +256,8 @@ export class Atmosphere {
     shadow.radius = 1.6;
   }
 
-  setMood(mood: LightingMood): MoodLight {
-    const { sun, discAltitude, turbidity, rayleigh, mie, haze, thickness, cloud, skylight, bounce, exposure, night, indoors } = MOODS[mood];
+  setMood(mood: LightingMood): MoodAir {
+    const { sun, discAltitude, turbidity, rayleigh, mie, haze, thickness, cloud, skylight, bounce, exposure, night, indoors, wet, stars } = MOODS[mood];
     const direction = (altitudeDeg: number, out: THREE.Vector3): THREE.Vector3 => {
       const azimuth = THREE.MathUtils.degToRad(sun.azimuth);
       const altitude = THREE.MathUtils.degToRad(altitudeDeg);
@@ -210,10 +280,11 @@ export class Atmosphere {
     uniforms.mieDirectionalG!.value = 0.8;
     (uniforms.uHaze!.value as THREE.Color).set(haze);
     (uniforms.uCloud!.value as THREE.Color).set(cloud);
+    uniforms.uStars!.value = stars;
     this.farAt.setX(Infinity);
     this.scene.environmentIntensity = skylight;
     this.bakeEnvironment(new THREE.Color(sun.color).multiplyScalar(0.12 * sun.strength), night);
-    return { night, indoors };
+    return { night, indoors, wet, sun: this.toSun.clone(), sunColor: new THREE.Color(sun.color), haze: new THREE.Color(haze), exposure };
   }
 
   /** What glass, paint and water reflect: this sky, over a ring of sunlit houses. */

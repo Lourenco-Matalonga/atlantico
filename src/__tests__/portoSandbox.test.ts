@@ -5,8 +5,8 @@ import { CharacterMesh } from '../games/porto/characterMesh';
 import { GEAR, fireShot, getGear, nextGear } from '../games/porto/combat';
 import { createScooter, metersBetween, offsetMeters, travel } from '../games/porto/geoPhysics';
 import { BODY, FALL, STANDING, stepLength, strideOver, tumblePose, walkPose } from '../games/porto/gait';
-import { HEISTS, HEIST_COOLDOWN_S, HEIST_SECONDS, HeistDesk, VAN_PAYOUT_EUR, VAN_STARS, getHeist } from '../games/porto/heists';
-import { BUST_FINE_EUR, BUST_SECONDS, ESCAPE_SECONDS, MAX_STARS, PoliceForce, Wanted, cruisersFor, hitCruiser } from '../games/porto/police';
+import { HEISTS, HEIST_COOLDOWN_S, HEIST_SECONDS, HeistDesk, VAN_PAYOUT_EUR, VAN_SECONDS, VAN_STARS, VAULT_REACH_M, getHeist } from '../games/porto/heists';
+import { BUST_FINE_EUR, BUST_SECONDS, ESCAPE_SECONDS, MAX_STARS, PoliceForce, Wanted, cruisersFor, hitCruiser, searchSeconds, type Quarry, type Sighting } from '../games/porto/police';
 import { KERB_M, Pedestrians } from '../games/porto/pedestrians';
 import { RoadNetwork } from '../games/porto/roads';
 import { Sandbox, type SandboxEvent, type SandboxInput } from '../games/porto/sandbox';
@@ -55,7 +55,7 @@ function play(game: Sandbox, world: World, seconds: number, input: Partial<Sandb
 
 const types = (events: SandboxEvent[]): string[] => events.map(({ type }) => type);
 let nextId = 9000;
-const newCar = (kind: VehicleId): Vehicle => ({ id: (nextId += 1), kind, paint: getVehicle(kind).paints[0]!, loaded: kind === 'armored' });
+const newCar = (kind: VehicleId): Vehicle => ({ id: (nextId += 1), kind, paint: getVehicle(kind).paints[0]!, loaded: kind === 'armored', wear: 0 });
 
 /** A vehicle with a driver, 2 m to the player's right. */
 function carBeside(game: Sandbox, world: World, kind: VehicleId): Vehicle {
@@ -246,24 +246,37 @@ describe('wardrobe', () => {
 describe('heists', () => {
   const bank = getHeist('banco-aliados');
 
-  it('offers a target only from inside its ring', () => {
+  it('offers a target only from inside its ring, and the vault only to someone standing at its door', () => {
     const desk = new HeistDesk();
-    expect(desk.offerAt(travel(bank.at, 90, 12), null)).toMatchObject({ amountEur: 15_000, stars: 3 });
+    expect(desk.offerAt(travel(bank.at, 90, 12), null)).toMatchObject({ amountEur: 15_000, stars: 3, needs: 'foot' });
+    expect(desk.offerAt(travel(bank.at, 90, VAULT_REACH_M - 1), null)).toMatchObject({ amountEur: 15_000, needs: null, silent: false });
+    // From the saddle it is only somewhere to pull up.
+    expect(desk.offerAt(bank.at, null, false)).toMatchObject({ needs: 'foot' });
     expect(desk.offerAt(travel(bank.at, 90, 25), null)).toBeNull();
     expect(HEISTS.map(({ payoutEur }) => payoutEur)).toEqual([15_000, 8_500, 12_000, 6_500, 10_000]);
   });
 
-  it('pays out, raises the alarm and cools down', () => {
+  it('takes being there on foot, rings the alarm, fills the bag and cools down', () => {
     const world = gridCity(bank.at);
     const game = newGame({ at: bank.at, cashEur: 100 });
-    expect(game.hud().rob).toEqual({ name: bank.name, amountEur: 15_000, progress: 0 });
+    // Pulled up outside on the scooter: nothing doing.
+    expect(game.hud().rob).toMatchObject({ name: bank.name, needs: 'foot' });
     game.rob();
+    expect(game.heists.active).toBeNull();
+    expect(game.wanted.stars).toBe(0);
+    game.toggleVehicle(world);
+    expect(game.hud().rob).toEqual({ name: bank.name, amountEur: 15_000, progress: 0, silent: false, needs: null });
+    game.rob();
+    // The alarm goes the moment the drill bites.
+    expect(game.wanted.stars).toBe(3);
     play(game, world, HEIST_SECONDS / 2);
     expect(game.hud().rob?.progress).toBeCloseTo(0.5, 1);
-    expect(game.cashEur).toBe(100);
+    expect(game.hotEur).toBe(0);
     const events = play(game, world, HEIST_SECONDS / 2 + 0.1);
     expect(events).toContainEqual({ type: 'robbed', amountEur: 15_000 });
-    expect(events).toContainEqual({ type: 'cash', totalEur: 15_100 });
+    // In the bag, not in the bank.
+    expect(types(events)).not.toContain('cash');
+    expect(game.hud()).toMatchObject({ cashEur: 100, hotEur: 15_000 });
     expect(game.wanted.stars).toBe(3);
     expect(game.hud().rob).toBeNull();
     expect(game.heists.isReady('banco-aliados')).toBe(false);
@@ -271,16 +284,59 @@ describe('heists', () => {
     expect(game.heists.isReady('banco-aliados')).toBe(true);
   });
 
-  it('is called off by leaving the ring', () => {
+  it('is called off by leaving the door, with the alarm still ringing and nothing to show for it', () => {
     const world = gridCity(bank.at);
     const game = newGame({ at: bank.at });
+    game.toggleVehicle(world);
     game.rob();
     play(game, world, 1);
     game.nudgeTo(createScooter(travel(bank.at, 0, 60), 0, 50));
-    play(game, world, 3);
-    expect(game.cashEur).toBe(0);
-    expect(game.wanted.stars).toBe(0);
+    play(game, world, HEIST_SECONDS);
+    expect(game.cashEur + game.hotEur).toBe(0);
+    expect(game.wanted.stars).toBe(3);
     expect(game.heists.active).toBeNull();
+  });
+
+  it('opens in half the time and all but unnoticed once an EMP bolt has put the alarm out', () => {
+    const world = gridCity(bank.at);
+    const game = newGame({ at: bank.at });
+    game.toggleVehicle(world);
+    game.selectGear('emp');
+    const events = play(game, world, DT, { fire: true });
+    expect(events).toContainEqual({ type: 'jammed', name: bank.name });
+    // Nobody in the street to see the bolt.
+    expect(game.wanted.stars).toBe(0);
+    expect(game.hud().rob).toMatchObject({ silent: true, needs: null });
+    game.rob();
+    expect(game.wanted.stars).toBe(0);
+    play(game, world, HEIST_SECONDS * 0.6);
+    expect(game.hotEur).toBe(15_000);
+    expect(game.wanted.stars).toBe(1);
+  });
+
+  it('banks the loot once the police have given up, and loses all of it with a fine for every star when they have not', () => {
+    const robbed = (): { game: Sandbox; world: World } => {
+      const world = gridCity(bank.at);
+      const game = newGame({ at: bank.at, cashEur: 5000 });
+      game.toggleVehicle(world);
+      game.rob();
+      play(game, world, HEIST_SECONDS + 0.1);
+      expect(game.hotEur).toBe(15_000);
+      return { game, world };
+    };
+    // Got away: put down far from every cruiser, and left alone until they call it off.
+    const away = robbed();
+    away.game.moveTo(createScooter(travel(bank.at, 45, 500), 0, 50));
+    away.game.police.reset();
+    const escape = play(away.game, { ...away.world, roads: new RoadNetwork() }, searchSeconds(3) + 1);
+    expect(types(escape)).toEqual(expect.arrayContaining(['escaped', 'banked', 'cash']));
+    expect(escape).toContainEqual({ type: 'banked', amountEur: 15_000 });
+    expect(away.game.hud()).toMatchObject({ cashEur: 20_000, hotEur: 0, stars: 0 });
+    // Stood there and waited for them.
+    const caught = robbed();
+    const arrest = play(caught.game, caught.world, 60);
+    expect(arrest).toContainEqual({ type: 'busted', fineEur: BUST_FINE_EUR * 3, lostEur: 15_000, stars: 3 });
+    expect(caught.game.hud()).toMatchObject({ cashEur: 5000 - BUST_FINE_EUR * 3, hotEur: 0, stars: 0 });
   });
 
   it('robs an armored van once, wherever it is', () => {
@@ -289,8 +345,8 @@ describe('heists', () => {
     const van = carBeside(game, world, 'armored');
     expect(game.hud().rob).toMatchObject({ amountEur: VAN_PAYOUT_EUR });
     game.rob();
-    play(game, world, HEIST_SECONDS + 0.1);
-    expect(game.cashEur).toBe(VAN_PAYOUT_EUR);
+    play(game, world, VAN_SECONDS + 0.1);
+    expect(game.hud()).toMatchObject({ cashEur: 0, hotEur: VAN_PAYOUT_EUR, armor: 50 });
     expect(game.wanted.stars).toBe(VAN_STARS);
     expect(van.loaded).toBe(false);
     expect(game.hud().rob).toBeNull();
@@ -322,18 +378,51 @@ describe('combat', () => {
     expect(shot.hit).toEqual({ vehicle: cruiser.id });
   });
 
-  it('brings a star with the first shot and more with a long burst', () => {
+  it('brings a star with the first shot anybody hears, and more with a long burst', () => {
     const world = gridCity();
     const game = newGame();
     play(game, world, 1, { fire: true });
     expect(game.wanted.stars).toBe(0);
     play(game, world, 0.5);
     game.selectGear('smg');
-    const first = play(game, world, DT, { fire: true });
-    expect(types(first)).toEqual(['shot']);
+    // An empty street: nobody to hear it, nobody to call it in.
+    expect(types(play(game, world, DT, { fire: true }))).toEqual(['shot']);
+    expect(game.wanted.stars).toBe(0);
+    // A taxi with a driver round the corner changes that.
+    game.traffic.merge(newCar('taxi'), createScooter(travel(HOME, 180, 40), 180, 50), world);
+    game.traffic.vehicles[0]!.occupied = true;
+    play(game, world, 0.2);
+    expect(types(play(game, world, DT, { fire: true, viewBearing: 0 }))).toEqual(['shot']);
     expect(game.wanted.stars).toBe(1);
     play(game, world, 1, { fire: true });
     expect(game.wanted.stars).toBeGreaterThan(1);
+  });
+
+  it('empties its magazine, reloads by itself, and opens the crosshair while it fires', () => {
+    const world = gridCity();
+    const game = newGame();
+    game.selectGear('pistol');
+    const { magazine, intervalS, reloadS } = getGear('pistol');
+    expect(game.hud()).toMatchObject({ rounds: magazine, magazine, reloading: 0, bloom: 0 });
+    const emptying = play(game, world, magazine * intervalS + 0.1, { fire: true });
+    expect(types(emptying).filter((type) => type === 'shot')).toHaveLength(magazine);
+    expect(types(emptying)).toContain('reload');
+    expect(game.hud().rounds).toBe(0);
+    expect(game.hud().reloading).toBeGreaterThan(0);
+    // The trigger does nothing while the magazine is out.
+    expect(types(play(game, world, reloadS * 0.5, { fire: true }))).not.toContain('shot');
+    play(game, world, reloadS * 0.5 + 0.1);
+    expect(game.hud()).toMatchObject({ rounds: magazine, reloading: 0 });
+    play(game, world, 2 * intervalS + 0.05, { fire: true });
+    const open = game.bloom;
+    expect(open).toBeGreaterThan(0.3);
+    play(game, world, 1.5);
+    expect(game.bloom).toBe(0);
+    // Reloading a full magazine is nothing; reloading a short one tops it up.
+    play(game, world, DT, { reload: true });
+    expect(game.hud().reloading).toBeGreaterThan(0);
+    game.selectGear('unarmed');
+    expect(game.hud()).toMatchObject({ rounds: 0, magazine: 0, reloading: 0 });
   });
 
   it('stuns a cruiser for six seconds with the EMP, and stalls one with enough bullets', () => {
@@ -361,42 +450,91 @@ describe('police', () => {
     expect(wanted.stars).toBe(MAX_STARS);
   });
 
-  it('gives up after ten seconds beyond 200 m, and starts over when one gets closer', () => {
+  const sighting = (more: Partial<Sighting>): Sighting => ({ nearestM: 50, arrestM: 50, seen: true, speedMs: 20, onFoot: false, at: HOME, ...more });
+
+  it('gives up once nobody has seen the player for long enough, longer for every star, and starts over at a glimpse', () => {
+    expect([1, 2, 3, 5].map(searchSeconds)).toEqual([ESCAPE_SECONDS, ESCAPE_SECONDS + 3, ESCAPE_SECONDS + 6, ESCAPE_SECONDS + 12]);
     const wanted = new Wanted();
-    wanted.raise(3);
-    expect(wanted.step(ESCAPE_SECONDS - 1, 250, 250, 20)).toBeNull();
+    wanted.raise(3, HOME);
+    const hidden = sighting({ seen: false, at: travel(HOME, 0, 90) });
+    expect(wanted.step(searchSeconds(3) * 0.9, hidden)).toBeNull();
     expect(wanted.escape).toBeCloseTo(0.9);
-    wanted.step(0.1, 150, 150, 20);
+    expect(wanted.sighted).toBe(false);
+    // They are still looking where they saw the player last, in a circle that has closed in.
+    expect(wanted.lastSeen).toEqual(HOME);
+    expect(wanted.searchRadiusM).toBeLessThan(60);
+    wanted.step(0.1, sighting({ at: travel(HOME, 0, 90) }));
     expect(wanted.escape).toBe(0);
-    expect(wanted.step(ESCAPE_SECONDS, 201, 201, 20)).toBe('escaped');
+    expect(wanted.sighted).toBe(true);
+    expect(wanted.lastSeen).toEqual(travel(HOME, 0, 90));
+    // Seen from further off than anybody can make a face out is not seen.
+    expect(wanted.step(searchSeconds(3), sighting({ nearestM: 201 }))).toBe('escaped');
     expect(wanted.stars).toBe(0);
   });
 
-  it('needs a slow player and a working cruiser close by to make an arrest', () => {
-    const pinnedFor = (activeM: number, speedMs: number): string | null => {
+  it('needs a slow player and a working cruiser close by, on the same level, to make an arrest', () => {
+    const pinnedFor = (more: Partial<Sighting>): string | null => {
       const wanted = new Wanted();
       wanted.raise(1);
-      return wanted.step(BUST_SECONDS, 5, activeM, speedMs);
+      return wanted.step(BUST_SECONDS, sighting({ nearestM: 5, arrestM: 5, speedMs: 0, ...more }));
     };
-    expect(pinnedFor(5, 0)).toBe('busted');
-    expect(pinnedFor(5, 5)).toBeNull();
-    expect(pinnedFor(12, 0)).toBeNull();
-    // The one next to the player is stunned.
-    expect(pinnedFor(Infinity, 0)).toBeNull();
+    expect(pinnedFor({})).toBe('busted');
+    expect(pinnedFor({ speedMs: 5 })).toBeNull();
+    expect(pinnedFor({ arrestM: 12 })).toBeNull();
+    // The one next to the player is stunned, or stands on the quay under the bridge the player is on.
+    expect(pinnedFor({ arrestM: Infinity })).toBeNull();
+    // On foot nobody strolls away from an arrest: it takes running.
+    expect(pinnedFor({ onFoot: true, speedMs: 2.8 })).toBe('busted');
+    expect(pinnedFor({ onFoot: true, speedMs: 7 })).toBeNull();
+    expect(pinnedFor({ speedMs: 2.8 })).toBeNull();
+  });
+
+  const quarryAt = (more: Partial<Quarry> = {}): Quarry => ({ pose: createScooter(HOME, 0, 50), topSpeedMs: 20, stars: 2, viewBearing: 0, onFoot: false, seen: true, lastSeen: HOME, ...more });
+
+  it('arrests nobody from a different level', () => {
+    const force = new PoliceForce(() => (nextId += 1));
+    force.recruit(newCar('police'), createScooter(travel(HOME, 90, 5), 0, 50));
+    expect(force.nearest(HOME, 50)).toEqual({ anyM: expect.closeTo(5, 3), arrestM: expect.closeTo(5, 3) });
+    // The player is on the upper deck, 57 m above the quay the cruiser stands on.
+    expect(force.nearest(HOME, 107)).toEqual({ anyM: expect.closeTo(5, 3), arrestM: Infinity });
+    expect(force.sees(HOME, 107, gridCity())).toBe(false);
+    expect(force.sees(HOME, 50, gridCity())).toBe(true);
   });
 
   it('hunts the player down along the streets', () => {
     const world = gridCity();
     const force = new PoliceForce(() => (nextId += 1));
-    const quarry = { pose: createScooter(HOME, 0, 50), topSpeedMs: 20, stars: 2, viewBearing: 0 };
+    const quarry = quarryAt();
     let closest = Infinity;
     for (let i = 0; i < 40 * 60; i += 1) {
       force.step(DT, quarry, world);
-      closest = Math.min(closest, force.nearest(HOME).activeM);
+      closest = Math.min(closest, force.nearest(HOME, 50).arrestM);
     }
     expect(force.cruisers).toHaveLength(2);
     expect(closest).toBeLessThan(8);
     for (const { pose } of force.cruisers) expect(Number.isFinite(pose.lng + pose.lat + pose.speedMs)).toBe(true);
+  });
+
+  it('keeps coming through the streets for a player nobody can see, and does not pull up at every corner on the way', () => {
+    // Houses everywhere: no cruiser has a line of sight, so each one follows its route to where the player was last seen.
+    const world: World = { ...gridCity(), sight: () => 0 };
+    for (const [east, north] of [[150, 130], [-170, 95], [40, -165]] as const) {
+      const force = new PoliceForce(() => (nextId += 1));
+      force.recruit(newCar('police'), createScooter(offsetMeters(HOME, east, north), 0, 50));
+      const cruiser = force.cruisers[0]!;
+      const quarry = quarryAt({ stars: 3, seen: false, lastSeen: HOME });
+      let [standingS, longestStandS, closest] = [0, 0, Infinity];
+      for (let i = 0; i < 30 * 60; i += 1) {
+        force.step(DT, quarry, world);
+        const away = metersBetween(HOME, positionOf(cruiser.pose));
+        closest = Math.min(closest, away);
+        // Standing about is for the last yards, not for a waypoint two streets off.
+        standingS = away > 40 && Math.abs(cruiser.pose.speedMs) < 0.5 ? standingS + DT : 0;
+        longestStandS = Math.max(longestStandS, standingS);
+      }
+      expect(closest, `from ${east} m east, ${north} m north`).toBeLessThan(30);
+      expect(longestStandS).toBeLessThan(2.5);
+    }
   });
 
   it('leaves a stunned cruiser standing', () => {
@@ -404,11 +542,11 @@ describe('police', () => {
     const force = new PoliceForce(() => (nextId += 1));
     force.recruit(newCar('police'), createScooter(travel(HOME, 0, 60), 180, 50));
     const cruiser = force.cruisers[0]!;
-    const quarry = { pose: createScooter(HOME, 0, 50), topSpeedMs: 20, stars: 1, viewBearing: 0 };
+    const quarry = quarryAt({ stars: 1 });
     hitCruiser(cruiser, 0, 6);
     for (let i = 0; i < 5 * 60; i += 1) force.step(DT, quarry, world);
     expect(metersBetween(HOME, positionOf(cruiser.pose))).toBeCloseTo(60, 0);
-    expect(force.nearest(HOME)).toMatchObject({ activeM: Infinity });
+    expect(force.nearest(HOME, 50)).toMatchObject({ arrestM: Infinity });
     for (let i = 0; i < 5 * 60; i += 1) force.step(DT, quarry, world);
     expect(metersBetween(HOME, positionOf(cruiser.pose))).toBeLessThan(40);
   });
@@ -419,8 +557,8 @@ describe('police', () => {
     game.summon('supercar');
     game.wanted.raise(2);
     const events = play(game, world, 60);
-    expect(events).toContainEqual({ type: 'busted', fineEur: BUST_FINE_EUR });
-    expect(game.cashEur).toBe(2000 - BUST_FINE_EUR);
+    expect(events).toContainEqual({ type: 'busted', fineEur: BUST_FINE_EUR * 2, lostEur: 0, stars: 2 });
+    expect(game.cashEur).toBe(2000 - BUST_FINE_EUR * 2);
     expect(game.wanted.stars).toBe(0);
     expect(game.police.cruisers).toHaveLength(0);
     expect(game.car?.kind).toBe('scooter');
@@ -433,7 +571,7 @@ describe('police', () => {
     const world = gridCity();
     const game = newGame({ cashEur: 120 });
     game.wanted.raise(1);
-    expect(play(game, world, 60)).toContainEqual({ type: 'busted', fineEur: 120 });
+    expect(play(game, world, 60)).toContainEqual({ type: 'busted', fineEur: 120, lostEur: 0, stars: 1 });
     expect(game.cashEur).toBe(0);
   });
 

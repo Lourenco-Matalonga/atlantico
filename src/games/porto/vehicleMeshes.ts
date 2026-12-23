@@ -1,11 +1,12 @@
 /** The six vehicles in Three.js. Each is modelled once; every one on the road shares its geometry and materials. */
 import * as THREE from 'three';
 import { bakeRider } from './characterMesh';
-import { halo, sign } from './decals';
+import { halo, paint as painted, sign } from './decals';
 import { BODY } from './gait';
 import { damp, type GeoScooterState } from './geoPhysics';
-import { GeoBatch, disposeTree, ellipsoid, loft, type Station } from './geometry';
+import { GeoBatch, capsule, disposeTree, ellipsoid, loft, type Station } from './geometry';
 import type { VehicleId } from './types';
+import { patched } from './pbrMaterials';
 import { OUTFITS, wearOutfit } from './wardrobe';
 
 type Vec3 = THREE.Vector3Tuple;
@@ -14,8 +15,36 @@ const CREAM = '#f6ecd6';
 const CHROME = '#d6dade';
 const RUBBER = '#1c1c1e';
 const TRIM = '#16181b';
-/** Car paint: a coloured base under a mirror-smooth clear coat. */
-const LACQUER = { roughness: 0.38, metalness: 0.12, clearcoat: 1, clearcoatRoughness: 0.035 } as const;
+/** Car paint: a coloured, faintly metallic base under a mirror-smooth clear coat. */
+const LACQUER = { roughness: 0.34, metalness: 0.22, clearcoat: 1, clearcoatRoughness: 0.03 } as const;
+/** What is seen through a wheel arch behind the wheel. */
+const LINER = '#060607';
+const CABIN = '#131416';
+
+/**
+ * Wheel arches are cut out of the bodywork where it is drawn: any paint that faces sideways inside the circle round an axle
+ * is not there, and the wheel stands in the hole. `arch` holds the front and rear axle, the radius and the axle height.
+ */
+const ARCH_CUT = {
+  vertex: [
+    ['#include <common>', '#include <common>\nattribute vec4 arch; varying vec3 vBodyAt; varying vec3 vBodyOut; flat varying vec4 vArch;'],
+    ['#include <begin_vertex>', '#include <begin_vertex>\nvBodyAt = position; vBodyOut = normal; vArch = arch;'],
+  ],
+  fragment: [
+    ['#include <common>', '#include <common>\nvarying vec3 vBodyAt; varying vec3 vBodyOut; flat varying vec4 vArch;'],
+    [
+      '#include <map_fragment>',
+      /* glsl */ `
+      if (vArch.z > 0.0 && abs(normalize(vBodyOut).x) > 0.55) {
+        float rise = vBodyAt.y - vArch.w;
+        if (min(length(vec2(rise, vBodyAt.z - vArch.x)), length(vec2(rise, vBodyAt.z - vArch.y))) < vArch.z) discard;
+      }
+      #include <map_fragment>`,
+    ],
+  ],
+} as const;
+
+const bodywork = <T extends THREE.Material>(material: T): T => patched(material, { key: 'porto-bodywork', uniforms: {}, ...ARCH_CUT });
 
 /** Where a rider's hips go, in the vehicle's own metres. */
 export const SEATS: Partial<Record<VehicleId, { at: Vec3; stance: 'scooter' | 'superbike' }>> = {
@@ -31,8 +60,10 @@ export interface VehicleLook {
   boosting: boolean;
   /** Red and blue lights on. */
   siren: boolean;
-  /** Somebody else is riding it. */
+  /** Somebody is seen at the bars or behind the wheel. */
   rider: boolean;
+  /** Backing up: white lamps at the tail. */
+  reversing: boolean;
 }
 
 interface WheelSpec {
@@ -48,6 +79,12 @@ interface Model {
   steering?: { batch: GeoBatch; pivot: Vec3; rake: number };
   wheel: GeoBatch;
   wheels: readonly WheelSpec[];
+  /** Whoever sits behind the wheel, seen through the glass. */
+  driver?: GeoBatch;
+  /** Front and rear axle, arch radius and axle height: where the bodywork opens for the wheels. */
+  arches?: readonly [front: number, rear: number, radius: number, y: number];
+  /** Brake calipers behind the spokes: colour, and the wheel's radius and width. */
+  calipers?: { color: string; radius: number; width: number };
   /** Headlights, for their glare after dark. */
   lamps: readonly Vec3[];
   exhausts: readonly Vec3[];
@@ -67,38 +104,48 @@ export class VehicleFactory {
   readonly redOff = new THREE.MeshStandardMaterial({ color: '#7d1620', roughness: 0.3 });
   readonly blueOn = new THREE.MeshBasicMaterial({ color: '#3f8bff', toneMapped: false });
   readonly blueOff = new THREE.MeshStandardMaterial({ color: '#17357f', roughness: 0.3 });
+  readonly reverseOn = new THREE.MeshBasicMaterial({ color: '#f4f7ff', toneMapped: false });
+  readonly reverseOff = new THREE.MeshStandardMaterial({ color: '#c9ccd0', roughness: 0.25 });
   private readonly lamp = new THREE.MeshStandardMaterial({ color: '#fff6df', emissive: '#ffe2a6', emissiveIntensity: 0.4, roughness: 0.3 });
-  private readonly glare = new THREE.SpriteMaterial({ map: halo(0.14), color: '#ffe2ae', transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending });
+  private readonly glare = new THREE.SpriteMaterial({ map: halo(0.1), color: '#ffe9c8', transparent: true, opacity: 0, depthWrite: false, depthTest: true, blending: THREE.AdditiveBlending });
   private readonly shadow = new THREE.MeshBasicMaterial({ map: halo(0.8), color: '#000000', transparent: true, opacity: 0.88, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -8 });
-  private readonly pool = new THREE.MeshBasicMaterial({ map: halo(0.4), color: '#ffd99a', transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -8 });
+  private readonly pool = new THREE.MeshBasicMaterial({ map: beams(), color: '#ffdfae', transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -8 });
   private readonly flashes = {
     red: new THREE.SpriteMaterial({ map: halo(0.16), color: '#ff2436', transparent: true, opacity: 0.85, depthWrite: false, blending: THREE.AdditiveBlending }),
     blue: new THREE.SpriteMaterial({ map: halo(0.16), color: '#2f7bff', transparent: true, opacity: 0.95, depthWrite: false, blending: THREE.AdditiveBlending }),
   };
-  private readonly flame = new THREE.MeshBasicMaterial({ color: '#ffb35a', transparent: true, opacity: 0.85, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false });
+  private readonly flame = new THREE.MeshBasicMaterial({ color: '#ffb35a', transparent: true, opacity: 0.16, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false });
+  /** How long the boost flame stands, of its full length. */
+  flameReach = 0.5;
+  private readonly calipers = new Map<string, THREE.Material>();
   private readonly riderCloth = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.8 });
 
   constructor() {
-    // Headlights only dazzle whoever they point at.
+    // Headlights only dazzle whoever they point at: the flare is the size of the lens seen head on, and gone from the side.
     this.glare.onBeforeCompile = (shader) => {
       shader.vertexShader = shader.vertexShader.replace(
         'vec2 rotatedPosition;',
-        'alignedPosition *= smoothstep(0.0, 0.5, dot(normalize(mat3(modelViewMatrix) * vec3(0.0, 0.0, 1.0)), normalize(-mvPosition.xyz)));\n\tvec2 rotatedPosition;',
+        'float lampFacing = max(0.0, dot(normalize(mat3(modelViewMatrix) * vec3(0.0, 0.0, 1.0)), normalize(-mvPosition.xyz)));\n\talignedPosition *= lampFacing * lampFacing * lampFacing * lampFacing;\n\tvec2 rotatedPosition;',
       );
     };
     const lettering = (text: string, ink: string, ground: string, font = "800 78px 'Plus Jakarta Sans', Arial, sans-serif", border = false): THREE.Material =>
       new THREE.MeshStandardMaterial({ map: sign(text, { ink, ground, font, border }), roughness: 0.4 });
     this.parts = {
-      paint: new THREE.MeshPhysicalMaterial({ vertexColors: true, ...LACQUER }),
-      gloss: new THREE.MeshPhysicalMaterial({ vertexColors: true, roughness: 0.32, metalness: 0.05, clearcoat: 0.9, clearcoatRoughness: 0.08 }),
+      paint: bodywork(new THREE.MeshPhysicalMaterial({ vertexColors: true, ...LACQUER })),
+      gloss: bodywork(new THREE.MeshPhysicalMaterial({ vertexColors: true, roughness: 0.32, metalness: 0.05, clearcoat: 0.9, clearcoatRoughness: 0.08 })),
       chrome: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.2, metalness: 0.9 }),
-      glass: new THREE.MeshPhysicalMaterial({ color: '#0c1217', roughness: 0.04, metalness: 0, ior: 1.9, clearcoat: 1, clearcoatRoughness: 0.02 }),
+      // Tinted: the cabin and whoever is in it show as shapes behind the reflections.
+      glass: new THREE.MeshPhysicalMaterial({ color: '#070b0e', roughness: 0.03, metalness: 0, ior: 1.9, clearcoat: 1, clearcoatRoughness: 0.02, transparent: true, opacity: 0.88, envMapIntensity: 1.25 }),
       matte: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.72 }),
+      cabin: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.86 }),
+      liner: new THREE.MeshBasicMaterial({ color: LINER, side: THREE.DoubleSide }),
+      reverse: this.reverseOff,
+      amber: new THREE.MeshStandardMaterial({ color: '#d9861c', emissive: '#ff8a1c', emissiveIntensity: 0.18, roughness: 0.3 }),
+      beacon: new THREE.MeshBasicMaterial({ color: '#ff9a2e', toneMapped: false }),
       lamp: this.lamp,
       tail: this.tailOff,
       red: this.redOff,
       blue: this.blueOff,
-      ember: new THREE.MeshBasicMaterial({ color: '#ff7a2e', toneMapped: false }),
       taxiSign: new THREE.MeshBasicMaterial({ map: sign('TAXI', { ink: '#15171a', ground: '#fff1c4', font: "900 96px 'Plus Jakarta Sans', Arial, sans-serif" }), toneMapped: false }),
       nata: lettering('PASTÉIS DE NATA', '#1f4f9e', '#fbf4e2', "800 58px Georgia, 'Times New Roman', serif", true),
       policia: lettering('POLÍCIA', '#ffffff', '#1546a8'),
@@ -137,15 +184,18 @@ export class VehicleFactory {
   setNight(night: number): void {
     this.lamp.emissiveIntensity = 0.45 + night * 3;
     this.tailOff.emissiveIntensity = 0.25 + night * 0.9;
-    this.glare.opacity = night * 0.75;
-    this.pool.opacity = night * 0.42;
+    this.glare.opacity = night * 0.9;
+    this.pool.opacity = night * 0.5;
+    // An afterburner is a tongue of fire after dark and a shimmer of heat at noon: never two bright spikes in daylight.
+    this.flame.opacity = 0.16 + night * 0.69;
+    this.flameReach = 0.5 + night * 0.5;
   }
 
   dispose(): void {
     for (const blueprint of this.blueprints.values()) disposeTree(blueprint);
     for (const geometry of this.riders.values()) geometry.dispose();
     const { red, blue } = this.flashes;
-    for (const material of [...Object.values(this.parts), ...this.paints.values(), this.tailOn, this.tailOff, this.redOn, this.redOff, this.blueOn, this.blueOff, this.glare, this.shadow, this.pool, this.flame, this.riderCloth, red, blue]) {
+    for (const material of [...Object.values(this.parts), ...this.paints.values(), ...this.calipers.values(), this.tailOn, this.tailOff, this.reverseOn, this.redOn, this.redOff, this.blueOn, this.blueOff, this.glare, this.shadow, this.pool, this.flame, this.riderCloth, red, blue]) {
       if ('map' in material && material.map instanceof THREE.Texture) material.map.dispose();
       material.dispose();
     }
@@ -154,7 +204,7 @@ export class VehicleFactory {
   private painted(color: string): THREE.Material {
     let material = this.paints.get(color);
     if (!material) {
-      material = new THREE.MeshPhysicalMaterial({ color, vertexColors: true, ...LACQUER });
+      material = bodywork(new THREE.MeshPhysicalMaterial({ color, vertexColors: true, ...LACQUER }));
       this.paints.set(color, material);
     }
     return material;
@@ -180,7 +230,23 @@ export class VehicleFactory {
     // A car's body sways on its springs; its wheels stay on the road.
     const axles = named('axles');
     group.add(road, axles, chassis);
-    chassis.add(model.body.build(this.parts));
+    const body = model.body.build(this.parts);
+    if (model.arches) {
+      // Every vertex of the bodywork knows where the wheels are; the shader leaves the holes.
+      for (const part of body.children as THREE.Mesh[]) {
+        if (part.name !== 'paint' && part.name !== 'gloss') continue;
+        const count = part.geometry.getAttribute('position').count;
+        const arch = new Float32Array(count * 4);
+        for (let i = 0; i < count; i += 1) arch.set(model.arches, i * 4);
+        part.geometry.setAttribute('arch', new THREE.BufferAttribute(arch, 4));
+      }
+    }
+    chassis.add(body);
+    if (model.driver) {
+      const driver = model.driver.build(this.parts);
+      driver.name = 'driver';
+      chassis.add(driver);
+    }
 
     const wheelGeometry = model.wheel.build(this.parts);
     const front = named('steering');
@@ -204,6 +270,15 @@ export class VehicleFactory {
       } else {
         hub.position.set(...at);
         (model.steering ? chassis : axles).add(hub);
+        if (model.calipers) {
+          // The caliper grips the disc and stays put while the wheel turns under it.
+          const { color, radius, width } = model.calipers;
+          const side = Math.sign(at[0]);
+          const caliper = new THREE.Mesh(new THREE.BoxGeometry(0.024, radius * 0.2, radius * 0.4), this.caliper(color));
+          caliper.position.set(side * (width * 0.31 + 0.013), radius * 0.31, -radius * 0.26);
+          caliper.rotation.x = -0.7;
+          hub.add(caliper);
+        }
       }
     }
 
@@ -211,15 +286,16 @@ export class VehicleFactory {
     const contact = new THREE.Mesh(new THREE.PlaneGeometry(width, length).rotateX(-Math.PI / 2), this.shadow);
     contact.name = 'contact';
     contact.position.y = 0.05;
-    const pool = new THREE.Mesh(new THREE.PlaneGeometry(5, 8).rotateX(-Math.PI / 2), this.pool);
+    const pool = new THREE.Mesh(new THREE.PlaneGeometry(Math.max(3.4, width * 1.7), 11).rotateX(-Math.PI / 2), this.pool);
     pool.name = 'pool';
-    pool.position.set(0, 0.16, length / 2 + 3.4);
+    pool.position.set(0, 0.16, length / 2 + 4.6);
     road.add(contact, pool);
 
     for (const [x, y, z] of model.lamps) {
       const glare = new THREE.Sprite(this.glare);
-      glare.position.set(x, y, z + 0.12);
-      glare.scale.setScalar(0.95);
+      // Just proud of the lens, so the car's own nose and anything in front of it hide the flare as they should.
+      glare.position.set(x, y, z + 0.03);
+      glare.scale.setScalar(0.46);
       chassis.add(glare);
     }
     const boost = named('boost');
@@ -242,6 +318,15 @@ export class VehicleFactory {
     chassis.add(lights);
     return group;
   }
+
+  private caliper(color: string): THREE.Material {
+    let material = this.calipers.get(color);
+    if (!material) {
+      material = new THREE.MeshStandardMaterial({ color, roughness: 0.42, metalness: 0.2 });
+      this.calipers.set(color, material);
+    }
+    return material;
+  }
 }
 
 /** One vehicle in the scene. Bearings are compass degrees, so heading `b` is `rotation.y = PI - b`. */
@@ -255,6 +340,8 @@ export class VehicleMesh {
   private readonly boost: THREE.Object3D;
   private readonly flashes: THREE.Object3D;
   private readonly rider: THREE.Object3D | undefined;
+  private readonly driver: THREE.Object3D | undefined;
+  private readonly reverses: THREE.Mesh[] = [];
   private readonly wheels: THREE.Object3D[] = [];
   private readonly turning: THREE.Object3D[] = [];
   private readonly tails: THREE.Mesh[] = [];
@@ -281,6 +368,7 @@ export class VehicleMesh {
     this.boost = part('boost');
     this.flashes = part('flashes');
     this.rider = group.getObjectByName('rider');
+    this.driver = group.getObjectByName('driver');
     group.traverse((node) => {
       if (node.name === 'wheel') this.wheels.push(node);
       else if (node.name === 'turning') this.turning.push(node);
@@ -288,6 +376,7 @@ export class VehicleMesh {
         if (node.name === 'tail') this.tails.push(node);
         else if (node.name === 'red') this.reds.push(node);
         else if (node.name === 'blue') this.blues.push(node);
+        else if (node.name === 'reverse') this.reverses.push(node);
       }
     });
   }
@@ -322,10 +411,12 @@ export class VehicleMesh {
 
     const tail = look.braking ? factory.tailOn : factory.tailOff;
     for (const mesh of this.tails) mesh.material = tail;
+    const reverse = look.reversing ? factory.reverseOn : factory.reverseOff;
+    for (const mesh of this.reverses) mesh.material = reverse;
 
     this.flame = damp(this.flame, look.boosting ? 1 : 0, 10, dt);
     this.boost.visible = this.flame > 0.05;
-    if (this.boost.visible) this.boost.children.forEach((cone, i) => cone.scale.set(1, 1, this.flame * (0.75 + 0.25 * Math.sin(this.time * 47 + i * 2))));
+    if (this.boost.visible) this.boost.children.forEach((cone, i) => cone.scale.set(1, 1, this.flame * factory.flameReach * (0.75 + 0.25 * Math.sin(this.time * 47 + i * 2))));
 
     // Two quick flashes a side, like the real bar.
     const beat = (this.time * 2.2) % 1;
@@ -339,6 +430,7 @@ export class VehicleMesh {
     if (redFlash) redFlash.visible = red;
     if (blueFlash) blueFlash.visible = blue;
     if (this.rider) this.rider.visible = look.rider;
+    if (this.driver) this.driver.visible = look.rider;
   }
 }
 
@@ -364,20 +456,46 @@ function roofSign(): THREE.BufferGeometry {
 
 // ------------------------------------------------------------------------------ wheels
 
-/** A road wheel with five spokes, both faces dressed. Radius and width in metres. */
-function carWheel(radius: number, width: number, rim: string, hub = '#2b2e33'): GeoBatch {
+/**
+ * A road wheel: a tyre with rounded shoulders round a deep dark barrel, a steel brake disc inside it, and thin alloy spokes
+ * on both faces, so one wheel serves either side of the car. Radius and width in metres.
+ */
+function carWheel(radius: number, width: number, rim: string, spokes = 10): GeoBatch {
   const w = new GeoBatch();
   const turned: Vec3 = [0, 0, Math.PI / 2];
-  w.cylinder('matte', [radius, radius, width * 0.82], [0, 0, 0], RUBBER, 26, turned);
-  w.cylinder('matte', [radius * 0.93, radius * 0.93, width], [0, 0, 0], RUBBER, 26, turned);
-  w.cylinder('matte', [radius * 0.68, radius * 0.68, width + 0.012], [0, 0, 0], hub, 22, turned);
-  for (let i = 0; i < 5; i += 1) {
-    const angle = (i / 5) * Math.PI * 2;
-    w.add('chrome', new THREE.BoxGeometry(width + 0.03, radius * 0.62, radius * 0.17), [0, Math.cos(angle) * radius * 0.34, Math.sin(angle) * radius * 0.34], rim, [angle, 0, 0]);
+  const half = width / 2;
+  const profile = (
+    [
+      [0.66, -1],
+      [0.9, -1],
+      [0.975, -0.8],
+      [1, -0.52],
+      [1, 0.52],
+      [0.975, 0.8],
+      [0.9, 1],
+      [0.66, 1],
+    ] as const
+  ).map(([r, x]) => new THREE.Vector2(r * radius, x * half));
+  w.add('matte', new THREE.LatheGeometry(profile, 28), [0, 0, 0], RUBBER, turned);
+  w.cylinder('matte', [radius * 0.67, radius * 0.67, width * 0.46], [0, 0, 0], '#0e0f11', 24, turned);
+  w.cylinder('chrome', [radius * 0.52, radius * 0.52, width * 0.62], [0, 0, 0], '#6f7174', 26, turned);
+  w.cylinder('matte', [radius * 0.2, radius * 0.2, width * 0.82], [0, 0, 0], '#26282c', 14, turned);
+  for (const side of [-1, 1]) {
+    const face = side * (half - 0.012);
+    w.add('chrome', new THREE.TorusGeometry(radius * 0.665, radius * 0.032, 6, 30).rotateY(Math.PI / 2), [face, 0, 0], rim);
+    for (let i = 0; i < spokes; i += 1) {
+      // Spokes in pairs that lean towards each other: a Y from the hub to the rim.
+      const lean = (i % 2 === 0 ? 1 : -1) * 0.17;
+      const angle = ((Math.floor(i / 2) * 2 + 0.5) / spokes) * Math.PI * 2 + lean;
+      const mid = radius * 0.4;
+      w.add('chrome', new THREE.BoxGeometry(0.016, radius * 0.54, radius * 0.062), [face - side * 0.004, Math.cos(angle) * mid, Math.sin(angle) * mid], rim, [angle - lean * 0.55, 0, 0]);
+    }
+    w.cylinder('chrome', [radius * 0.15, radius * 0.13, 0.022], [face, 0, 0], rim, 14, turned);
+    for (let i = 0; i < 5; i += 1) {
+      const angle = (i / 5) * Math.PI * 2;
+      w.cylinder('matte', [0.011, 0.011, 0.012], [face + side * 0.008, Math.cos(angle) * radius * 0.095, Math.sin(angle) * radius * 0.095], '#101113', 6, turned);
+    }
   }
-  w.add('chrome', new THREE.TorusGeometry(radius * 0.67, radius * 0.045, 6, 26).rotateY(Math.PI / 2), [width / 2 + 0.004, 0, 0], rim);
-  w.add('chrome', new THREE.TorusGeometry(radius * 0.67, radius * 0.045, 6, 26).rotateY(Math.PI / 2), [-width / 2 - 0.004, 0, 0], rim);
-  w.cylinder('chrome', [radius * 0.15, radius * 0.15, width + 0.04], [0, 0, 0], rim, 12, turned);
   return w;
 }
 
@@ -390,9 +508,30 @@ function fourWheels(x: number, y: number, front: number, rear: number): WheelSpe
   ];
 }
 
-/** Dark wheel housings, a hair proud of the bodywork. */
-function arches(b: GeoBatch, halfWidth: number, radius: number, y: number, axles: readonly number[]): void {
-  for (const z of axles) b.cylinder('matte', [radius, radius, halfWidth * 2 + 0.012], [0, y, z], '#0c0d0f', 26, [0, 0, Math.PI / 2]);
+/**
+ * What stands behind the hole the shader cuts for each wheel: a dark tub between the wheels and a dark tunnel from it out to
+ * the bodywork, so nobody ever looks through an arch into the hollow of the body.
+ * @param innerM how far from the middle of the car the wheels' inner faces stand
+ */
+function arches(b: GeoBatch, halfWidth: number, radius: number, y: number, axles: readonly number[], innerM: number, squash = 1): void {
+  const turned: Vec3 = [0, 0, Math.PI / 2];
+  const tunnel = halfWidth - 0.012 - innerM;
+  // Under a low bonnet the housing is flattened, so it never shows through the paint above it. (x is up until it is turned.)
+  const low = (geometry: THREE.BufferGeometry): THREE.BufferGeometry => geometry.scale(squash, 1, 1);
+  for (const z of axles) {
+    b.add('liner', low(new THREE.CylinderGeometry(radius, radius, innerM * 2, 24)), [0, y, z], LINER, turned);
+    for (const s of [-1, 1]) b.add('liner', low(new THREE.CylinderGeometry(radius, radius, tunnel, 24, 1, true, 0, Math.PI)), [s * (innerM + tunnel / 2), y, z], LINER, turned);
+  }
+}
+
+/** A lip of paint round the top of an arch: the flare every wing has, and the edge that hides the cut. */
+function flares(b: GeoBatch, halfWidth: number, radius: number, y: number, axles: readonly number[], color = '#ffffff', part = 'paint'): void {
+  for (const z of axles) {
+    for (const s of [-1, 1]) {
+      // Half a ring over the wheel, standing in the car's side.
+      b.add(part, new THREE.TorusGeometry(radius + 0.012, 0.02, 6, 22, Math.PI).rotateY(Math.PI / 2).scale(0.75, 1, 1), [s * (halfWidth - 0.004), y, z], color);
+    }
+  }
 }
 
 function plates(b: GeoBatch, front: number, rear: number, y: number): void {
@@ -400,6 +539,73 @@ function plates(b: GeoBatch, front: number, rear: number, y: number): void {
     b.box('matte', [0.46, 0.11, 0.016], [0, y, z], '#f7f7f2');
     b.box('matte', [0.045, 0.11, 0.018], [s * 0.21, y, z], '#2450a8');
   }
+}
+
+/** A tail pipe: polished outside, sooty inside. Nothing glows in it by day. */
+function tailpipe(b: GeoBatch, [x, y, z]: Vec3, radius: number): void {
+  b.cylinder('chrome', [radius, radius, 0.14], [x, y, z + 0.06], '#9aa0a5', 16, [Math.PI / 2, 0, 0]);
+  b.cylinder('matte', [radius * 0.78, radius * 0.78, 0.012], [x, y, z - 0.013], '#060606', 14, [Math.PI / 2, 0, 0]);
+}
+
+interface CabinPlan {
+  /** Base of the glass. */
+  deck: number;
+  /** Height of the driver's eyes: only head and shoulders stand above the deck. */
+  eye: number;
+  /** Driver's seat: x is their place across the car (the left, in Portugal), z where their hips are. */
+  seat: readonly [x: number, z: number];
+  /** Rear bench, if there is one. */
+  bench?: number;
+  halfWidth: number;
+  /** Front of the dashboard. */
+  dash: number;
+  uniform: 'police' | 'guard' | 'driver';
+}
+
+/** Everything behind the glass: a dark deck, seats with headrests, a dashboard and wheel. Returns whoever drives. */
+function cabin(b: GeoBatch, { deck, eye, seat: [x, z], bench, halfWidth, dash, uniform }: CabinPlan): GeoBatch {
+  const floor = deck + 0.012;
+  const back = bench ?? z;
+  b.box('cabin', [halfWidth * 2, 0.024, dash - back + 0.75], [0, floor, (dash + back - 0.75) / 2 + 0.1], CABIN);
+  b.add('cabin', loft([[dash + 0.1, halfWidth, floor, floor + 0.05], [dash - 0.12, halfWidth, floor, floor + 0.1], [dash - 0.3, halfWidth - 0.02, floor, floor + 0.07]], 8, 16), [0, 0, 0], '#0c0d0f');
+  const seatTop = Math.max(floor + 0.06, eye - 0.13);
+  for (const side of [1, -1]) {
+    b.add('cabin', loft([[z - 0.14, 0.2, floor - 0.1, seatTop - 0.05], [z - 0.22, 0.2, floor - 0.1, seatTop], [z - 0.3, 0.18, floor - 0.1, seatTop - 0.03]], 5, 14), [side * x, 0, 0], '#1c1d21');
+    b.add('cabin', ellipsoid(0.1, 0.08, 0.045, 12), [side * x, eye - 0.02, z - 0.25], '#1c1d21');
+  }
+  if (bench !== undefined) {
+    const benchTop = Math.max(floor + 0.06, eye - 0.2);
+    b.add('cabin', loft([[bench + 0.1, halfWidth - 0.06, floor - 0.1, benchTop - 0.05], [bench, halfWidth - 0.06, floor - 0.1, benchTop], [bench - 0.1, halfWidth - 0.08, floor - 0.1, benchTop - 0.03]], 6, 14), [0, 0, 0], '#1c1d21');
+    for (const side of [1, -1]) b.add('cabin', ellipsoid(0.095, 0.07, 0.04, 10), [side * x, benchTop + 0.07, bench], '#1c1d21');
+  }
+  // Wheel and column
+  const wheelAt: Vec3 = [x, Math.max(floor + 0.05, eye - 0.31), z + 0.42];
+  b.add('cabin', new THREE.TorusGeometry(0.165, 0.016, 8, 22), wheelAt, '#0a0a0b', [-0.42, 0, 0]);
+  b.beam('cabin', wheelAt, [x, floor, dash - 0.14], 0.035, '#0a0a0b');
+
+  const cloth = uniform === 'police' ? '#1b2f5c' : uniform === 'guard' ? '#2b3138' : '#3a3f47';
+  const skin = '#b98566';
+  const d = new GeoBatch();
+  const hips = eye - 0.64;
+  d.add('cabin', loft([[z + 0.1, 0.19, hips, hips + 0.42], [z, 0.21, hips, hips + 0.47], [z - 0.12, 0.2, hips, hips + 0.46]], 3.2, 14), [x, 0, 0], cloth);
+  d.add('cabin', capsule([x, hips + 0.45, z - 0.02], [x, hips + 0.52, z], 0.05, 8), [0, 0, 0], skin);
+  d.add('cabin', ellipsoid(0.088, 0.108, 0.1, 14), [x, hips + 0.62, z + 0.01], skin);
+  if (uniform === 'police') {
+    // Peaked cap
+    d.add('cabin', ellipsoid(0.098, 0.05, 0.105, 12), [x, hips + 0.7, z + 0.005], '#16254a');
+    d.box('cabin', [0.15, 0.012, 0.08], [x, hips + 0.675, z + 0.11], '#0b0c0e');
+  } else {
+    d.add('cabin', ellipsoid(0.092, 0.07, 0.102, 12), [x, hips + 0.675, z - 0.012], uniform === 'guard' ? '#15171a' : '#2a211b');
+  }
+  for (const side of [-1, 1]) {
+    const shoulder: Vec3 = [x + side * 0.19, hips + 0.4, z];
+    const elbow: Vec3 = [x + side * 0.24, hips + 0.22, z + 0.16];
+    const grip: Vec3 = [x + side * 0.13, wheelAt[1] + 0.06, wheelAt[2] - 0.03];
+    d.add('cabin', capsule(shoulder, elbow, 0.05, 8), [0, 0, 0], cloth);
+    d.add('cabin', capsule(elbow, grip, 0.042, 8), [0, 0, 0], cloth);
+    d.add('cabin', ellipsoid(0.04, 0.04, 0.045, 8), grip, skin);
+  }
+  return d;
 }
 
 // ------------------------------------------------------------------------------ models
@@ -515,7 +721,7 @@ function superbike(): Model {
   }
   // Titanium silencer, tail light, plate
   b.cylinder('chrome', [0.055, 0.065, 0.42], [-0.17, 0.52, -0.66], '#b6b2a6', 14, [Math.PI / 2 + 0.25, 0, 0]);
-  b.cylinder('ember', [0.036, 0.036, 0.02], [-0.17, 0.575, -0.872], '#ffffff', 12, [Math.PI / 2 + 0.25, 0, 0]);
+  b.cylinder('matte', [0.04, 0.04, 0.012], [-0.17, 0.5755, -0.868], '#060606', 12, [Math.PI / 2 + 0.25, 0, 0]);
   b.box('tail', [0.1, 0.03, 0.03], [0, 0.92, -1.02]);
   b.box('matte', [0.17, 0.11, 0.012], [0, 0.66, -0.98], '#f7f7f2');
   b.beam('matte', [0, 0.84, -0.86], [0, 0.68, -0.98], 0.03, TRIM);
@@ -559,59 +765,78 @@ function superbike(): Model {
 
 function supercar(): Model {
   const white = '#ffffff';
+  const RADIUS = 0.335;
+  const WIDTH = 0.29;
+  const AXLES = [1.36, -1.34] as const;
   const b = new GeoBatch();
   const body: Station[] = [
     [2.22, 0.62, 0.24, 0.38],
     [2.1, 0.84, 0.17, 0.5],
-    [1.75, 0.94, 0.13, 0.62],
-    [1.25, 0.97, 0.13, 0.73],
-    [0.7, 0.93, 0.13, 0.75],
-    [0, 0.92, 0.13, 0.77],
-    [-0.6, 0.96, 0.13, 0.83],
+    [1.75, 0.94, 0.13, 0.64],
+    [1.25, 0.97, 0.13, 0.745],
+    [0.7, 0.95, 0.13, 0.76],
+    [0, 0.94, 0.13, 0.78],
+    [-0.6, 0.97, 0.13, 0.84],
     [-1.25, 1.01, 0.14, 0.9],
     [-1.8, 0.98, 0.2, 0.89],
     [-2.12, 0.9, 0.32, 0.84],
     [-2.2, 0.8, 0.4, 0.78],
   ];
-  b.add('paint', loft(body, 4.2, 32), [0, 0, 0], white);
-  // Low canopy: dark glass under a painted roof blade
-  b.add('glass', loft([[1.05, 0.62, 0.62, 0.72], [0.6, 0.7, 0.62, 0.95], [0.15, 0.69, 0.62, 1.11], [-0.35, 0.66, 0.62, 1.14], [-0.9, 0.58, 0.62, 1.05], [-1.55, 0.42, 0.62, 0.9]], 3.4), [0, 0, 0], white);
+  b.add('paint', loft(body, 4.2, 36), [0, 0, 0], white);
+  // Front wings stand a little above the bonnet between them, over the tyres
+  for (const s of [-1, 1]) b.add('paint', loft([[1.86, 0.05, 0.3, 0.52], [1.66, 0.135, 0.22, 0.705], [1.36, 0.16, 0.2, 0.752], [1.06, 0.14, 0.22, 0.76], [0.82, 0.05, 0.4, 0.74]], 3, 20), [s * 0.812, 0, 0], white);
+  // Low canopy: tinted glass under a painted roof blade, with the cabin behind it
+  b.add('glass', loft([[1.05, 0.62, 0.7, 0.74], [0.6, 0.7, 0.7, 0.95], [0.15, 0.69, 0.7, 1.11], [-0.35, 0.66, 0.7, 1.14], [-0.9, 0.58, 0.7, 1.05], [-1.55, 0.42, 0.7, 0.9]], 3.4), [0, 0, 0], white);
   b.add('paint', loft([[0.12, 0.46, 1.02, 1.125], [-0.35, 0.5, 1.02, 1.158], [-0.92, 0.44, 0.96, 1.075], [-1.55, 0.26, 0.8, 0.925]], 3.4), [0, 0, 0], white);
-  for (const s of [-1, 1]) b.beam('paint', [s * 0.64, 0.74, 1.02], [s * 0.56, 1.1, 0.14], 0.05, white, 0.05);
-  // Twin racing stripe over the nose
-  for (const s of [-1, 1]) b.beam('gloss', [s * 0.16, 0.505, 2.09], [s * 0.16, 0.742, 1.2], 0.02, '#f7f4ec', 0.12);
-  // Black splitter, skirts, side intakes, louvres and diffuser
-  b.box('matte', [1.72, 0.035, 0.34], [0, 0.13, 2.08], TRIM);
+  for (const s of [-1, 1]) b.beam('paint', [s * 0.64, 0.76, 1.02], [s * 0.56, 1.1, 0.14], 0.05, white, 0.05);
+  const driver = cabin(b, { deck: 0.77, eye: 1.0, seat: [0.34, -0.22], halfWidth: 0.56, dash: 0.62, uniform: 'driver' });
+  // Twin racing stripe: the bonnet's own sections a few millimetres proud, so it lies on the paint instead of fighting it
+  const stripe = loft([[2.2, 0.055, 0.3, 0.386], [2.1, 0.055, 0.4, 0.506], [1.75, 0.055, 0.5, 0.646], [1.25, 0.055, 0.6, 0.751], [0.98, 0.055, 0.62, 0.758]], 12, 12);
+  for (const s of [-1, 1]) b.add('gloss', stripe.clone(), [s * 0.16, 0, 0], '#ebe7dc');
+  stripe.dispose();
+  // Black splitter, skirts and diffuser
+  // The splitter follows the nose in plan: a lip a hand wide under it, not a plank across the front
+  b.add('matte', loft([[2.275, 0.6, 0.112, 0.148], [2.2, 0.79, 0.112, 0.148], [1.92, 0.9, 0.112, 0.148]], 8, 12), [0, 0, 0], TRIM);
   b.box('matte', [1.0, 0.16, 0.05], [0, 0.27, 2.17], TRIM);
   for (const s of [-1, 1]) {
-    b.box('matte', [0.06, 0.07, 1.9], [s * 0.95, 0.16, -0.02], TRIM);
-    b.add('matte', new THREE.BoxGeometry(0.1, 0.26, 0.4), [s * 0.94, 0.56, -0.66], TRIM, [0.35, 0, 0]);
+    b.box('matte', [0.06, 0.07, 1.5], [s * 0.95, 0.16, 0.0], TRIM);
+    // Side intake let into the flank ahead of the rear wheel: a dark mouth a finger deep, flush with the door
+    b.add('matte', new THREE.BoxGeometry(0.014, 0.2, 0.36), [s * 0.978, 0.5, -0.6], '#08090a', [0, s * -0.075, 0]);
+    for (const dy of [-0.05, 0.02]) b.add('matte', new THREE.BoxGeometry(0.018, 0.012, 0.34), [s * 0.981, 0.5 + dy, -0.6], '#2a2c30', [0, s * -0.075, 0]);
     b.add('matte', new THREE.BoxGeometry(0.3, 0.12, 0.05), [s * 0.66, 0.3, 2.1], TRIM, [0, s * 0.35, 0]);
-    // Slim lamps swept back over the wings, and mirrors on stalks
-    b.add('lamp', new THREE.BoxGeometry(0.36, 0.035, 0.1), [s * 0.64, 0.525, 1.93], white, [0.35, s * 0.42, s * -0.1]);
-    b.beam('matte', [s * 0.84, 0.76, 0.72], [s * 1.0, 0.86, 0.68], 0.03, TRIM);
-    b.add('paint', ellipsoid(0.1, 0.06, 0.05, 12), [s * 1.03, 0.88, 0.67], white);
-    b.box('matte', [0.012, 0.44, 0.012], [s * 0.935, 0.46, 0.62], '#0c0d0f');
+    // Lamp housings swept back over the wings: a dark bed, a blade of light and an amber tip
+    b.add('matte', new THREE.BoxGeometry(0.4, 0.02, 0.17), [s * 0.63, 0.522, 1.93], '#0a0b0c', [0.35, s * 0.42, s * -0.1]);
+    b.add('lamp', new THREE.BoxGeometry(0.3, 0.03, 0.07), [s * 0.6, 0.534, 1.95], white, [0.35, s * 0.42, s * -0.1]);
+    b.add('amber', new THREE.BoxGeometry(0.07, 0.028, 0.06), [s * 0.79, 0.53, 1.84], white, [0.35, s * 0.42, s * -0.1]);
+    // Mirrors on stalks, door shut lines
+    b.beam('matte', [s * 0.84, 0.78, 0.72], [s * 1.0, 0.88, 0.68], 0.03, TRIM);
+    b.add('paint', ellipsoid(0.1, 0.06, 0.05, 12), [s * 1.03, 0.9, 0.67], white);
+    b.box('matte', [0.012, 0.44, 0.012], [s * 0.952, 0.48, 0.62], '#0c0d0f');
+    b.box('matte', [0.012, 0.44, 0.012], [s * 0.966, 0.5, -0.28], '#0c0d0f');
     // Rear wing uprights
     b.beam('matte', [s * 0.6, 0.86, -1.9], [s * 0.6, 1.18, -2.02], 0.09, TRIM, 0.03);
     b.box('matte', [0.03, 0.17, 0.4], [s * 0.94, 1.2, -2.04], TRIM);
+    // Reverse lamps under the light bar
+    b.box('reverse', [0.16, 0.035, 0.03], [s * 0.52, 0.655, -2.203]);
   }
   for (let i = 0; i < 4; i += 1) b.box('matte', [0.62 - i * 0.05, 0.02, 0.07], [0, 0.955 - i * 0.02, -1.1 - i * 0.16], TRIM);
   b.add('paint', new THREE.BoxGeometry(1.86, 0.035, 0.34), [0, 1.2, -2.04], white, [0.12, 0, 0]);
-  b.box('tail', [1.5, 0.045, 0.04], [0, 0.72, -2.2]);
+  b.box('matte', [1.58, 0.075, 0.03], [0, 0.72, -2.195], '#0a0b0c');
+  b.box('tail', [1.5, 0.038, 0.04], [0, 0.72, -2.2]);
   b.box('matte', [1.5, 0.2, 0.08], [0, 0.4, -2.18], TRIM);
   for (const x of [-0.45, -0.15, 0.15, 0.45]) b.box('matte', [0.025, 0.14, 0.3], [x, 0.24, -2.1], TRIM);
-  for (const s of [-1, 1]) {
-    b.cylinder('chrome', [0.075, 0.075, 0.14], [s * 0.2, 0.46, -2.22], '#8f959a', 16, [Math.PI / 2, 0, 0]);
-    b.cylinder('ember', [0.052, 0.052, 0.02], [s * 0.2, 0.46, -2.288], white, 14, [Math.PI / 2, 0, 0]);
-  }
+  for (const s of [-1, 1]) tailpipe(b, [s * 0.2, 0.46, -2.27], 0.072);
   plates(b, 2.225, -2.235, 0.31);
-  arches(b, 0.965, 0.385, 0.35, [1.36, -1.34]);
+  arches(b, 0.965, 0.375, RADIUS + 0.01, AXLES, 0.5, 0.86);
+  flares(b, 0.975, 0.375, RADIUS + 0.01, AXLES);
   return {
     body: b,
-    wheel: carWheel(0.345, 0.28, '#c7ccd2'),
-    wheels: fourWheels(0.855, 0.345, 1.36, -1.34),
-    lamps: [[0.64, 0.52, 2], [-0.64, 0.52, 2]],
+    driver,
+    arches: [AXLES[0], AXLES[1], 0.375, RADIUS + 0.01],
+    calipers: { color: '#c21f2a', radius: RADIUS, width: WIDTH },
+    wheel: carWheel(RADIUS, WIDTH, '#b9bec4'),
+    wheels: fourWheels(0.965 - 0.03 - WIDTH / 2, RADIUS, AXLES[0], AXLES[1]),
+    lamps: [[0.62, 0.55, 1.99], [-0.62, 0.55, 1.99]],
     exhausts: [[0.2, 0.46, -2.3], [-0.2, 0.46, -2.3]],
     shadow: [2.8, 5.4],
   };
@@ -620,6 +845,9 @@ function supercar(): Model {
 function sedan(livery: 'taxi' | 'police'): Model {
   const white = '#ffffff';
   const taxi = livery === 'taxi';
+  const RADIUS = 0.335;
+  const WIDTH = 0.23;
+  const AXLES = [1.42, -1.38] as const;
   const b = new GeoBatch();
   const body: Station[] = [
     [2.3, 0.7, 0.3, 0.62],
@@ -632,27 +860,36 @@ function sedan(livery: 'taxi' | 'police'): Model {
     [-2.18, 0.84, 0.26, 0.92],
     [-2.3, 0.74, 0.34, 0.84],
   ];
-  b.add('paint', loft(body, 5.5, 32), [0, 0, 0], white);
-  // Greenhouse, then a roof and pillars in the livery's colour
-  b.add('glass', loft([[1.2, 0.72, 0.86, 0.94], [0.72, 0.75, 0.86, 1.18], [0.28, 0.72, 0.86, 1.4], [-0.35, 0.71, 0.86, 1.44], [-0.95, 0.7, 0.86, 1.4], [-1.42, 0.7, 0.86, 1.16], [-1.8, 0.68, 0.86, 0.98]], 5), [0, 0, 0], white);
-  const roof = taxi ? '#4fc1a0' : '#f4f6f8';
+  b.add('paint', loft(body, 5.5, 36), [0, 0, 0], white);
+  // Greenhouse of tinted glass over the cabin, then a roof and pillars in the livery's colour
+  b.add('glass', loft([[1.2, 0.72, 0.9, 0.94], [0.72, 0.75, 0.9, 1.18], [0.28, 0.72, 0.9, 1.4], [-0.35, 0.71, 0.9, 1.44], [-0.95, 0.7, 0.9, 1.4], [-1.42, 0.7, 0.9, 1.16], [-1.8, 0.68, 0.9, 0.98]], 5), [0, 0, 0], white);
+  const driver = cabin(b, { deck: 0.93, eye: 1.24, seat: [0.36, -0.2], bench: -1.05, halfWidth: 0.64, dash: 0.74, uniform: taxi ? 'driver' : 'police' });
+  const roof = taxi ? '#3f9c84' : '#eceff2';
   b.add('gloss', loft([[0.32, 0.6, 1.34, 1.42], [0.1, 0.665, 1.34, 1.462], [-0.4, 0.675, 1.34, 1.475], [-0.9, 0.655, 1.34, 1.44], [-1.05, 0.6, 1.32, 1.4]], 5), [0, 0, 0], roof);
   for (const s of [-1, 1]) {
     b.beam('gloss', [s * 0.735, 0.93, 1.12], [s * 0.635, 1.41, 0.3], 0.06, roof, 0.05);
     b.beam('gloss', [s * 0.75, 0.94, -0.28], [s * 0.665, 1.42, -0.28], 0.07, taxi ? TRIM : roof, 0.05);
     b.beam('gloss', [s * 0.73, 0.96, -1.62], [s * 0.64, 1.4, -1.02], 0.09, roof, 0.05);
     // Door gaps, handles, mirrors, sills
-    for (const z of [0.92, -0.28, -1.2]) b.box('matte', [0.012, 0.58, 0.014], [s * 0.898, 0.6, z], taxi ? '#3a3d42' : '#8e949c');
-    for (const z of [0.0, -1.02]) b.box('chrome', [0.03, 0.03, 0.16], [s * 0.91, 0.78, z], CHROME);
+    for (const z of [0.92, -0.28, -0.98]) b.box('matte', [0.012, 0.58, 0.014], [s * 0.898, 0.6, z], taxi ? '#2c2f33' : '#7d838b');
+    for (const z of [0.0, -0.86]) b.box('chrome', [0.03, 0.03, 0.16], [s * 0.91, 0.78, z], CHROME);
     b.add('paint', ellipsoid(0.1, 0.075, 0.06, 12), [s * 0.99, 0.99, 0.86], white);
-    b.box('matte', [0.05, 0.08, 2.1], [s * 0.88, 0.22, 0], TRIM);
-    b.add('lamp', new THREE.BoxGeometry(0.34, 0.13, 0.08), [s * 0.62, 0.65, 2.19], white, [0, s * 0.32, 0]);
-    b.add('tail', new THREE.BoxGeometry(0.3, 0.15, 0.06), [s * 0.64, 0.74, -2.24], white, [0, s * -0.25, 0]);
+    b.box('matte', [0.05, 0.08, 1.9], [s * 0.88, 0.22, 0.02], TRIM);
+    // Headlamp: a dark bed let into the wing, two projectors and an amber corner
+    b.add('matte', new THREE.BoxGeometry(0.4, 0.16, 0.06), [s * 0.61, 0.65, 2.17], '#0a0b0c', [0, s * 0.32, 0]);
+    for (const dx of [-0.08, 0.07]) b.add('lamp', ellipsoid(0.058, 0.058, 0.03, 12), [s * (0.6 + dx), 0.655, 2.205 - (dx + 0.08) * 0.33]);
+    b.add('amber', new THREE.BoxGeometry(0.07, 0.11, 0.05), [s * 0.79, 0.65, 2.115], white, [0, s * 0.32, 0]);
+    // Tail cluster: brake lamp outboard, reverse lamp and amber inboard
+    b.add('matte', new THREE.BoxGeometry(0.36, 0.19, 0.05), [s * 0.63, 0.74, -2.225], '#0a0b0c', [0, s * -0.25, 0]);
+    b.add('tail', new THREE.BoxGeometry(0.19, 0.15, 0.05), [s * 0.7, 0.74, -2.232], white, [0, s * -0.25, 0]);
+    b.add('reverse', new THREE.BoxGeometry(0.1, 0.07, 0.05), [s * 0.53, 0.705, -2.262], white, [0, s * -0.25, 0]);
+    b.add('amber', new THREE.BoxGeometry(0.1, 0.06, 0.05), [s * 0.53, 0.778, -2.262], white, [0, s * -0.25, 0]);
   }
   b.box('matte', [0.84, 0.17, 0.05], [0, 0.6, 2.27], TRIM);
   for (const y of [0.56, 0.61, 0.66]) b.box('chrome', [0.8, 0.014, 0.02], [0, y, 2.297], CHROME);
   b.box('matte', [1.62, 0.1, 0.12], [0, 0.34, 2.24], TRIM);
   b.box('matte', [1.62, 0.12, 0.12], [0, 0.38, -2.26], TRIM);
+  tailpipe(b, [-0.5, 0.27, -2.34], 0.04);
   plates(b, 2.312, -2.328, 0.42);
 
   if (taxi) {
@@ -661,21 +898,29 @@ function sedan(livery: 'taxi' | 'police'): Model {
     b.add('gloss', loft([[2.0, 0.881, 0.66, 0.69], [1.05, 0.906, 0.69, 0.72], [-1.2, 0.906, 0.7, 0.73], [-1.9, 0.89, 0.7, 0.73]], 9), [0, 0, 0], roof);
   } else {
     // Cobalt belt with the lettering on the doors, and the lightbar
-    b.add('gloss', loft([[2.17, 0.852, 0.46, 0.7], [1.7, 0.899, 0.46, 0.7], [1.05, 0.909, 0.46, 0.7], [-1.2, 0.909, 0.46, 0.7], [-1.8, 0.899, 0.46, 0.7], [-2.17, 0.848, 0.46, 0.7]], 12), [0, 0, 0], '#1546a8');
+    b.add('gloss', loft([[2.17, 0.852, 0.46, 0.7], [1.7, 0.899, 0.46, 0.7], [1.05, 0.909, 0.46, 0.7], [-1.2, 0.909, 0.46, 0.7], [-1.8, 0.899, 0.46, 0.7], [-2.17, 0.848, 0.46, 0.7]], 12), [0, 0, 0], '#14408f');
     for (const s of [-1, 1]) b.add('policia', new THREE.PlaneGeometry(0.98, 0.245), [s * 0.914, 0.58, 0.3], white, [0, (s * Math.PI) / 2, 0]);
     b.add('policiaHood', new THREE.PlaneGeometry(0.86, 0.215), [0, 0.905, 1.62], white, [-Math.PI / 2 + 0.11, 0, 0]);
     b.box('matte', [1.16, 0.045, 0.3], [0, 1.495, -0.25], '#24272c');
     b.box('red', [0.46, 0.11, 0.26], [-0.33, 1.57, -0.25]);
     b.box('blue', [0.46, 0.11, 0.26], [0.33, 1.57, -0.25]);
     b.box('chrome', [0.18, 0.1, 0.24], [0, 1.565, -0.25], CHROME);
+    // Push bar and a spot lamp on the pillar: a car that works for its living
+    for (const x of [-0.34, 0.34]) b.beam('matte', [x, 0.3, 2.36], [x, 0.78, 2.34], 0.05, '#15171a');
+    b.beam('matte', [-0.4, 0.74, 2.35], [0.4, 0.74, 2.35], 0.05, '#15171a');
+    b.beam('matte', [-0.4, 0.5, 2.36], [0.4, 0.5, 2.36], 0.04, '#15171a');
   }
-  arches(b, 0.895, 0.385, 0.35, [1.42, -1.38]);
+  arches(b, 0.905, 0.385, RADIUS + 0.012, AXLES, 0.52);
+  flares(b, 0.915, 0.385, RADIUS + 0.012, AXLES, taxi ? white : '#eceff2', taxi ? 'paint' : 'gloss');
   return {
     body: b,
-    wheel: carWheel(0.335, 0.22, taxi ? CHROME : '#9da3aa'),
-    wheels: fourWheels(0.8, 0.335, 1.42, -1.38),
-    lamps: [[0.62, 0.65, 2.24], [-0.62, 0.65, 2.24]],
-    exhausts: [[-0.5, 0.26, -2.34]],
+    driver,
+    arches: [AXLES[0], AXLES[1], 0.385, RADIUS + 0.012],
+    calipers: { color: taxi ? '#3a3d42' : '#1c4fb0', radius: RADIUS, width: WIDTH },
+    wheel: carWheel(RADIUS, WIDTH, taxi ? '#c4c8cc' : '#2b2d31', taxi ? 10 : 6),
+    wheels: fourWheels(0.9 - 0.035 - WIDTH / 2, RADIUS, AXLES[0], AXLES[1]),
+    lamps: [[0.6, 0.655, 2.22], [-0.6, 0.655, 2.22]],
+    exhausts: [[-0.5, 0.27, -2.36]],
     shadow: [2.95, 5.4],
   };
 }
@@ -688,7 +933,8 @@ function cashVan(): Model {
   // Vault box behind an upright cab
   b.add('paint', loft([[0.86, 1.0, 0.42, 2.36], [0.8, 1.04, 0.4, 2.4], [-2.7, 1.04, 0.4, 2.4], [-2.78, 1.0, 0.44, 2.35]], 16, 40), [0, 0, 0], white);
   b.add('paint', loft([[2.78, 0.82, 0.46, 1.02], [2.66, 0.96, 0.4, 1.16], [1.95, 0.98, 0.38, 1.26], [0.8, 1.0, 0.38, 1.3]], 9, 32), [0, 0, 0], white);
-  b.add('glass', loft([[1.98, 0.82, 1.2, 1.3], [1.6, 0.86, 1.2, 1.94], [1.45, 0.88, 1.2, 2.04], [0.8, 0.9, 1.2, 2.08]], 9, 32), [0, 0, 0], white);
+  b.add('glass', loft([[1.98, 0.82, 1.24, 1.3], [1.6, 0.86, 1.24, 1.94], [1.45, 0.88, 1.24, 2.04], [0.8, 0.9, 1.24, 2.08]], 9, 32), [0, 0, 0], white);
+  const driver = cabin(b, { deck: 1.27, eye: 1.84, seat: [0.42, 0.98], halfWidth: 0.78, dash: 1.72, uniform: 'guard' });
   b.add('paint', loft([[1.56, 0.84, 1.98, 2.06], [1.4, 0.9, 1.96, 2.14], [0.8, 0.94, 1.96, 2.2]], 9, 32), [0, 0, 0], white);
   for (const s of [-1, 1]) {
     b.beam('paint', [s * 0.84, 1.28, 1.96], [s * 0.86, 2.02, 1.5], 0.09, white, 0.07);
@@ -702,8 +948,13 @@ function cashVan(): Model {
     b.box('matte', [0.1, 0.05, 1.0], [s * 1.0, 0.42, 1.3], TRIM);
     b.beam('matte', [s * 0.95, 1.4, 1.75], [s * 1.18, 1.5, 1.72], 0.035, TRIM);
     b.box('matte', [0.06, 0.3, 0.17], [s * 1.2, 1.56, 1.72], TRIM);
-    b.add('lamp', ellipsoid(0.12, 0.12, 0.05, 16), [s * 0.68, 0.86, 2.76]);
-    b.box('tail', [0.12, 0.3, 0.04], [s * 0.9, 0.82, -2.79]);
+    b.cylinder('matte', [0.15, 0.15, 0.05], [s * 0.68, 0.86, 2.755], '#0a0b0c', 18, [Math.PI / 2, 0, 0]);
+    b.add('lamp', ellipsoid(0.115, 0.115, 0.045, 16), [s * 0.68, 0.86, 2.775]);
+    b.box('amber', [0.1, 0.07, 0.04], [s * 0.9, 0.86, 2.78]);
+    b.box('matte', [0.15, 0.5, 0.03], [s * 0.9, 0.84, -2.782], '#0a0b0c');
+    b.box('tail', [0.12, 0.2, 0.04], [s * 0.9, 0.93, -2.79]);
+    b.box('reverse', [0.12, 0.09, 0.04], [s * 0.9, 0.75, -2.79]);
+    b.box('amber', [0.12, 0.07, 0.04], [s * 0.9, 0.655, -2.79]);
     // Barred rear doors
     b.box('chrome', [0.62, 1.42, 0.03], [s * 0.34, 1.4, -2.785], steel);
     b.box('matte', [0.36, 0.2, 0.035], [s * 0.34, 1.86, -2.79], '#0c0d0f');
@@ -718,15 +969,48 @@ function cashVan(): Model {
   for (const x of [-0.5, 0.5]) b.beam('chrome', [x, 0.4, 2.94], [x, 1.12, 2.9], 0.06, '#2b2f34');
   b.beam('chrome', [-0.62, 1.1, 2.9], [0.62, 1.1, 2.9], 0.06, '#2b2f34');
   b.box('chrome', [2.02, 0.2, 0.22], [0, 0.44, -2.84], steel);
-  b.box('ember', [0.3, 0.09, 0.14], [0, 2.44, 0.6]);
+  b.box('beacon', [0.3, 0.09, 0.14], [0, 2.44, 0.6]);
+  tailpipe(b, [0.6, 0.3, -2.86], 0.05);
   plates(b, 2.93, -2.96, 0.46);
-  arches(b, 1.035, 0.5, 0.44, [1.86, -1.75]);
+  // The cab is narrower than the vault behind it.
+  arches(b, 0.99, 0.5, 0.44, [1.86], 0.56);
+  flares(b, 1.0, 0.5, 0.44, [1.86]);
+  arches(b, 1.045, 0.5, 0.44, [-1.75], 0.56);
+  flares(b, 1.055, 0.5, 0.44, [-1.75]);
   return {
     body: b,
-    wheel: carWheel(0.425, 0.32, '#8d949a', '#3a3f45'),
-    wheels: fourWheels(0.885, 0.425, 1.86, -1.75),
+    driver,
+    arches: [1.86, -1.75, 0.5, 0.44],
+    wheel: carWheel(0.425, 0.32, '#5d6369', 6),
+    wheels: fourWheels(0.81, 0.425, 1.86, -1.75),
     lamps: [[0.68, 0.86, 2.8], [-0.68, 0.86, 2.8]],
     exhausts: [[0.6, 0.3, -2.9]],
     shadow: [3.3, 6.7],
   };
+}
+
+/** Dipped headlights on the road ahead: two soft lobes, bright by the bumper and gone ten metres on. Up the image is away. */
+function beams(): THREE.Texture {
+  return painted(96, 192, (ctx) => {
+    ctx.clearRect(0, 0, 96, 192);
+    ctx.globalCompositeOperation = 'lighter';
+    for (const x of [34, 62]) {
+      const lobe = ctx.createRadialGradient(x, 150, 2, x, 104, 104);
+      lobe.addColorStop(0, 'rgba(255,255,255,0.62)');
+      lobe.addColorStop(0.3, 'rgba(255,255,255,0.3)');
+      lobe.addColorStop(0.7, 'rgba(255,255,255,0.08)');
+      lobe.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.fillStyle = lobe;
+      ctx.fillRect(0, 0, 96, 192);
+    }
+    // Nothing right at the edges of the plane, or its outline would show.
+    ctx.globalCompositeOperation = 'destination-in';
+    const fade = ctx.createLinearGradient(0, 0, 0, 192);
+    fade.addColorStop(0, 'rgba(0,0,0,0)');
+    fade.addColorStop(0.22, 'rgba(0,0,0,1)');
+    fade.addColorStop(0.9, 'rgba(0,0,0,1)');
+    fade.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = fade;
+    ctx.fillRect(0, 0, 96, 192);
+  });
 }

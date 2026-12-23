@@ -6,7 +6,7 @@ const DEG = Math.PI / 180;
 const kph = (value: number): number => value / 3.6;
 
 /** How the motor sounds; read by the sound engine. */
-export type MotorVoice = 'scooter' | 'car' | 'sport' | 'truck';
+export type MotorVoice = 'scooter' | 'car' | 'sport' | 'bike' | 'truck';
 
 export interface VehicleSpec {
   id: VehicleId;
@@ -98,7 +98,7 @@ export const VEHICLES: readonly VehicleSpec[] = [
     halfLengthM: 1.06,
     halfWidthM: 0.38,
     hijackStars: 1,
-    voice: 'sport',
+    voice: 'bike',
     paints: ['#1448b8', '#c81e2b', '#1c1e22', '#e8ecef'],
   },
   {
@@ -147,6 +147,22 @@ export interface Vehicle {
   readonly paint: string;
   /** An armoured van still carrying its cash. */
   loaded: boolean;
+  /** How battered it is, 0..1: from showroom to a wreck that barely runs. */
+  wear: number;
+}
+
+/** Past this much wear the motor smokes; a wreck has this share of its power left. */
+export const SMOKING_WEAR = 0.65;
+const WRECK_POWER = 0.3;
+
+/** Share of its power a motor still has. */
+export function powerOf({ wear }: Pick<Vehicle, 'wear'>): number {
+  return wear >= 1 ? WRECK_POWER : wear > SMOKING_WEAR ? 1 - ((wear - SMOKING_WEAR) / (1 - SMOKING_WEAR)) * 0.35 : 1;
+}
+
+/** Bodywork takes a blow: `amount` of its life, 0..1. */
+export function batter(car: Vehicle, amount: number): void {
+  car.wear = Math.min(1, Math.max(0, car.wear + amount));
 }
 
 /** How far a hand reaches for a door, measured from the vehicle's flank. */
@@ -193,7 +209,7 @@ export function stepOut(kind: VehicleId, pose: Readonly<GeoScooterState>, obstac
   const from: LngLat = [pose.lng, pose.lat];
   const sides = [-90, 90].map((side) => obstacles(from, travel(from, pose.bearingDeg + side, aside), pose.elevationM));
   const best = sides[0]!.kept >= sides[1]!.kept ? sides[0]! : sides[1]!;
-  return { ...createScooter(best.at, pose.bearingDeg, pose.elevationM), distanceM: pose.distanceM };
+  return { ...createScooter(best.at, pose.bearingDeg, pose.elevationM + pose.hopHeight), distanceM: pose.distanceM };
 }
 
 /** Taking the wheel: the vehicle's own position and motion, with the driver's odometer. */

@@ -47,6 +47,20 @@ function streetWords(query: string): string[] {
     .filter((word, i) => word !== '' && !LITTLE.test(word) && (i === 0 || !/^\d+$/.test(word)));
 }
 
+/** A name's words are worked out once: the whole index is read again at every letter typed. */
+const WORDS = new WeakMap<SearchEntry, readonly string[]>();
+
+function wordsOf(entry: SearchEntry): readonly string[] {
+  let words = WORDS.get(entry);
+  if (!words) {
+    words = simplify(entry.name)
+      .split(' ')
+      .filter((word) => !LITTLE.test(word));
+    WORDS.set(entry, words);
+  }
+  return words;
+}
+
 /** Best matches first: every word typed must start a word of the name. */
 export function searchLocal(query: string, entries: Iterable<SearchEntry>, limit = SEARCH_LIMIT): SearchHit[] {
   const wanted = streetWords(query);
@@ -54,20 +68,55 @@ export function searchLocal(query: string, entries: Iterable<SearchEntry>, limit
   const phrase = wanted.join(' ');
   const scored: { entry: SearchEntry; score: number }[] = [];
   for (const entry of entries) {
-    const words = simplify(entry.name).split(' ').filter((word) => !LITTLE.test(word));
-    const name = words.join(' ');
+    const words = wordsOf(entry);
     if (!wanted.every((word) => words.some((w) => w.startsWith(word)))) continue;
+    const name = words.join(' ');
     const score = (name === phrase ? 100 : name.startsWith(phrase) ? 40 : name.includes(` ${phrase}`) ? 30 : 0) + (entry.place ? 25 : 0) - words.length - Math.min(9, metersBetween(entry.at, CENTRE) / 1000);
     scored.push({ entry, score });
   }
   scored.sort((a, b) => b.score - a.score || a.entry.name.localeCompare(b.entry.name, 'pt'));
-  const hits: SearchHit[] = [];
-  for (const { entry } of scored) {
-    if (hits.some((hit) => simplify(hit.name) === simplify(entry.name) && metersBetween(hit.at, entry.at) < SAME_M)) continue;
-    hits.push({ ...entry, detail: getDistrictName(...entry.at) });
-    if (hits.length === limit) break;
+  // "Ru" is two thirds of the city: only the rows that will be shown are worked out in full.
+  return dedupeHits(
+    (function* rows(): Generator<SearchHit> {
+      for (const { entry } of scored) yield { ...entry, detail: getDistrictName(...entry.at) };
+    })(),
+    limit,
+  );
+}
+
+/**
+ * One row per street per neighbourhood, best first. A long street is cut into pieces by the map, each with a middle of its
+ * own, and the geocoder knows it a third time: the list shows it once, and keeps the row that has a prepared arrival.
+ * Linear in the rows given, whatever they are: every street of the city may be among them.
+ * @param limit stop after this many streets; later rows can then only improve one already kept
+ */
+export function dedupeHits(hits: Iterable<SearchHit>, limit = Infinity): SearchHit[] {
+  const kept: SearchHit[] = [];
+  /** Where each name in each neighbourhood was put, and every place a name was put at all. */
+  const slots = new Map<string, number>();
+  const named = new Map<string, number[]>();
+  let places = 0;
+  for (const hit of hits) {
+    // Nothing further down can change a full list in which every row already has its arrival.
+    if (kept.length >= limit && places === kept.length) break;
+    if (kept.length >= limit && !hit.place) continue;
+    const name = simplify(hit.name);
+    const key = `${name}|${simplify(getDistrictName(...hit.at))}`;
+    const slot = slots.get(key) ?? named.get(name)?.find((i) => metersBetween(kept[i]!.at, hit.at) < SAME_M) ?? -1;
+    if (slot < 0) {
+      if (kept.length >= limit) continue;
+      slots.set(key, kept.length);
+      const same = named.get(name);
+      if (same) same.push(kept.length);
+      else named.set(name, [kept.length]);
+      if (hit.place) places += 1;
+      kept.push(hit);
+    } else if (hit.place && !kept[slot]!.place) {
+      kept[slot] = hit;
+      places += 1;
+    }
   }
-  return hits;
+  return kept;
 }
 
 export function inGreaterPorto([lng, lat]: LngLat): boolean {

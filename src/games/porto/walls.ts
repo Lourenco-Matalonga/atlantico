@@ -1,5 +1,5 @@
 /** Building walls, tree trunks and posts as obstacles: what vehicles and people run into, slide along and go round, and what blocks the camera's view. */
-import { METERS_PER_DEG_LAT, METERS_PER_DEG_LNG, offsetMeters, type SlideResult } from './geoPhysics';
+import { METERS_PER_DEG_LAT, METERS_PER_DEG_LNG, clamp, offsetMeters, type SlideResult } from './geoPhysics';
 import type { LngLat } from './types';
 
 /** Anything with an outline that stops a body: a house, a parked car, a river. */
@@ -255,6 +255,48 @@ export class WallMap {
     return { at: offsetMeters(from, sx, sy), kept: Math.abs(along) / distance, hit };
   }
 
+  /**
+   * Metres from one point towards another before the line runs into a tree's crown, or ends beside a trunk, a lamp post
+   * or a bridge pier. Thin things half way along are looked past; leaves are not, and nothing ends up inside either.
+   */
+  clearOfPoles(from: LngLat, to: LngLat, fromHeightM: number, toHeightM: number): number {
+    const [fx, fy] = toMeters(from);
+    const [tx, ty] = toMeters(to);
+    const total = Math.hypot(tx - fx, ty - fy);
+    if (total < 1e-6) return total;
+    const ux = (tx - fx) / total;
+    const uy = (ty - fy) / total;
+    let clear = total;
+    const seen = new Set<PlacedPole>();
+    const reach = STOUTEST_M * 2;
+    forCells(Math.min(fx, tx) - reach, Math.min(fy, ty) - reach, Math.max(fx, tx) + reach, Math.max(fy, ty) + reach, (key) => {
+      for (const pole of this.poles.get(key) ?? []) {
+        if (seen.has(pole)) continue;
+        seen.add(pole);
+        const along = (pole.x - fx) * ux + (pole.y - fy) * uy;
+        const aside = Math.abs((pole.x - fx) * uy - (pole.y - fy) * ux);
+        const heightAt = (metres: number): number => fromHeightM + ((toHeightM - fromHeightM) * clamp(metres, 0, total)) / total;
+        // The stem: only where the line ends, for that is where the eye would be.
+        const stem = pole.radiusM + POLE_MARGIN_M;
+        if (aside < stem && along > total - stem - 0.6 && along < total + stem && heightAt(along) < pole.heightM + POLE_MARGIN_M) {
+          clear = Math.min(clear, along - Math.sqrt(stem * stem - aside * aside));
+        }
+        if (pole.kind !== 'tree') continue;
+        const radius = pole.heightM * CROWN.radius + POLE_MARGIN_M;
+        if (aside >= radius || along <= 0) continue;
+        const half = Math.sqrt(radius * radius - aside * aside);
+        const enter = along - half;
+        if (enter >= clear || along + half <= 0) continue;
+        const [low, high] = [pole.heightM * CROWN.bottom - POLE_MARGIN_M, pole.heightM * CROWN.top + POLE_MARGIN_M];
+        const a = heightAt(Math.max(0, enter));
+        const b = heightAt(Math.min(total, along + half));
+        if (Math.max(a, b) < low || Math.min(a, b) > high) continue;
+        clear = Math.min(clear, Math.max(0, enter));
+      }
+    });
+    return Math.max(0, clear);
+  }
+
   /** Metres of clear view from a point towards another, both at the given heights above the ground. */
   clearView(from: LngLat, to: LngLat, fromHeightM: number, toHeightM: number): number {
     let [fx, fy] = toMeters(from);
@@ -277,6 +319,11 @@ export class WallMap {
     return total;
   }
 }
+
+/** How wide a tree's crown is, and where on the trunk it sits, as shares of the tree's height: the model in streetProps. */
+const CROWN = { radius: 0.36, bottom: 0.38, top: 1.02 } as const;
+/** A camera keeps this far from leaves and posts. */
+const POLE_MARGIN_M = 0.45;
 
 function toMeters([lng, lat]: LngLat): [number, number] {
   return [(lng - ORIGIN[0]) * METERS_PER_DEG_LNG, (lat - ORIGIN[1]) * METERS_PER_DEG_LAT];

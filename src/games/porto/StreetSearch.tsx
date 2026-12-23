@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { Globe, LoaderCircle, MapPin, Search, X } from 'lucide-react';
-import { PLACE_ENTRIES, loadStreetIndex, searchAddresses, searchLocal, type SearchEntry, type SearchHit } from './streetSearch';
+import { dedupeHits, loadStreetIndex, PLACE_ENTRIES, searchAddresses, type SearchEntry, type SearchHit, searchLocal } from './streetSearch';
 
 /** Loaded once per visit; a failed load is tried again the next time the box opens. */
 let index: Promise<SearchEntry[]> | null = null;
@@ -47,7 +47,8 @@ export function StreetSearch({ autoFocus, nearby, onPick }: { autoFocus: boolean
   useEffect(() => cancel, []);
 
   const local = useMemo(() => searchLocal(text, [...PLACE_ENTRIES, ...streets]), [text, streets]);
-  const hits = remote.state === 'done' ? [...remote.hits, ...local].slice(0, 8) : local;
+  // The streets the game knows come first: they arrive exactly; an address from the geocoder only adds what is not there yet.
+  const hits = remote.state === 'done' ? dedupeHits([...local, ...remote.hits]).slice(0, 8) : local;
   const canAsk = text.length >= 3 && remote.state !== 'done';
   const rows = hits.length + (canAsk ? 1 : 0);
 

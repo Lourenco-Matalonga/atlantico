@@ -160,42 +160,115 @@ function wroughtIron(): THREE.Texture {
   return texture;
 }
 
-/** Leaf clusters on cards, facing outwards from the heart of the crown so light rolls over it. */
+/** A length of trunk or branch, thicker at the foot. */
+function limb(b: GeoBatch, from: THREE.Vector3, to: THREE.Vector3, footRadius: number, tipRadius: number, color: string): void {
+  const along = to.clone().sub(from);
+  const geometry = new THREE.CylinderGeometry(tipRadius, footRadius, along.length(), 6, 1, true);
+  geometry.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), along.clone().normalize()));
+  b.add('part', geometry, [(from.x + to.x) / 2, (from.y + to.y) / 2, (from.z + to.z) / 2], color);
+}
+
+/**
+ * A tree one unit tall. The broad one forks into five boughs and a leader, each carrying its own clump of leaves, so the crown
+ * has hollows and sky between its masses; the slim one is a single column. Leaves are clusters on cards, lit as if the whole
+ * crown were one rounded shape and darkened towards its heart, where leaves shade each other.
+ */
 function tree(slim: boolean): { trunk: THREE.BufferGeometry; crown: THREE.BufferGeometry } {
   const b = new GeoBatch();
-  const bark = slim ? '#6a5a48' : '#8a7f6e';
-  const waist = slim ? 0.22 : 0.4;
-  b.cylinder('part', [0.02, 0.032, waist], [0, waist / 2, 0], bark, 7);
-  if (!slim) for (let k = 0; k < 4; k += 1) b.beam('part', [0, waist - 0.05, 0], [Math.cos(k * 1.7) * 0.18, waist + 0.2, Math.sin(k * 1.7) * 0.18], 0.018, bark);
+  const bark = slim ? '#62554a' : '#7c7264';
+  const foot = slim ? '#4b4138' : '#5f574c';
+  const v = (x: number, y: number, z: number): THREE.Vector3 => new THREE.Vector3(x, y, z);
+  const centre = v(0, slim ? 0.58 : 0.68, 0);
+  const reach = slim ? v(0.12, 0.4, 0.12) : v(0.33, 0.27, 0.33);
+  /** Where a card goes, how big it is, and which way it faces. */
+  const leaves: { at: THREE.Vector3; size: number; face: THREE.Vector3 }[] = [];
+
+  if (slim) {
+    limb(b, v(0, 0, 0), v(0, 0.04, 0), 0.04, 0.025, foot);
+    limb(b, v(0, 0.04, 0), v(0.004, 0.62, 0), 0.025, 0.01, bark);
+    const count = 36;
+    for (let k = 0; k < count; k += 1) {
+      const y = 1 - (2 * (k + 0.5)) / count;
+      const ring = Math.sqrt(1 - y * y);
+      const turn = k * 2.399963;
+      const depth = 0.72 + ((k * 7) % 5) * 0.075;
+      const out = v(Math.cos(turn) * ring, y, Math.sin(turn) * ring);
+      leaves.push({ at: out.clone().multiply(reach).multiplyScalar(depth).add(centre), size: 0.2, face: out });
+    }
+  } else {
+    // Roots, a bole with a lean in it, and the fork.
+    limb(b, v(0, 0, 0), v(0, 0.045, 0), 0.064, 0.04, foot);
+    limb(b, v(0, 0.045, 0), v(0.008, 0.22, 0.004), 0.04, 0.032, bark);
+    const fork = v(-0.004, 0.4, 0);
+    limb(b, v(0.008, 0.22, 0.004), fork, 0.032, 0.027, bark);
+    const clump = (tip: THREE.Vector3, radius: number, cards: number, seed: number): void => {
+      for (let k = 0; k < cards; k += 1) {
+        const y = 1 - (2 * (k + 0.5)) / cards;
+        const ring = Math.sqrt(1 - y * y);
+        const turn = (k + seed) * 2.399963;
+        const out = v(Math.cos(turn) * ring, y * 0.8, Math.sin(turn) * ring);
+        leaves.push({ at: tip.clone().addScaledVector(out, radius * (0.7 + ((k + seed) % 3) * 0.15)), size: 0.25 + ((k + seed) % 3) * 0.03, face: out });
+      }
+    };
+    const shoulder = v(0.012, 0.58, 0.008);
+    const top = v(0.01, 0.78, -0.012);
+    limb(b, fork, shoulder, 0.024, 0.016, bark);
+    limb(b, shoulder, top, 0.016, 0.007, bark);
+    clump(top, 0.13, 8, 0);
+    for (let k = 0; k < 5; k += 1) {
+      const turn = k * 1.2566 + 0.4;
+      const far = 0.2 + (k % 2) * 0.03;
+      const from = v(fork.x, 0.33 + (k % 3) * 0.035, fork.z);
+      const elbow = v(Math.cos(turn) * far * 0.55, 0.47 + (k % 2) * 0.04, Math.sin(turn) * far * 0.55);
+      const tip = v(Math.cos(turn + 0.25) * far, 0.61 + ((k * 2) % 3) * 0.05, Math.sin(turn + 0.25) * far);
+      const twig = v(Math.cos(turn - 0.75) * far * 0.82, elbow.y + 0.08, Math.sin(turn - 0.75) * far * 0.82);
+      limb(b, from, elbow, 0.021, 0.013, bark);
+      limb(b, elbow, tip, 0.013, 0.005, bark);
+      limb(b, elbow, twig, 0.009, 0.004, bark);
+      clump(tip, 0.125, 7, k * 3 + 1);
+      clump(twig, 0.095, 4, k * 5 + 2);
+    }
+  }
+
   const cards: THREE.BufferGeometry[] = [];
-  const centre = new THREE.Vector3(0, slim ? 0.58 : 0.68, 0);
-  const count = slim ? 34 : 46;
-  for (let k = 0; k < count; k += 1) {
-    const y = 1 - (2 * (k + 0.5)) / count;
-    const ring = Math.sqrt(1 - y * y);
-    const turn = k * 2.399963;
-    const depth = 0.72 + ((k * 7) % 5) * 0.075;
-    const out = new THREE.Vector3(Math.cos(turn) * ring, y, Math.sin(turn) * ring);
-    const at = out.clone().multiply(slim ? new THREE.Vector3(0.12, 0.4, 0.12) : new THREE.Vector3(0.33, 0.27, 0.33)).multiplyScalar(depth).add(centre);
-    const size = slim ? 0.2 : 0.3;
+  leaves.forEach(({ at, size, face }, k) => {
     const card = new THREE.PlaneGeometry(size, size);
-    const face = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), out.clone().add(new THREE.Vector3(Math.sin(k * 5.1) * 0.55, Math.cos(k * 3.7) * 0.45, Math.sin(k * 2.3) * 0.55)).normalize());
-    card.applyQuaternion(face).translate(at.x, at.y, at.z);
+    const turned = new THREE.Quaternion().setFromUnitVectors(v(0, 0, 1), face.clone().add(v(Math.sin(k * 5.1) * 0.55, Math.cos(k * 3.7) * 0.45, Math.sin(k * 2.3) * 0.55)).normalize());
+    card.applyQuaternion(turned).translate(at.x, at.y, at.z);
+    // Lit as part of the whole crown, not as a flat card.
+    const out = at.clone().sub(centre).divide(reach);
+    const outer = Math.min(1, out.length());
+    out.normalize();
     const normals = card.getAttribute('normal');
     const shade = new Float32Array(12);
     for (let i = 0; i < 4; i += 1) {
       normals.setXYZ(i, out.x, out.y * 0.8 + 0.35, out.z);
       // Darker underneath and inside, as if the leaves shaded each other.
-      const light = 0.42 + 0.42 * depth * (0.5 + 0.5 * y) + 0.12 * ((k * 3) % 4) * 0.33;
-      shade.set([light, light, light * 0.92], i * 3);
+      const light = 0.3 + 0.56 * outer * outer * (0.55 + 0.45 * Math.max(0, Math.min(1, 0.5 + 0.5 * out.y))) + 0.1 * ((k * 3) % 4) * 0.33;
+      shade.set([light, light, light * 0.9], i * 3);
     }
     card.setAttribute('color', new THREE.BufferAttribute(shade, 3));
     cards.push(card);
-  }
+  });
   const crown = mergeGeometries(cards);
   for (const card of cards) card.dispose();
   return { trunk: bake(b), crown };
 }
+
+/** Wind in the leaves: the whole crown leans a little and each clump shivers on its own. Heights are in tree units. */
+const SWAY = /* glsl */ `#include <begin_vertex>
+{
+  #ifdef USE_INSTANCING
+    float where = instanceMatrix[3].x * 0.37 + instanceMatrix[3].z * 0.23;
+  #else
+    float where = 0.0;
+  #endif
+  float aloft = smoothstep(0.3, 1.0, position.y);
+  float lean = sin(uTime * 0.9 + where) * 0.6 + sin(uTime * 2.3 + where * 1.7) * 0.4;
+  float shiver = sin(uTime * 4.1 + where + position.x * 23.0 + position.z * 17.0);
+  transformed.xz += (vec2(0.014, 0.009) * lean + vec2(0.004, -0.005) * shiver) * aloft;
+  transformed.y += 0.003 * shiver * aloft;
+}`;
 
 function leafTexture(base: readonly [number, number, number]): THREE.Texture {
   const texture = paint(256, 256, (ctx) => {
@@ -256,10 +329,26 @@ export class PropKit {
   readonly poolLight = new THREE.MeshBasicMaterial({ map: halo(0.42), color: '#ff9f45', transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -12 });
   readonly haloLight = new THREE.PointsMaterial({ map: halo(0.12), color: '#ffa855', size: 2.6, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending });
 
+  private readonly wind = { uTime: { value: 0 } };
+
   constructor() {
-    this.leaves = ([[86, 112, 44], [58, 88, 48]] as const).map((green) =>
-      patched(new THREE.MeshStandardMaterial({ map: leafTexture(green), vertexColors: true, alphaTest: 0.42, side: THREE.DoubleSide, roughness: 0.82 }), { key: 'porto-leaves', uniforms: {}, fragment: [['#include <clipping_planes_fragment>', PARTING]] }),
+    // Deep summer greens: plane trees and holm oaks, not a lawn.
+    this.leaves = ([[72, 94, 40], [46, 70, 40]] as const).map((green) =>
+      patched(new THREE.MeshStandardMaterial({ map: leafTexture(green), vertexColors: true, alphaTest: 0.42, side: THREE.DoubleSide, roughness: 0.82 }), {
+        key: 'porto-leaves',
+        uniforms: this.wind,
+        vertex: [
+          ['#include <common>', '#include <common>\nuniform float uTime;'],
+          ['#include <begin_vertex>', SWAY],
+        ],
+        fragment: [['#include <clipping_planes_fragment>', PARTING]],
+      }),
     );
+  }
+
+  /** Wind moves the leaves. */
+  tick(timeS: number): void {
+    this.wind.uTime.value = timeS % 4096;
   }
 
   setNight(night: number): void {

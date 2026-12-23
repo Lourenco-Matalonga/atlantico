@@ -24,7 +24,22 @@ export interface StyleSpec {
   tints: readonly Rgb[];
 }
 
-const tints = (...hex: string[]): readonly Rgb[] => hex.map(rgb);
+/** Sun, rain and soot: no wall in Porto keeps more than this much of the colour it was painted. */
+const MOST_COLOUR = 0.44;
+const WEATHERED = 0.94;
+
+/** A paint colour as it looks after forty Atlantic winters: as light as it was, less of a colour. */
+export function weathered(paint: Rgb): Rgb {
+  const [r, g, b] = paint;
+  const most = Math.max(r, g, b);
+  const colour = most === 0 ? 0 : (most - Math.min(r, g, b)) / most;
+  const keep = colour > MOST_COLOUR ? MOST_COLOUR / colour : 1;
+  const grey = 0.299 * r + 0.587 * g + 0.114 * b;
+  const fade = (channel: number): number => (grey + (channel - grey) * keep) * WEATHERED;
+  return [fade(r), fade(g), fade(b)];
+}
+
+const tints = (...hex: string[]): readonly Rgb[] => hex.map((paint) => weathered(rgb(paint)));
 
 export const STYLE_SPECS: Record<FacadeStyle, StyleSpec> = {
   azulejo: { bayM: 2.35, floorM: 3.3, roof: 'tile', tints: tints('#ffffff', '#f2f6fb', '#e8eff8') },

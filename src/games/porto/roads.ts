@@ -144,6 +144,11 @@ export class RoadNetwork {
     return best;
   }
 
+  /** Every piece of street within reach of a point, for whoever wants to draw them. */
+  near(at: LngLat, radiusM: number): Iterable<RoadSegment> {
+    return this.within(at, radiusM);
+  }
+
   /** A random street spot between two distances from a point, or null when none turns up. */
   randomSpot(around: LngLat, minM: number, maxM: number, random: () => number, accept: (spot: SegmentSpot) => boolean = () => true): SegmentSpot | null {
     const segments = [...this.within(around, maxM)];

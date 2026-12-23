@@ -1,7 +1,7 @@
 /** Runs Porto: the streamed city, the game in it, the cameras, the drone and the sound. */
 import { soundEngine } from '../../shared/audio';
 import type { ResolvedQuality } from '../../shared/types';
-import { keepOnDeck, rideSurface } from './bridges';
+import { keepOffDeck, keepOnDeck, rideSurface } from './bridges';
 import {
   RideCameraRig,
   blendPose,
@@ -20,10 +20,13 @@ import {
 import { CityWorker } from './cityWorker';
 import { EYES } from './cockpit';
 import { DemLoader } from './demLoader';
-import { bearingBetween, clamp, clampToPorto, createScooter, damp, kmh, metersBetween, travel, trustedElevation, type GeoScooterState, type Obstruction } from './geoPhysics';
+import { getGear } from './combat';
+import { bearingBetween, bearingDelta, clamp, clampToPorto, createScooter, damp, kmh, metersBetween, shownKmh, travel, trustedElevation, type GeoScooterState, type Obstruction, type SlideResult } from './geoPhysics';
+import { HEISTS } from './heists';
 import { findDiscovery, getDistrictName, getPlace } from './landmarks';
 import type { NamedStreet } from './osmTiles';
-import { CityStream, type StreamBudget } from './osmTileStream';
+import type { RoadSegment } from './roads';
+import { CityStream, namedStreetAt, nextMapStatus, type StreamBudget } from './osmTileStream';
 import { Pedestrians } from './pedestrians';
 import { Sandbox, type SandboxEvent } from './sandbox';
 import { aspectFor } from './signals';
@@ -45,6 +48,8 @@ export interface PortoControls {
   /** Handbrake in a car. */
   handbrake: boolean;
   fire: boolean;
+  /** On foot with a weapon: down the sights, over the shoulder. */
+  aim: boolean;
   /** Drone only: spin the view, -1..1. */
   turn: number;
 }
@@ -53,6 +58,32 @@ export interface PortoControls {
 export interface PortoNotice {
   text: string;
   tone: 'good' | 'bad';
+}
+
+/** Everything the radar in the corner draws, asked for once per drawing. */
+export interface RadarData {
+  at: LngLat;
+  /** Where the camera looks: the top of the dial. */
+  viewDeg: number;
+  /** Where the player's nose points. */
+  facingDeg: number;
+  speedKmh: number;
+  onFoot: boolean;
+  stars: number;
+  sighted: boolean;
+  /** 0..1 through the search. */
+  escape: number;
+  /** Where the police are looking, and how far around it. */
+  lastSeen: LngLat | null;
+  searchRadiusM: number;
+  police: LngLat[];
+  heists: { at: LngLat; ready: boolean }[];
+  van: LngLat | null;
+  /** The way to the nearest job, along the streets. */
+  route: LngLat[] | null;
+  roads: Iterable<RoadSegment>;
+  water: Iterable<readonly LngLat[]>;
+  timeS: number;
 }
 
 export interface PortoEngineEvents {
@@ -105,8 +136,15 @@ const HUD_INTERVAL = 0.1;
 const CITY_INTERVAL = 0.1;
 const STREET_INTERVAL = 0.4;
 const DISCOVERY_INTERVAL = 0.25;
-const OFFLINE_AFTER_MS = 15_000;
 const ROAD_SNAP_M = 90;
+/** A searched address this far from any carriageway, but on a footway, is somewhere to arrive on foot. */
+const FOOT_ARRIVAL_M = 9;
+const FOOTWAY_M = 18;
+/** The radar's route to the next job is worked out this often, to targets no further than this. */
+const ROUTE_INTERVAL = 2.2;
+const ROUTE_REACH_M = 2600;
+/** Tyres let go this far sideways before they smoke and mark the road, degrees. */
+const SKID_DEG = 9;
 /** From further up than this, street furniture is too small to see, and so are the people. */
 const DETAIL_VISIBLE_M = 650;
 /** Travel further than this cuts to the new place instead of flying there. */
@@ -121,11 +159,17 @@ const CLICK_SLOP_PX = 6;
 /** One click of the SMG is a burst this long. */
 const BURST_S = 0.34;
 const SHOT_HEARD_M = 55;
+/** Streets that are setts however grand the district: only the small ones of the old town. */
+const SETT_KINDS: ReadonlySet<RoadSegment['kind']> = new Set(['minor', 'service', 'tertiary']);
 const CRASH_HEARD_M = 16;
 const CHASE_CLEARS_M = 13;
 /** Drivers look this far ahead for a light, and stop this far from the middle of its junction. */
 const STOP_LOOK_M = 17;
 const STOP_LINE_M = 10;
+/** Whoever is this close to the middle of a street beside a bridge deck is on a slip lane, and merges onto it. */
+const SLIP_LANE_M = 4;
+/** And no slip lane lies further below its deck than this: a street down the bank beside a bridge is not one. */
+const SLIP_LIP_M = 0.3;
 /** Streets paved with setts rather than asphalt, for the tyre rumble. */
 const COBBLED = new Set(['Ribeira', 'Sé', 'Baixa / Aliados', 'Miragaia']);
 /** What flies off each thing one can crash into, and what it sounds like. */
@@ -153,7 +197,7 @@ interface Finger {
 }
 
 export class PortoEngine {
-  readonly controls: PortoControls = { throttle: 0, brake: 0, steer: 0, boost: false, handbrake: false, fire: false, turn: 0 };
+  readonly controls: PortoControls = { throttle: 0, brake: 0, steer: 0, boost: false, handbrake: false, fire: false, aim: false, turn: 0 };
 
   private readonly events: PortoEngineEvents;
   private readonly quality: ResolvedQuality;
@@ -182,11 +226,21 @@ export class PortoEngine {
   private lastTime = 0;
   private elapsed = 0;
   private hudTimer = 0;
+  /** The speed last sent to the readout, which is the one the dashboard shows too. */
+  private readoutKmh = 0;
   private cityTimer = 0;
   private streetTimer = 0;
   private discoveryTimer = 0;
   private lastHud = '';
   private jumpQueued = false;
+  private reloadQueued = false;
+  /** The right mouse button is down. */
+  private aimHeld = false;
+  private wasAiming = false;
+  private cobbledHere = false;
+  private squealS = 0;
+  private route: LngLat[] | null = null;
+  private routeTimer = 0;
   /** A mouse click waiting to become a shot. */
   private click: { bearing: number; ageS: number } | null = null;
   private steps = 0;
@@ -195,7 +249,9 @@ export class PortoEngine {
   private lastHonk = -1;
   private reportedDistance: number;
   /** Set down somewhere whose ground or streets have not arrived: everyone waits. */
-  private arriving: { snap: boolean; leftS: number } | null = { snap: false, leftS: ARRIVAL_S };
+  private arriving: { snap: boolean; exact: boolean; leftS: number; street: string | null } | null = { snap: false, exact: false, leftS: ARRIVAL_S, street: null };
+  /** The street last asked for by name: at a corner, the one the corner readout names. Forgotten once it is left behind. */
+  private askedStreet: string | null = null;
 
   /** What the camera shows now, and the move in progress towards the live pose. */
   private pose: CameraPose;
@@ -227,6 +283,8 @@ export class PortoEngine {
 
     this.host = document.createElement('div');
     this.host.className = 'porto-canvas';
+    // The grading pass closes the picture in on the high tier; the stylesheet does it on the others.
+    this.host.toggleAttribute('data-graded', this.quality.tier === 'high');
     this.canvas = document.createElement('canvas');
     this.canvas.setAttribute('aria-hidden', 'true');
     this.host.append(this.canvas);
@@ -244,6 +302,8 @@ export class PortoEngine {
       crossing: (at, withinM) => this.city.crossings.near(at, withinM),
       walkerAhead: (at, headingDeg, lookM) => this.crowd.ahead(at, headingDeg, lookM),
       strike: (kind, pose) => this.crowd.strike(kind, pose),
+      witness: (at, withinM) => this.crowd.walkers.some((walker) => Math.abs(walker.elevationM - this.game.pose.elevationM) < 12 && metersBetween(walker.at, at) <= withinM),
+      cobbled: () => this.cobbledHere,
       roads: this.city.roads,
       walks: this.city.walks,
       random: Math.random,
@@ -264,7 +324,7 @@ export class PortoEngine {
 
   setPaused(paused: boolean): void {
     this.paused = paused;
-    if (paused) soundEngine.updatePortoAudio({ speedKmh: 0, throttle: 0, isCobblestone: false, isFlying: this.phase !== 'ride', motor: this.motor(), siren: 0 });
+    if (paused) soundEngine.updatePortoAudio({ speedKmh: 0, throttle: 0, isCobblestone: false, isFlying: this.phase !== 'ride', motor: this.motor(), siren: 0, sirenPan: 0, squeal: 0 });
   }
 
   exportSession(): PortoSession {
@@ -348,16 +408,17 @@ export class PortoEngine {
     this.goTo(createScooter(spawn, spawnBearing, elevationM), false);
   }
 
-  /** To any address: onto the nearest street, as soon as its streets are known. */
-  travelToPoint(at: LngLat): void {
+  /** To any address, as soon as its streets are known: at the wheel on a street cars may use, on foot on one they may not. */
+  travelToPoint(at: LngLat, street: string | null = null): void {
     const target = clampToPorto(at);
-    this.goTo(createScooter(target, 0, this.dem.sampleElevation(...target) ?? this.game.pose.elevationM), true);
+    this.goTo(createScooter(target, 0, this.dem.sampleElevation(...target) ?? this.game.pose.elevationM), true, true, street);
   }
 
-  private goTo(state: GeoScooterState, snap: boolean): void {
+  private goTo(state: GeoScooterState, snap: boolean, exact = false, street: string | null = null): void {
     const distance = metersBetween([this.pose.lng, this.pose.lat], positionOf(state));
     this.place(state);
-    this.arriving = { snap, leftS: ARRIVAL_S };
+    this.arriving = { snap, exact, leftS: ARRIVAL_S, street };
+    this.askedStreet = null;
     if (distance < FLIGHT_M) {
       this.enterRide(clamp(1.2 + distance / 900, 1.4, 2.4), clamp(distance / 40, 1, 24));
       return;
@@ -370,6 +431,15 @@ export class PortoEngine {
 
   jump(): void {
     if (this.phase === 'ride') this.jumpQueued = true;
+  }
+
+  reload(): void {
+    if (this.phase === 'ride') this.reloadQueued = true;
+  }
+
+  /** Down the sights or back to the hip: the key and the phone button toggle, the right mouse button holds. */
+  toggleAim(): void {
+    this.controls.aim = !this.controls.aim;
   }
 
   /** In or out of a vehicle. */
@@ -447,7 +517,8 @@ export class PortoEngine {
 
     if (this.arriving) this.arrive(dt);
     const riding = this.phase === 'ride';
-    if (!frozen && !this.arriving) {
+    // A frame of no length moves nothing: the picture is drawn again, the game is not asked to divide by zero.
+    if (!frozen && !this.arriving && dt > 0) {
       if (riding) this.simulate(dt);
       else this.game.stepAmbient(dt, this.world);
       const { traffic, police, car } = this.game;
@@ -476,14 +547,37 @@ export class PortoEngine {
   private updateAudio(): void {
     const riding = this.phase === 'ride';
     const { pose } = this.game;
+    const siren = riding ? this.sirenFrom() : { level: 0, pan: 0 };
     soundEngine.updatePortoAudio({
       speedKmh: riding ? kmh(pose.speedMs) : this.droneSpeed * 40,
       throttle: riding ? (this.controls.boost ? 1 : this.controls.throttle) : 0,
-      isCobblestone: riding && !this.game.onFoot && pose.hopHeight === 0 && COBBLED.has(getDistrictName(pose.lng, pose.lat)),
+      isCobblestone: riding && !this.game.onFoot && pose.hopHeight === 0 && this.cobbledHere,
       isFlying: !riding,
       motor: this.motor(),
-      siren: riding ? this.game.sirenLevel() : 0,
+      siren: siren.level,
+      sirenPan: siren.pan,
+      squeal: riding ? this.skidding() : 0,
     });
+  }
+
+  /** How loud the nearest wailing cruiser is, and on which side of the view it is. */
+  private sirenFrom(): { level: number; pan: number } {
+    const level = this.game.sirenLevel();
+    if (level === 0) return { level, pan: 0 };
+    const here = positionOf(this.game.pose);
+    let nearest: LngLat | null = null;
+    for (const { pose, stunS } of this.game.police.cruisers) {
+      if (stunS === 0 && (!nearest || metersBetween(here, positionOf(pose)) < metersBetween(here, nearest))) nearest = positionOf(pose);
+    }
+    return { level, pan: nearest ? Math.sin((bearingDelta(this.pose.bearing, bearingBetween(here, nearest)) * Math.PI) / 180) : 0 };
+  }
+
+  /** 0..1: how hard the player's tyres are sliding. */
+  private skidding(): number {
+    const { pose, car } = this.game;
+    if (!car || pose.hopHeight > 0 || Math.abs(pose.speedMs) < 5) return 0;
+    const locked = this.controls.handbrake && !getVehicle(car.kind).open ? 0.5 : 0;
+    return clamp((Math.abs(pose.slipDeg) - SKID_DEG) / 24 + locked, 0, 1);
   }
 
   private motor(): MotorVoice | 'none' {
@@ -499,14 +593,67 @@ export class PortoEngine {
   private updateCity(dt: number): void {
     const at = this.centre();
     this.city.update(at, this.pose.distanceM < DETAIL_VISIBLE_M);
-    if (this.city.isReady) this.setStatus('ready');
-    else if (this.city.isFailing) this.setStatus('offline');
+    // Said only when the map itself cannot be reached. However long this machine takes to build what arrived, that is loading.
+    this.setStatus(nextMapStatus(this.status, { ready: this.city.isReady, failing: this.city.isFailing || (typeof navigator !== 'undefined' && navigator.onLine === false && !this.city.isReady), stalled: this.city.isStalled }));
     if (!this.arriving && this.host.dataset.veil !== undefined && this.city.isBuilt(at, REVEAL_M)) this.veil(false);
     this.streetTimer -= dt;
     if (this.streetTimer > 0) return;
     this.streetTimer = STREET_INTERVAL;
-    const name = this.city.streetName(at);
+    const name = this.city.streetName(at, this.askedStreet);
+    if (this.askedStreet !== null && name?.toLocaleLowerCase('pt') !== this.askedStreet.toLocaleLowerCase('pt')) this.askedStreet = null;
     this.street = this.game.pose.elevationM > 40 ? (name?.replace('(tabuleiro inferior)', '(tabuleiro superior)') ?? null) : name;
+    const under = this.city.roads.nearest(at, 12)?.segment;
+    this.cobbledHere = COBBLED.has(getDistrictName(...at)) && !under?.bridge && (!under || SETT_KINDS.has(under.kind));
+    this.routeTimer -= STREET_INTERVAL;
+    if (this.routeTimer <= 0) {
+      this.routeTimer = ROUTE_INTERVAL;
+      this.route = this.routeToJob();
+    }
+  }
+
+  /** Along the streets to the nearest vault worth opening. Nothing while the police are after the player: then the job is getting away. */
+  private routeToJob(): LngLat[] | null {
+    const { game } = this;
+    if (this.phase !== 'ride' || game.wanted.stars > 0) return null;
+    const here = positionOf(game.pose);
+    let best: LngLat | null = null;
+    for (const { id, at } of HEISTS) {
+      if (!game.heists.isReady(id)) continue;
+      if (!best || metersBetween(here, at) < metersBetween(here, best)) best = at;
+    }
+    if (!best || metersBetween(here, best) > ROUTE_REACH_M || metersBetween(here, best) < 25) return null;
+    return this.city.roads.route(here, best, game.pose.bearingDeg);
+  }
+
+  /** What the radar draws. Cheap enough to ask for every time it is drawn. */
+  radar(rangeM: number): RadarData {
+    const { game } = this;
+    const riding = this.phase === 'ride';
+    const at = this.centre();
+    const { wanted, police, traffic } = game;
+    const van = traffic.vehicles.find(({ car, occupied }) => car.kind === 'armored' && car.loaded && occupied);
+    const reach = rangeM * 1.5;
+    const east = reach / 84_000;
+    const north = reach / 111_000;
+    return {
+      at,
+      viewDeg: this.pose.bearing,
+      facingDeg: riding ? game.pose.bearingDeg + game.pose.slipDeg : this.pose.bearing,
+      speedKmh: riding ? kmh(game.pose.speedMs) : 0,
+      onFoot: game.onFoot,
+      stars: wanted.stars,
+      sighted: wanted.sighted,
+      escape: wanted.escape,
+      lastSeen: wanted.stars > 0 ? wanted.lastSeen : null,
+      searchRadiusM: wanted.searchRadiusM,
+      police: police.cruisers.map(({ pose }) => positionOf(pose)),
+      heists: HEISTS.map(({ id, at: where }) => ({ at: where, ready: game.heists.isReady(id) })),
+      van: van ? positionOf(van.pose) : null,
+      route: this.route,
+      roads: this.city.roads.near(at, reach),
+      water: this.city.water.outlines(at[0] - east, at[1] - north, at[0] + east, at[1] + north),
+      timeS: this.elapsed,
+    };
   }
 
   private draw(dt: number, cameraDt: number): void {
@@ -528,6 +675,9 @@ export class PortoEngine {
         steer: riding ? steer : 0,
         fitting: this.fitting !== null,
         firstPerson,
+        skid: riding ? this.skidding() : 0,
+        // The dial reads what the corner of the screen reads, to the digit and at the same moment.
+        speedKmh: riding ? this.readoutKmh : 0,
       },
       this.surfaceAt,
     );
@@ -538,12 +688,30 @@ export class PortoEngine {
     const { game, controls } = this;
     const { throttle, brake, steer, boost, handbrake, fire } = controls;
     const { click } = this;
+    const aim = (controls.aim || this.aimHeld) && this.camera !== 'wide';
+    // Down the sights the shot goes where the cross is, which is a little to the left of straight ahead from the shoulder.
+    const sights = game.aiming ? bearingBetween(positionOf(game.pose), travel([this.pose.lng, this.pose.lat], this.pose.bearing, 60)) : null;
     game.step(
       dt,
-      { throttle, brake, steer, boost, jump: this.jumpQueued, handbrake, fire: fire || click !== null, aimBearing: click?.bearing ?? null, viewBearing: this.rig.viewBearing },
+      { throttle, brake, steer, boost, jump: this.jumpQueued, handbrake, fire: fire || click !== null, aim, reload: this.reloadQueued, aimBearing: sights ?? click?.bearing ?? null, viewBearing: this.rig.viewBearing },
       this.world,
     );
     this.jumpQueued = false;
+    this.reloadQueued = false;
+    if (game.aiming !== this.wasAiming) {
+      this.wasAiming = game.aiming;
+      this.startBlend(0.24, 0);
+    }
+    const squeal = this.skidding();
+    if (squeal > 0) {
+      this.squealS -= dt;
+      if (this.squealS <= 0) {
+        this.squealS = 0.07;
+        const { lng, lat, elevationM, bearingDeg, slipDeg } = game.pose;
+        const { halfLengthM, halfWidthM } = getVehicle(game.car!.kind);
+        for (const side of [-1, 1]) this.scene.effects.smoke('tyre', travel(travel([lng, lat], bearingDeg + slipDeg, -halfLengthM * 0.7), bearingDeg + slipDeg + 90, side * halfWidthM * 0.8), elevationM + 0.2, squeal);
+      }
+    }
     if (click) {
       click.ageS += dt;
       if (click.ageS > BURST_S || (game.gear !== 'smg' && game.sinceShotS === 0)) this.click = null;
@@ -578,7 +746,10 @@ export class PortoEngine {
       case 'shot':
         this.crowd.scatter(event.from, SHOT_HEARD_M);
         effects.tracer(event.gear, event.from, event.to, event.fromM, event.toM);
+        effects.flash(event.from, event.fromM, event.gear === 'emp' ? '#7fe9ff' : '#ffc37a');
+        this.rig.kick(getGear(event.gear).kickDeg * (this.game.aiming ? 0.55 : 0.8));
         if (event.hit) effects.burst(event.gear === 'emp' ? 'emp' : event.hit === 'wall' ? 'stone' : 'metal', event.to, event.toM);
+        if (event.hit === 'wall') effects.smoke('dust', event.to, event.toM, 0.5);
         if (event.gear === 'emp') {
           soundEngine.playEmpBlast();
           if (event.hit) effects.shockwave(event.to, event.toM);
@@ -586,8 +757,56 @@ export class PortoEngine {
           soundEngine.playGunshot(event.gear === 'smg' ? 'smg' : 'pistol');
         }
         break;
+      case 'policeShot':
+        effects.tracer('pistol', event.from, event.to, event.fromM, event.toM);
+        effects.flash(event.from, event.fromM, '#ffd6a0');
+        soundEngine.playGunshot('pistol', clamp(1 - metersBetween(event.from, positionOf(this.game.pose)) / 90, 0.25, 0.8));
+        if (event.hit) {
+          effects.burst('metal', event.to, event.toM, 0.6);
+          this.rig.jolt(0.3);
+        } else {
+          effects.burst('stone', event.to, event.toM - 0.9, 0.5);
+        }
+        break;
+      case 'reload':
+        soundEngine.playReload();
+        break;
+      case 'tyre':
+        effects.burst('metal', event.at, event.elevationM + 0.3, 0.7);
+        effects.smoke('tyre', event.at, event.elevationM + 0.3, 1);
+        soundEngine.playTyreBurst();
+        break;
+      case 'bailed':
+        this.rig.jolt(clamp(event.speedMs / 22, 0.3, 1));
+        soundEngine.playThud(clamp(event.speedMs / 22, 0.3, 1), 'body');
+        break;
+      case 'landed': {
+        const { lng, lat, elevationM } = this.game.pose;
+        const strength = clamp(event.dropM / 9, 0.2, 1);
+        effects.smoke('dust', [lng, lat], elevationM + 0.2, strength);
+        this.rig.jolt(strength * 0.8);
+        soundEngine.playThud(strength, this.game.onFoot ? 'body' : 'stone');
+        break;
+      }
+      case 'hurt':
+        this.rig.jolt(clamp(event.amount / 40, 0.2, 0.8));
+        if (event.amount >= 8) this.events.onNotice({ text: event.cause === 'fall' ? 'That was a long way down' : event.cause === 'shot' ? 'You’re hit' : event.cause === 'bail' ? 'Road rash' : 'Ouch', tone: 'bad' });
+        break;
+      case 'jammed':
+        soundEngine.playEmpBlast();
+        this.events.onNotice({ text: `${event.name}: alarm out`, tone: 'good' });
+        break;
+      case 'banked':
+        soundEngine.playVaultCrack();
+        this.events.onNotice({ text: `Banked €${event.amountEur.toLocaleString('en-GB')}`, tone: 'good' });
+        break;
+      case 'wasted':
+        soundEngine.playBusted();
+        this.events.onNotice({ text: event.lostEur > 0 ? `Wasted · lost €${event.lostEur.toLocaleString('en-GB')} of loot` : `Wasted · clinic -€${event.feeEur.toLocaleString('en-GB')}`, tone: 'bad' });
+        break;
       case 'stalled':
         effects.burst(event.emp ? 'emp' : 'metal', event.at, event.elevationM + 1.2, 1);
+        effects.smoke('engine', event.at, event.elevationM + 1, 1);
         break;
       case 'impact':
         this.crowd.scatter(event.at, CRASH_HEARD_M);
@@ -611,17 +830,18 @@ export class PortoEngine {
         break;
       case 'robbing':
         soundEngine.playVaultDrill();
+        this.events.onNotice(event.silent ? { text: 'Quiet job: the alarm is out', tone: 'good' } : { text: 'Alarm! Stay on the vault', tone: 'bad' });
         break;
       case 'robbed': {
         const { lng, lat, elevationM } = this.game.pose;
         effects.burst('cash', [lng, lat], elevationM + 1.4);
         soundEngine.playVaultCrack();
-        this.events.onNotice({ text: `+€${event.amountEur.toLocaleString('en-GB')}`, tone: 'good' });
+        this.events.onNotice({ text: `€${event.amountEur.toLocaleString('en-GB')} in the bag. Lose the police to bank it`, tone: 'good' });
         break;
       }
       case 'busted':
         soundEngine.playBusted();
-        this.events.onNotice({ text: `Busted · -€${event.fineEur.toLocaleString('en-GB')}`, tone: 'bad' });
+        this.events.onNotice({ text: event.lostEur > 0 ? `Busted · loot seized, -€${(event.fineEur + event.lostEur).toLocaleString('en-GB')}` : `Busted · -€${event.fineEur.toLocaleString('en-GB')}`, tone: 'bad' });
         break;
       case 'escaped':
         soundEngine.playDiscoveryChime();
@@ -653,6 +873,7 @@ export class PortoEngine {
     }
     const { sparks, thud } = CRASHES[struck];
     for (const style of sparks) effects.burst(style, at, elevationM + (style === 'leaves' ? 3.4 : 0.6), strength);
+    if (thud === 'stone' && strength > 0.3) effects.smoke('dust', at, elevationM + 0.7, strength);
     soundEngine.playThud(strength, thud);
     if (thud !== 'water' && strength > 0.35) soundEngine.playImpact(strength * 0.6);
   }
@@ -679,19 +900,24 @@ export class PortoEngine {
   private readonly obstacles: World['obstacles'] = (from, to, elevationM, clearanceM) => {
     const railed = keepOnDeck(from, to, elevationM, clearanceM);
     if (railed) return railed;
+    // The railings turn away whoever comes at a deck from the side. A street that runs level beside one is its slip lane, and merges.
+    const barred = keepOffDeck(from, to, elevationM, clearanceM);
+    const kerb = barred && (barred.lipM > SLIP_LIP_M || !this.city.roads.nearest(from, SLIP_LANE_M)) ? barred : null;
     const above = this.aboveGround(from, elevationM);
-    const past = this.city.walls.slide(from, to, above, clearanceM);
+    const past = this.city.walls.slide(from, kerb?.at ?? to, above, clearanceM);
+    const held = (free: SlideResult): SlideResult => (kerb ? { ...free, kept: free.kept * kerb.kept, hit: free.hit ?? kerb.hit } : free);
     // Little road bridges carry their streets across; everywhere else the shore is the end of the road.
-    if (this.city.roads.nearest(past.at, 9)?.segment.bridge) return past;
+    if (this.city.roads.nearest(past.at, 9)?.segment.bridge) return held(past);
     const dry = this.city.water.slide(from, past.at, above, clearanceM);
-    return dry.kept < past.kept ? dry : { ...past, at: dry.at };
+    return held(dry.kept < past.kept ? dry : { ...past, at: dry.at });
   };
 
   /** Around the player, whose own height counts: the roofs under a bridge hide nothing on it. */
   private readonly sightline: Sightline = (from, to, fromHeightM, toHeightM) => {
     const { pose } = this.game;
     const above = this.aboveGround(positionOf(pose), pose.elevationM);
-    return this.city.walls.clearView(from, to, fromHeightM + above, toHeightM + above);
+    // Houses, and what stands in the street: no camera sits in a tree's crown or against a lamp post.
+    return Math.min(this.city.walls.clearView(from, to, fromHeightM + above, toHeightM + above), this.city.walls.clearOfPoles(from, to, fromHeightM + above, toHeightM + above));
   };
 
   private readonly redLight = (at: LngLat, headingDeg: number): number | null => {
@@ -725,7 +951,7 @@ export class PortoEngine {
   }
 
   private setStatus(status: MapStatus): void {
-    if (this.status === status || (this.status === 'ready' && status !== 'offline')) return;
+    if (this.status === status) return;
     this.status = status;
     this.emitHud();
   }
@@ -760,7 +986,8 @@ export class PortoEngine {
   private readonly cameraGround = ([lng, lat]: LngLat): number | null => rideSurface(lng, lat, this.game.pose.elevationM - 1, this.surfaceAt([lng, lat]));
 
   private rigId(): RigId {
-    return this.game.onFoot ? `foot-${this.camera}` : this.camera;
+    if (!this.game.onFoot) return this.camera;
+    return this.game.aiming && this.camera === 'chase' ? 'foot-aim' : `foot-${this.camera}`;
   }
 
   private subject(): Subject {
@@ -828,7 +1055,7 @@ export class PortoEngine {
     const target = clampToPorto(at);
     const elevationM = this.dem.sampleElevation(...target) ?? this.pose.altitudeM;
     this.place(createScooter(target, bearing, elevationM));
-    this.arriving = { snap: true, leftS: ARRIVAL_S };
+    this.arriving = { snap: true, exact: false, leftS: ARRIVAL_S, street: null };
   }
 
   /** Hold everyone still until there is ground, and a street if one was asked for. */
@@ -838,12 +1065,22 @@ export class PortoEngine {
     arriving.leftS -= dt;
     const at = positionOf(game.pose);
     const ground = this.city.surface.at(...at) ?? (arriving.leftS > 0 ? null : this.dem.sampleElevation(...at));
-    const street = arriving.snap && this.city.roads.nearest(at, ROAD_SNAP_M) !== null;
-    if (arriving.leftS > 0 && (ground === null || (arriving.snap && !street))) return;
+    const road = arriving.snap ? this.city.roads.nearest(at, ROAD_SNAP_M) : null;
+    const footway = arriving.exact ? this.city.walks.nearest(at, FOOTWAY_M) : null;
+    if (arriving.leftS > 0 && (ground === null || (arriving.snap && !road && !footway))) return;
     this.arriving = null;
     const { bearingDeg, elevationM } = game.pose;
-    if (arriving.snap) game.nudgeTo(this.streetNear(at, bearingDeg, ground ?? elevationM));
+    // The address asked for is on a street without cars: arrive there, on foot, and leave the wheels where wheels may go.
+    if (footway && (!road || road.distanceM > Math.max(FOOT_ARRIVAL_M, footway.distanceM + 5))) {
+      const spot = footway.distanceM < 4 ? at : footway.at;
+      const height = this.groundUnder(...spot, ground ?? elevationM) ?? ground ?? elevationM;
+      // Looking down the street that was asked for, not the alley that happens to meet it here.
+      const facing = (arriving.street === null ? null : namedStreetAt(this.city.names(), spot, arriving.street, 30)?.bearingDeg) ?? footway.segment.bearingDeg;
+      game.arriveOnFoot(createScooter(spot, facing, height), road ? this.streetNear(road.at, footway.segment.bearingDeg, height) : null);
+    } else if (arriving.snap) game.nudgeTo(this.streetNear(at, bearingDeg, ground ?? elevationM));
     else if (ground !== null) game.nudgeTo({ ...game.pose, elevationM: this.groundUnder(...at, elevationM) ?? ground });
+    this.askedStreet = arriving.street;
+    this.streetTimer = 0;
     this.rig.snap(game.pose, this.rigId());
   }
 
@@ -859,9 +1096,6 @@ export class PortoEngine {
   // ----------------------------------------------------------------------- plumbing
 
   private listen(): void {
-    const offline = window.setTimeout(() => {
-      if (this.status === 'loading') this.setStatus('offline');
-    }, OFFLINE_AFTER_MS);
     const onLost = (event: Event): void => {
       event.preventDefault();
       if (!this.disposed) this.events.onContextLost();
@@ -870,7 +1104,6 @@ export class PortoEngine {
     const observer = new ResizeObserver(() => this.resize());
     observer.observe(this.host);
     this.teardown.push(() => {
-      window.clearTimeout(offline);
       this.canvas.removeEventListener('webglcontextlost', onLost);
       observer.disconnect();
     });
@@ -884,6 +1117,7 @@ export class PortoEngine {
       if (this.phase === 'intro' || fingers.size >= (this.phase === 'drone' ? 2 : 1)) return;
       const { clientX: x, clientY: y, pointerType, button, ctrlKey } = event;
       fingers.set(event.pointerId, { x, y, startX: x, startY: y, startedAt: event.timeStamp, mouse: pointerType === 'mouse' && button === 0, turning: button === 2 || ctrlKey });
+      if (this.phase === 'ride' && pointerType === 'mouse' && button === 2) this.aimHeld = true;
     };
     const move = (event: PointerEvent): void => {
       const finger = fingers.get(event.pointerId);
@@ -891,8 +1125,10 @@ export class PortoEngine {
       const dx = event.clientX - finger.x;
       const dy = event.clientY - finger.y;
       if (this.phase === 'ride') {
-        this.rig.orbitBearing = clamp(this.rig.orbitBearing + dx * 0.3, -180, 180);
-        this.rig.orbitPitch = clamp(this.rig.orbitPitch - dy * 0.18, -40, 14);
+        // Down the sights the hand is steadier: half the sweep for the same drag.
+        const fine = this.game.aiming ? 0.55 : 1;
+        this.rig.orbitBearing = clamp(this.rig.orbitBearing + dx * 0.3 * fine, -180, 180);
+        this.rig.orbitPitch = clamp(this.rig.orbitPitch - dy * 0.18 * fine, -40, 14);
       } else if (this.phase === 'drone' && !this.blend) {
         this.steerDrone(event.pointerId, finger, dx, dy);
       }
@@ -903,6 +1139,7 @@ export class PortoEngine {
       const finger = fingers.get(event.pointerId);
       if (!finger) return;
       fingers.delete(event.pointerId);
+      if (finger.turning) this.aimHeld = false;
       const steady = Math.hypot(event.clientX - finger.startX, event.clientY - finger.startY) < CLICK_SLOP_PX;
       if (event.type !== 'pointerup' || !finger.mouse || !steady || event.timeStamp - finger.startedAt > CLICK_MS) return;
       if (this.phase === 'ride' && !this.paused) this.click = { bearing: this.bearingUnder(event), ageS: 0 };
@@ -980,13 +1217,14 @@ export class PortoEngine {
     const riding = this.phase === 'ride';
     const { pose } = this.game;
     const [lng, lat] = this.centre();
+    this.readoutKmh = riding ? shownKmh(pose.speedMs) : 0;
     const snapshot: PortoHudSnapshot = {
       ...this.game.hud(),
       phase: this.phase,
       camera: this.camera,
       mood: this.mood,
       status: this.status,
-      speedKmh: riding ? Math.round(kmh(pose.speedMs)) : 0,
+      speedKmh: this.readoutKmh,
       elevationM: Math.round(Math.max(0, riding ? pose.elevationM : this.pose.altitudeM)),
       district: getDistrictName(lng, lat),
       street: this.street,

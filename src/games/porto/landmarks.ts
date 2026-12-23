@@ -11,9 +11,10 @@ export const PORTO_LANDMARKS: readonly PortoPlace<PortoLandmarkId>[] = [
     name: 'Cais da Ribeira',
     subtitle: 'UNESCO riverfront quay',
     at: [-8.6131, 41.1406],
-    spawn: [-8.61275, 41.14052],
-    spawnBearing: 95,
-    elevationM: 9,
+    // On the open quay west of the square: the arcades on the left, the river on the right, the bridge dead ahead.
+    spawn: [-8.6133, 41.14035],
+    spawnBearing: 85,
+    elevationM: 5.03,
   },
   {
     id: 'dom-luis',

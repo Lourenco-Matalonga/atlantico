@@ -3,22 +3,21 @@
  * and owe the police. Pure: it asks the city questions through `World` and reports what
  * happened as events, which the engine turns into pictures and sound.
  */
-import { fireShot, getGear, nextGear, type ShotTarget } from './combat';
-import { bearingBetween, bearingDelta, clamp, createScooter, metersBetween, offsetMeters, stepScooter, travel, type GeoScooterState, type Obstruction } from './geoPhysics';
+import { BLOOM_HOLD_S, BLOOM_RECOVERY, fireShot, fullMagazines, getGear, nextGear, spreadOf, type ShotTarget } from './combat';
+import { COBBLE_GRIP, bearingBetween, bearingDelta, clamp, createScooter, metersBetween, offsetMeters, stepScooter, travel, type GeoScooterState, type Obstruction } from './geoPhysics';
 import { HeistDesk, type HeistOffer } from './heists';
-import { SPRINT_SPEED_MS, stepOnFoot } from './onFoot';
-import { BUST_FINE_EUR, PoliceForce, Wanted, cruisersFor, hitCruiser, type Cruiser } from './police';
+import { SECOND_WIND, SPRINT_SPEED_MS, nextStamina, stepOnFoot } from './onFoot';
+import { BUST_FINE_EUR, PoliceForce, Wanted, cruisersFor, hitCruiser, type Cruiser, type PoliceShot } from './police';
 import { Traffic, hitStreetVehicle, type StreetVehicle } from './traffic';
 import type { GearId, LngLat, Look, SandboxHud, VehicleId } from './types';
-import { distanceToVehicle, findContact, getVehicle, reachableVehicle, stepIn, stepOut, type Vehicle } from './vehicles';
+import { batter, distanceToVehicle, findContact, getVehicle, powerOf, reachableVehicle, stepIn, stepOut, type Vehicle } from './vehicles';
 import { disguiseRelief } from './wardrobe';
 import { NO_KNOCK, applyKnock, isKnocked, metresTo, movedTo, positionOf, type Knock, type World } from './world';
 
 const DEG = Math.PI / 180;
 /** Height of a gun barrel above the road. */
 const MUZZLE_M = 1.38;
-/** Places are robbed standing still or rolling up, not at full tilt. */
-const ROB_SPEED_MS = 6;
+/** Armoured vans are robbed rolling up, not at full tilt. */
 const ROB_VAN_SPEED_MS = 15;
 /** The player is held for a moment before being let go somewhere nearby. */
 const BUST_HOLD_S = 1.2;
@@ -37,6 +36,31 @@ const SCRAPE_MS = 2.5;
 const SCRAPE_EVERY_S = 0.09;
 /** A person hit by a car slides no faster than this. */
 const THROWN_MS = 5;
+/** A gunshot is heard this far off; a silenced bolt and a scuffle only by whoever is near enough to see. */
+export const HEARD_M = 70;
+const SEEN_M = 28;
+/** Out of a door faster than this is a bail-out: the player goes down and slides, and above the second speed it hurts. */
+export const BAIL_MS = 4;
+const BAIL_HURTS_MS = 9;
+/** Drops shorter than this are landed on one's feet. */
+export const FALL_SAFE_M = 4;
+const FALL_HURT_PER_M = 9;
+/** A hard landing shakes a car loose from this height. */
+const CAR_DROP_SAFE_M = 2.2;
+export const MAX_HEALTH = 100;
+/** Left alone and not wanted, wounds close: after this long, this fast. */
+const HEAL_AFTER_S = 5;
+const HEAL_PER_S = 4;
+/** The vests in the back of an armoured van. */
+const VEST_ARMOR = 50;
+/** What a vest takes of a bullet. */
+const VEST_SHARE = 0.65;
+/** The clinic's bill for being carried in. */
+export const HOSPITAL_FEE_EUR = 250;
+/** One ram's worth of momentum, in newton-seconds, is one star. */
+const RAM_STAR_NS = 32_000;
+/** A bullet into a moving vehicle takes a tyre out this often. */
+const TYRE_SHARE = 0.2;
 
 export interface SandboxInput {
   /** Driving: gas and brake. On foot: away from and towards the camera. 0..1 */
@@ -51,6 +75,10 @@ export interface SandboxInput {
   /** Held in a car: slides the tail out. Two-wheelers have hopped instead. */
   handbrake: boolean;
   fire: boolean;
+  /** Held on foot with a weapon out: down the sights, over the shoulder. */
+  aim?: boolean;
+  /** Pressed this frame: a fresh magazine. */
+  reload?: boolean;
   /** Where a mouse click aimed; null = where the camera looks. */
   aimBearing: number | null;
   viewBearing: number;
@@ -58,18 +86,35 @@ export interface SandboxInput {
 
 export type SandboxEvent =
   | { type: 'shot'; gear: GearId; from: LngLat; to: LngLat; fromM: number; toM: number; hit: 'vehicle' | 'wall' | null }
+  /** The police shooting back. */
+  | { type: 'policeShot'; from: LngLat; to: LngLat; fromM: number; toM: number; hit: boolean }
+  | { type: 'reload'; gear: GearId }
   | { type: 'stalled'; at: LngLat; elevationM: number; emp: boolean }
+  /** A tyre shot out. */
+  | { type: 'tyre'; at: LngLat; elevationM: number }
   | { type: 'impact'; with: 'vehicle' | Obstruction; at: LngLat; elevationM: number; strength: number }
-  /** Panels grinding along each other. */
+  /** Panels grinding along each other, or a bike along the road. */
   | { type: 'scrape'; at: LngLat; elevationM: number }
   /** Somebody was knocked over. */
   | { type: 'struck'; at: LngLat; elevationM: number; strength: number }
   | { type: 'honk'; distanceM: number }
   | { type: 'entered' }
   | { type: 'exited' }
-  | { type: 'robbing' }
+  /** Out of the door at speed. */
+  | { type: 'bailed'; speedMs: number }
+  /** Back on the ground after a drop. */
+  | { type: 'landed'; dropM: number }
+  | { type: 'hurt'; amount: number; cause: 'fall' | 'shot' | 'crash' | 'bail' }
+  | { type: 'robbing'; silent: boolean }
+  /** An EMP bolt put a vault's alarm out. */
+  | { type: 'jammed'; name: string }
+  /** The loot is in the bag, and hot until the police give up. */
   | { type: 'robbed'; amountEur: number }
-  | { type: 'busted'; fineEur: number }
+  /** The loot is safe. */
+  | { type: 'banked'; amountEur: number }
+  | { type: 'busted'; fineEur: number; lostEur: number; stars: number }
+  /** Carried off to the clinic. */
+  | { type: 'wasted'; feeEur: number; lostEur: number }
   | { type: 'escaped' }
   | { type: 'disguised'; stars: number }
   /** The balance changed; save it. */
@@ -108,10 +153,22 @@ export class Sandbox {
   car: Vehicle | null;
   look: Look;
   gear: GearId = 'unarmed';
+  /** Money in the bank, and loot still on the player. */
   cashEur: number;
+  hotEur = 0;
+  health = MAX_HEALTH;
+  armor = 0;
+  /** 0..1 */
+  stamina = 1;
   /** Seconds since the trigger was last pulled, and where that shot went. */
   sinceShotS = Infinity;
   aimedAt = 0;
+  /** Down the sights. */
+  aiming = false;
+  /** 0..1: how far recent shots have opened the crosshair. */
+  bloom = 0;
+  /** Seconds left of going head over heels after a bail-out. */
+  tumbleS = 0;
   readonly traffic: Traffic;
   readonly police: PoliceForce;
   readonly wanted = new Wanted();
@@ -119,12 +176,18 @@ export class Sandbox {
 
   private events: SandboxEvent[] = [];
   private ids = 0;
-  /** Vehicles the player has driven; getting back in is not another crime. */
+  /** Vehicles the player has driven; getting back in is not another crime, and nobody drives off in them to arrest the player. */
   private readonly owned = new Set<number>();
+  private readonly rounds = fullMagazines();
+  private reloadS = 0;
   private cooldownS = 0;
   private impactS = 0;
   private scrapeS = 0;
   private heldS = 0;
+  private calmS = 0;
+  private winded = false;
+  private airPeakM = 0;
+  private seen = false;
   /** Sideways slide and spin left over from a collision. */
   private knock: Knock = NO_KNOCK;
 
@@ -142,9 +205,20 @@ export class Sandbox {
     return this.car === null;
   }
 
-  /** Under arrest: nothing the player does matters for a moment. */
+  /** Under arrest or on a stretcher: nothing the player does matters for a moment. */
   get isHeld(): boolean {
     return this.heldS > 0;
+  }
+
+  /** 0..1 through a change of magazine; 0 when the weapon is ready. */
+  get reloading(): number {
+    const { reloadS } = getGear(this.gear);
+    return this.reloadS > 0 && reloadS > 0 ? clamp(1 - this.reloadS / reloadS, 0.01, 1) : 0;
+  }
+
+  /** Rounds left in the weapon in hand. */
+  get roundsLeft(): number {
+    return this.rounds[this.gear];
   }
 
   drainEvents(): SandboxEvent[] {
@@ -159,18 +233,14 @@ export class Sandbox {
   toggleVehicle(world: World): void {
     if (this.isHeld) return;
     if (this.car) {
-      const { car, pose } = this;
-      this.traffic.park(car, pose);
-      this.pose = stepOut(car.kind, pose, world.obstacles);
-      this.car = null;
-      this.knock = NO_KNOCK;
-      this.events.push({ type: 'exited' });
+      this.leave(world);
       return;
     }
+    if (this.tumbleS > 0) return;
     const found = this.reachable();
     if (!found) return;
     const { source, car, pose } = found;
-    if (this.isTheft(found)) this.wanted.raise(getVehicle(car.kind).hijackStars);
+    if (this.isTheft(found)) this.wanted.raise(getVehicle(car.kind).hijackStars, positionOf(this.pose));
     if ('lane' in source) {
       if (source.occupied) this.traffic.eject(stepOut(car.kind, pose, world.obstacles), positionOf(this.pose));
       this.traffic.remove(source);
@@ -178,10 +248,29 @@ export class Sandbox {
       this.police.remove(source);
     }
     this.owned.add(car.id);
-    this.pose = stepIn(this.pose, pose);
+    this.pose = stepIn(this.pose, { ...pose, lean: 'lane' in source && source.dropped !== 0 ? 0 : pose.lean });
     this.car = car;
     this.knock = NO_KNOCK;
+    this.aiming = false;
     this.events.push({ type: 'entered' });
+  }
+
+  /** Out of the door. The vehicle keeps whatever speed it had, and so, for a painful moment, does the player. */
+  private leave(world: World): void {
+    const { car, pose } = this;
+    if (!car) return;
+    const speed = pose.speedMs;
+    this.traffic.park(car, pose);
+    this.pose = stepOut(car.kind, pose, world.obstacles);
+    this.car = null;
+    this.knock = NO_KNOCK;
+    this.events.push({ type: 'exited' });
+    if (Math.abs(speed) <= BAIL_MS) return;
+    const heading = pose.bearingDeg * DEG;
+    this.knock = { east: Math.sin(heading) * speed * 0.8, north: Math.cos(heading) * speed * 0.8, spin: 0 };
+    this.tumbleS = clamp(Math.abs(speed) / 9, 0.5, 1.8);
+    this.events.push({ type: 'bailed', speedMs: Math.abs(speed) });
+    this.hurt((Math.abs(speed) - BAIL_HURTS_MS) * 2.2, 'bail');
   }
 
   /** Quick call: a vehicle of the player's choice, right here. */
@@ -189,37 +278,51 @@ export class Sandbox {
     if (this.isHeld) return;
     this.pose = { ...this.pose, speedMs: this.car ? this.pose.speedMs : 0, lean: 0, slipDeg: 0, hopHeight: 0, hopVel: 0 };
     this.car = this.newCar(kind);
+    this.tumbleS = 0;
+    this.aiming = false;
     this.events.push({ type: 'entered' });
   }
 
   selectGear(id: GearId): void {
     this.gear = id;
     this.sinceShotS = Infinity;
+    this.reloadS = 0;
+    this.bloom = 0;
   }
 
   cycleGear(): void {
     this.selectGear(nextGear(this.gear));
   }
 
+  /** R: a fresh magazine, unless this one is full. */
+  reload(): void {
+    const gear = getGear(this.gear);
+    if (gear.magazine === 0 || this.reloadS > 0 || this.rounds[gear.id] >= gear.magazine) return;
+    this.reloadS = gear.reloadS;
+    this.events.push({ type: 'reload', gear: gear.id });
+  }
+
   /** Change clothes. Out of sight of the police, a new outfit sheds stars. */
   wear(look: Look): void {
-    const relief = disguiseRelief(this.look, look, this.wanted.stars, this.police.nearest(positionOf(this.pose)).anyM);
+    const relief = disguiseRelief(this.look, look, this.wanted.stars, this.police.nearest(positionOf(this.pose), this.pose.elevationM).anyM);
     this.look = look;
     const dropped = this.wanted.disguise(relief);
     if (dropped > 0) this.events.push({ type: 'disguised', stars: dropped });
   }
 
-  /** G: start robbing whatever is in reach. */
+  /** G: start on whatever is in reach. A vault with its alarm working rings at once. */
   rob(): void {
     const offer = this.offer();
-    if (!offer || this.heists.active || this.isHeld) return;
+    if (!offer || offer.needs !== null || this.heists.active || this.isHeld) return;
     this.heists.start(offer);
-    this.events.push({ type: 'robbing' });
+    this.events.push({ type: 'robbing', silent: offer.silent });
+    if ('place' in offer.ref && !offer.silent) this.wanted.raise(offer.stars, positionOf(this.pose));
   }
 
   /** Straighten the player out on a street close by, with everyone else where they are. */
   nudgeTo(pose: GeoScooterState): void {
     this.knock = NO_KNOCK;
+    this.airPeakM = 0;
     this.pose = { ...pose, distanceM: this.pose.distanceM };
   }
 
@@ -229,54 +332,87 @@ export class Sandbox {
     this.traffic.reset();
     this.police.reset();
     this.heists.cancel();
+    this.tumbleS = 0;
+  }
+
+  /** Put the player down on their own two feet: on a street no car may enter. Whatever they were driving waits where cars can go. */
+  arriveOnFoot(pose: GeoScooterState, park: GeoScooterState | null): void {
+    const { car } = this;
+    this.moveTo({ ...pose, speedMs: 0, lean: 0, slipDeg: 0, steer: 0 });
+    this.car = null;
+    this.aiming = false;
+    if (car && park) this.traffic.park(car, { ...park, speedMs: 0 });
   }
 
   // -------------------------------------------------------------------- simulation
 
   /** Only the city moves: used while the player looks down from the drone. */
   stepAmbient(dt: number, world: World): void {
+    if (!(dt > 0)) return;
     this.traffic.step(dt, { world, focus: this.pose, focusRadiusM: this.halfWidth(), viewBearing: null });
   }
 
   step(dt: number, input: SandboxInput, world: World): void {
+    // A frame of no length changes nothing, and must not be divided by.
+    if (!(dt > 0)) return;
     if (this.heldS > 0) {
       this.heldS -= dt;
       if (this.heldS <= 0) this.release(world);
       return;
     }
     const rounds = Math.max(1, Math.ceil(dt / CITY_STEP_S - 1e-9));
-    for (let i = 0; i < rounds; i += 1) this.stepStreet(dt / rounds, i === 0 ? input : { ...input, jump: false }, world);
+    for (let i = 0; i < rounds && this.heldS === 0; i += 1) this.stepStreet(dt / rounds, i === 0 ? input : { ...input, jump: false }, world);
+    if (this.heldS > 0) return;
     this.shoot(dt, input, world);
     this.stepHeists(dt);
+    this.heal(dt);
 
-    const { anyM, activeM } = this.police.nearest(positionOf(this.pose));
-    const outcome = this.wanted.step(dt, anyM, activeM, this.pose.speedMs);
+    const at = positionOf(this.pose);
+    const { stars } = this.wanted;
+    const { anyM, arrestM } = this.police.nearest(at, this.pose.elevationM);
+    const outcome = this.wanted.step(dt, { nearestM: anyM, arrestM, seen: this.seen, speedMs: this.pose.speedMs, onFoot: this.onFoot, at });
     if (outcome === 'escaped') this.events.push({ type: 'escaped' });
-    else if (outcome === 'busted') this.bust();
+    else if (outcome === 'busted') this.bust(stars);
+    // Nobody is looking for it any more: the loot is the player's.
+    if (this.wanted.stars === 0 && this.hotEur > 0 && this.heldS === 0) this.bank();
   }
 
   hud(): SandboxHud {
-    const reach = this.car ? null : this.reachable();
+    const reach = this.car || this.tumbleS > 0 ? null : this.reachable();
     const { active, progress } = this.heists;
     const offer = active ?? this.offer();
+    const gear = getGear(this.gear);
     return {
       mode: this.car ? 'drive' : 'foot',
       vehicle: this.car?.kind ?? null,
       cashEur: this.cashEur,
+      hotEur: this.hotEur,
       stars: this.wanted.stars,
+      sighted: this.wanted.sighted,
       escape: Math.round(this.wanted.escape * 20) / 20,
       pinned: Math.round(this.wanted.pinned * 20) / 20,
       gear: this.gear,
+      rounds: this.rounds[this.gear],
+      magazine: gear.magazine,
+      reloading: Math.ceil(this.reloading * 20) / 20,
+      aiming: this.aiming,
+      bloom: Math.round(this.bloom * 10) / 10,
+      health: Math.ceil(this.health),
+      armor: Math.ceil(this.armor),
+      stamina: Math.round(this.stamina * 20) / 20,
+      carHealth: this.car ? Math.round((1 - this.car.wear) * 20) / 20 : null,
       enter: reach ? { vehicle: reach.car.kind, steal: this.isTheft(reach) } : null,
-      rob: offer ? { name: offer.name, amountEur: offer.amountEur, progress: Math.round(progress * 100) / 100 } : null,
+      rob: offer ? { name: offer.name, amountEur: offer.amountEur, progress: Math.round(progress * 100) / 100, silent: offer.silent, needs: offer.needs } : null,
     };
   }
 
   /** 0..1: how near the closest wailing cruiser is. */
   sirenLevel(): number {
     if (this.wanted.stars === 0) return 0;
-    const { activeM } = this.police.nearest(positionOf(this.pose));
-    return clamp(1 - activeM / 170, 0, 1);
+    const here = positionOf(this.pose);
+    let nearest = Infinity;
+    for (const { pose, stunS } of this.police.cruisers) if (stunS === 0) nearest = Math.min(nearest, metersBetween(here, positionOf(pose)));
+    return clamp(1 - nearest / 170, 0, 1);
   }
 
   // --------------------------------------------------------------------- internals
@@ -288,15 +424,17 @@ export class Sandbox {
       this.movePlayer(dt / rounds, i === 0 ? input : { ...input, jump: false }, world);
       if (i < rounds - 1) this.collide(dt / rounds, world);
     }
-    const { honks } = this.traffic.step(dt, { world, focus: this.pose, focusRadiusM: this.halfWidth(), viewBearing: input.viewBearing });
+    const { honks, crashes } = this.traffic.step(dt, { world, focus: this.pose, focusRadiusM: this.halfWidth(), viewBearing: input.viewBearing });
     const here = positionOf(this.pose);
     for (const at of honks) this.events.push({ type: 'honk', distanceM: metersBetween(here, at) });
+    for (const { at, elevationM, impact } of crashes) this.events.push({ type: 'impact', with: impact.kind, at, elevationM, strength: clamp(impact.speedMs / 16, 0.15, 1) });
+    this.grind(dt);
     this.stepPolice(dt, input, world);
     this.collide(dt / rounds, world);
   }
 
   private newCar(kind: VehicleId): Vehicle {
-    const car: Vehicle = { id: (this.ids += 1), kind, paint: getVehicle(kind).paints[0]!, loaded: false };
+    const car: Vehicle = { id: (this.ids += 1), kind, paint: getVehicle(kind).paints[0]!, loaded: false, wear: 0 };
     this.owned.add(car.id);
     return car;
   }
@@ -311,22 +449,98 @@ export class Sandbox {
 
   private movePlayer(dt: number, input: SandboxInput, world: World): void {
     const { throttle, brake, steer, boost, jump, viewBearing } = input;
-    const spec = this.car && getVehicle(this.car.kind);
-    this.pose = spec
-      ? stepScooter(this.pose, { throttle, brake, steer, boost, hop: jump, handbrake: input.handbrake && !spec.open }, dt, world.ground, world.obstacles, spec.handling)
-      : stepOnFoot(this.pose, { moveX: steer, moveY: throttle - brake, viewBearing, sprint: boost, jump, armed: this.gear !== 'unarmed' }, dt, world.ground, world.obstacles);
+    const { car } = this;
+    const spec = car && getVehicle(car.kind);
+    this.tumbleS = Math.max(0, this.tumbleS - dt);
+    if (spec && car) {
+      const grip = world.cobbled?.(positionOf(this.pose)) ? COBBLE_GRIP : 1;
+      this.pose = stepScooter(this.pose, { throttle, brake, steer, boost, hop: jump, handbrake: input.handbrake && !spec.open, grip, power: powerOf(car) }, dt, world.ground, world.obstacles, spec.handling);
+      this.stamina = nextStamina(this.stamina, false, dt);
+    } else {
+      const down = this.tumbleS > 0;
+      const armed = this.gear !== 'unarmed';
+      const aim = !down && armed && input.aim === true;
+      const pushing = Math.hypot(steer, throttle - brake) > 0.1;
+      if (this.winded && this.stamina >= SECOND_WIND) this.winded = false;
+      const sprint = boost && !aim && !down && !this.winded;
+      this.stamina = nextStamina(this.stamina, sprint && pushing && this.pose.hopHeight === 0, dt);
+      if (this.stamina === 0) this.winded = true;
+      this.pose = stepOnFoot(
+        this.pose,
+        down ? { moveX: 0, moveY: 0, viewBearing, sprint: false, jump: false, armed } : { moveX: steer, moveY: throttle - brake, viewBearing, sprint, jump, armed, aim },
+        dt,
+        world.ground,
+        world.obstacles,
+      );
+    }
     if (isKnocked(this.knock)) {
       const slid = applyKnock(this.pose, this.knock, dt, world, spec?.handling.clearanceM ?? 0.45);
       this.pose = slid.pose;
       this.knock = slid.knock;
     }
+    this.fall();
     const { impact } = this.pose;
     if (!impact || this.impactS > 0) return;
     this.impactS = 0.3;
     const { kind, speedMs, normal } = impact;
     const reach = (spec?.halfWidthM ?? 0) + 0.2;
     const at = offsetMeters(positionOf(this.pose), -normal[0] * reach, -normal[1] * reach);
-    this.events.push({ type: 'impact', with: kind, at, elevationM: this.pose.elevationM, strength: clamp(speedMs / 16, 0.15, 1) });
+    const strength = clamp(speedMs / 16, 0.15, 1);
+    this.events.push({ type: 'impact', with: kind, at, elevationM: this.pose.elevationM, strength });
+    if (!car || !spec) return;
+    batter(car, strength * strength * 0.16);
+    // Nothing between a rider and the wall; a car's own crumple zone takes the first of it.
+    this.hurt(spec.open ? (strength - 0.3) * 42 : (strength - 0.62) * 34, 'crash');
+  }
+
+  /** Up in the air is tracked, and coming down from high enough is paid for. */
+  private fall(): void {
+    const { hopHeight } = this.pose;
+    if (hopHeight > 0) {
+      this.airPeakM = Math.max(this.airPeakM, hopHeight);
+      return;
+    }
+    const dropM = this.airPeakM;
+    this.airPeakM = 0;
+    if (dropM < 1.2) return;
+    this.events.push({ type: 'landed', dropM });
+    if (this.car) {
+      batter(this.car, Math.max(0, dropM - CAR_DROP_SAFE_M) * 0.045);
+      this.hurt((dropM - FALL_SAFE_M * 1.5) * 3, 'fall');
+    } else {
+      this.hurt((dropM - FALL_SAFE_M) * FALL_HURT_PER_M, 'fall');
+    }
+  }
+
+  private hurt(amount: number, cause: Extract<SandboxEvent, { type: 'hurt' }>['cause']): void {
+    if (!(amount > 0) || this.heldS > 0) return;
+    let left = amount;
+    if (cause === 'shot' && this.armor > 0) {
+      const taken = Math.min(this.armor, left * VEST_SHARE);
+      this.armor -= taken;
+      left -= taken;
+    }
+    this.health = Math.max(0, this.health - left);
+    this.calmS = 0;
+    this.events.push({ type: 'hurt', amount: Math.round(amount), cause });
+    if (this.health === 0) this.waste();
+  }
+
+  private heal(dt: number): void {
+    this.calmS += dt;
+    if (this.wanted.stars === 0 && this.calmS > HEAL_AFTER_S) this.health = Math.min(MAX_HEALTH, this.health + HEAL_PER_S * dt);
+  }
+
+  /** A bike on its side, or a car shoved sideways, grinds along the road. */
+  private grind(dt: number): void {
+    this.scrapeS = Math.max(0, this.scrapeS - dt);
+    if (this.scrapeS > 0) return;
+    for (const { pose, dropped, lane } of this.traffic.vehicles) {
+      if (lane || dropped === 0 || Math.abs(pose.speedMs) < SCRAPE_MS) continue;
+      this.scrapeS = SCRAPE_EVERY_S;
+      this.events.push({ type: 'scrape', at: positionOf(pose), elevationM: pose.elevationM });
+      return;
+    }
   }
 
   private reachable(): { car: Vehicle; pose: GeoScooterState; source: StreetVehicle | Cruiser } | null {
@@ -341,6 +555,19 @@ export class Sandbox {
     return !('lane' in source) || source.occupied || car.kind === 'police';
   }
 
+  /** Is there anybody to see or hear what the player does here? A crime nobody knows of costs nothing. */
+  private witnessed(world: World, withinM: number, heard: boolean): boolean {
+    const here = positionOf(this.pose);
+    if (this.police.sees(here, this.pose.elevationM, world)) return true;
+    for (const { pose, occupied } of this.traffic.vehicles) {
+      if (!occupied || Math.abs(pose.elevationM - this.pose.elevationM) > 12) continue;
+      const at = positionOf(pose);
+      const distance = metersBetween(here, at);
+      if (distance <= withinM && (heard || world.sight(here, at) >= distance - 2)) return true;
+    }
+    return world.witness?.(here, withinM) ?? false;
+  }
+
   // -- police
 
   private stepPolice(dt: number, { viewBearing }: SandboxInput, world: World): void {
@@ -350,30 +577,74 @@ export class Sandbox {
       // Case closed: back to patrol.
       for (const { car, pose } of cruisers) this.traffic.merge(car, pose, world);
       this.police.reset();
+      this.seen = false;
       return;
     }
-    if (cruisers.length < cruisersFor(stars)) {
-      const here = positionOf(this.pose);
-      const patrol = this.traffic.vehicles.find(({ car, occupied, stunS, pose }) => car.kind === 'police' && occupied && stunS === 0 && metersBetween(here, positionOf(pose)) < 200);
+    const here = positionOf(this.pose);
+    if (cruisers.filter((c) => c.role !== 'block').length < cruisersFor(stars)) {
+      // A patrol car with a crew in it. The one the player has just climbed out of has no crew, and stays where it is.
+      const patrol = this.traffic.vehicles.find(({ car, occupied, stunS, pose }) => car.kind === 'police' && occupied && stunS === 0 && !this.owned.has(car.id) && metersBetween(here, positionOf(pose)) < 200);
       if (patrol) {
         this.traffic.remove(patrol);
         this.police.recruit(patrol.car, patrol.pose);
       }
     }
-    this.police.step(dt, { pose: this.pose, topSpeedMs: this.topSpeed(), stars, viewBearing }, world);
+    this.seen = this.police.sees(here, this.pose.elevationM, world);
+    const shots = this.police.step(dt, { pose: this.pose, topSpeedMs: this.topSpeed(), stars, viewBearing, onFoot: this.onFoot, seen: this.seen, lastSeen: this.wanted.lastSeen }, world);
+    for (const shot of shots) this.shotAt(shot, world);
   }
 
-  private bust(): void {
-    const fineEur = Math.min(this.cashEur, BUST_FINE_EUR);
+  /** A bullet from a cruiser's window: it finds the player less often the further off and the faster they are. */
+  private shotAt({ from, fromM, distanceM }: PoliceShot, world: World): void {
+    const here = positionOf(this.pose);
+    const chance = clamp(0.6 - distanceM / 110 - Math.abs(this.pose.speedMs) / 55, 0.06, 0.55);
+    const hit = world.random() < chance;
+    const to = hit ? here : travel(here, world.random() * 360, 1.4 + world.random() * 2.6);
+    this.events.push({ type: 'policeShot', from, to, fromM, toM: this.pose.elevationM + this.pose.hopHeight + (this.car ? 0.9 : 1.2), hit });
+    if (!hit) return;
+    if (!this.car) {
+      this.hurt(11, 'shot');
+      return;
+    }
+    batter(this.car, 0.04);
+    if (getVehicle(this.car.kind).open || world.random() < 0.3) this.hurt(6, 'shot');
+  }
+
+  private bust(stars: number): void {
+    const fineEur = Math.min(this.cashEur, BUST_FINE_EUR * Math.max(1, stars));
+    const lostEur = this.hotEur;
     this.cashEur -= fineEur;
+    this.hotEur = 0;
     this.heldS = BUST_HOLD_S;
     this.pose = { ...this.pose, speedMs: 0 };
     this.heists.cancel();
-    this.events.push({ type: 'busted', fineEur }, { type: 'cash', totalEur: this.cashEur });
+    this.events.push({ type: 'busted', fineEur, lostEur, stars }, { type: 'cash', totalEur: this.cashEur });
+  }
+
+  /** Down and out: whatever was in the bag is gone, the clinic sends its bill, and the police lose interest. */
+  private waste(): void {
+    const feeEur = Math.min(this.cashEur, HOSPITAL_FEE_EUR);
+    const lostEur = this.hotEur;
+    this.cashEur -= feeEur;
+    this.hotEur = 0;
+    this.heldS = BUST_HOLD_S;
+    this.pose = { ...this.pose, speedMs: 0 };
+    this.knock = NO_KNOCK;
+    this.heists.cancel();
+    this.wanted.clear();
+    this.events.push({ type: 'wasted', feeEur, lostEur }, { type: 'cash', totalEur: this.cashEur });
+  }
+
+  private bank(): void {
+    const amountEur = this.hotEur;
+    this.cashEur += amountEur;
+    this.hotEur = 0;
+    this.events.push({ type: 'banked', amountEur }, { type: 'cash', totalEur: this.cashEur });
   }
 
   /** Out again a street or two away, on a fresh scooter. */
   private release(world: World): void {
+    this.heldS = 0;
     const here = positionOf(this.pose);
     const spot = world.roads.randomSpot(here, 45, 130, () => world.random(), ({ segment }) => !segment.bridge);
     const at = spot?.at ?? here;
@@ -381,6 +652,11 @@ export class Sandbox {
     this.moveTo(createScooter(at, spot?.segment.bearingDeg ?? this.pose.bearingDeg, elevationM));
     this.car = this.newCar('scooter');
     this.gear = 'unarmed';
+    this.aiming = false;
+    this.reloadS = 0;
+    this.health = this.health === 0 ? MAX_HEALTH : Math.max(this.health, 60);
+    this.stamina = 1;
+    this.winded = false;
     this.events.push({ type: 'moved' });
   }
 
@@ -402,8 +678,7 @@ export class Sandbox {
         if (!van || distanceM < van.distanceM) van = { id: car.id, distanceM };
       }
     }
-    const offer = this.heists.offerAt(at, van);
-    return offer && 'place' in offer.ref && speed > ROB_SPEED_MS ? null : offer;
+    return this.heists.offerAt(at, van, this.onFoot && this.tumbleS === 0);
   }
 
   private stepHeists(dt: number): void {
@@ -413,11 +688,20 @@ export class Sandbox {
     if (van) van.haltS = Math.max(van.haltS, 3);
     const done = this.heists.step(dt, target ? this.offer() : null);
     if (!done) return;
-    if (van) van.car.loaded = false;
-    else if ('van' in done.ref && this.car) this.car.loaded = false;
-    this.cashEur += done.amountEur;
-    this.wanted.raise(done.stars);
-    this.events.push({ type: 'robbed', amountEur: done.amountEur }, { type: 'cash', totalEur: this.cashEur });
+    const here = positionOf(this.pose);
+    if ('van' in done.ref) {
+      if (van) van.car.loaded = false;
+      else if (this.car) this.car.loaded = false;
+      // The crew radios it in, and leaves its vests behind.
+      this.wanted.raise(done.stars, here);
+      this.armor = Math.max(this.armor, VEST_ARMOR);
+    } else if (done.silent) {
+      // Nobody heard a thing, but an open vault does not stay unnoticed.
+      this.wanted.raise(done.stars, here);
+    }
+    // In the bag, not in the bank: it is the player's once nobody is looking for it.
+    this.hotEur += done.amountEur;
+    this.events.push({ type: 'robbed', amountEur: done.amountEur });
   }
 
   // -- combat
@@ -425,13 +709,32 @@ export class Sandbox {
   private shoot(dt: number, input: SandboxInput, world: World): void {
     this.cooldownS = Math.max(0, this.cooldownS - dt);
     this.sinceShotS += dt;
-    if (!input.fire || this.cooldownS > 0) return;
+    if (this.sinceShotS > BLOOM_HOLD_S) this.bloom = Math.max(0, this.bloom - BLOOM_RECOVERY * dt);
     const gear = getGear(this.gear);
+    this.aiming = input.aim === true && !this.car && gear.rangeM > 0 && this.tumbleS === 0;
+    // Sights up: the body follows the eye, shot or no shot.
+    if (this.aiming) this.aimedAt = input.aimBearing ?? input.viewBearing;
+    if (this.reloadS > 0) {
+      this.reloadS = Math.max(0, this.reloadS - dt);
+      if (this.reloadS === 0) this.rounds[gear.id] = gear.magazine;
+    }
+    if (input.reload) this.reload();
+    if (!input.fire || this.cooldownS > 0 || this.tumbleS > 0) return;
     const line = input.aimBearing ?? input.viewBearing;
+    if (gear.rangeM === 0) {
+      this.sinceShotS = 0;
+      this.aimedAt = line;
+      this.cooldownS = 0.45;
+      return;
+    }
+    if (this.reloadS > 0) return;
+    if (this.rounds[gear.id] <= 0) {
+      this.reload();
+      return;
+    }
     this.sinceShotS = 0;
     this.aimedAt = line;
-    this.cooldownS = gear.intervalS || 0.45;
-    if (gear.rangeM === 0) return;
+    this.cooldownS = gear.intervalS;
 
     const from = positionOf(this.pose);
     const street = this.traffic.vehicles;
@@ -439,10 +742,14 @@ export class Sandbox {
     const target = ({ car, pose }: StreetVehicle | Cruiser, police: boolean): ShotTarget => ({ id: car.id, at: positionOf(pose), radiusM: getVehicle(car.kind).halfWidthM + 0.35, police });
     const level = ({ pose }: StreetVehicle | Cruiser): boolean => Math.abs(pose.elevationM - this.pose.elevationM) < 14;
     const targets = [...street.filter(level).map((v) => target(v, false)), ...cruisers.filter(level).map((c) => target(c, true))];
-    // A click says exactly where. From a moving car, the shooter looks round for the police.
-    const assist = input.aimBearing !== null ? { policeDeg: 12, othersDeg: 8 } : this.car ? { policeDeg: 180, othersDeg: 12 } : { policeDeg: 55, othersDeg: 10 };
-    const shot = fireShot(gear, from, line, targets, assist, (to) => world.sight(from, to), () => world.random());
+    // A click or the sights say exactly where. From the hip the shot bends to the police; from a moving car the shooter looks right round for them.
+    const exact = input.aimBearing !== null || this.aiming;
+    const assist = exact ? { policeDeg: this.aiming ? 7 : 12, othersDeg: this.aiming ? 5 : 8 } : this.car ? { policeDeg: 180, othersDeg: 12 } : { policeDeg: 55, othersDeg: 10 };
+    const spread = spreadOf(gear, this.bloom, this.aiming, this.car ? 0 : this.pose.speedMs);
+    const shot = fireShot(gear, from, line, targets, assist, (to) => world.sight(from, to), () => world.random(), spread);
     this.aimedAt = shot.bearingDeg;
+    this.rounds[gear.id] -= 1;
+    this.bloom = Math.min(1, this.bloom + gear.bloom);
 
     const id = shot.hit !== null && shot.hit !== 'wall' ? shot.hit.vehicle : null;
     const cruiser = cruisers.find(({ car }) => car.id === id);
@@ -459,39 +766,52 @@ export class Sandbox {
       hit: struck ? 'vehicle' : shot.hit === 'wall' ? 'wall' : null,
     });
     const stalled = cruiser ? hitCruiser(cruiser, gear.damage, gear.stunS) : civilian ? hitStreetVehicle(civilian, gear.damage, gear.stunS) : false;
+    if (struck) batter(struck.car, gear.damage * 0.07);
     if (struck && stalled) this.events.push({ type: 'stalled', at: positionOf(struck.pose), elevationM: struck.pose.elevationM, emp: gear.stunS > 0 });
+    else if (struck && gear.damage > 0 && Math.abs(struck.pose.speedMs) > 2 && world.random() < TYRE_SHARE) {
+      // A tyre gone: a cruiser limps on, anyone else pulls over.
+      if (cruiser) cruiser.slowS = Math.max(cruiser.slowS, 9);
+      else if (civilian) civilian.haltS = Math.max(civilian.haltS, 5);
+      this.events.push({ type: 'tyre', at: positionOf(struck.pose), elevationM: struck.pose.elevationM });
+    }
+    if (gear.stunS > 0) {
+      const vault = this.heists.jam(shot.to) ?? this.heists.jam(from);
+      if (vault) this.events.push({ type: 'jammed', name: vault.name });
+    }
+    if (this.rounds[gear.id] === 0) this.reload();
 
-    // The first shot in public brings the police; the rest add up.
-    if (this.wanted.stars === 0) this.wanted.raise(1);
-    else this.wanted.addHeat(gear.heat);
+    // A shot nobody heard is nobody's business. The first one that is heard brings the police; the rest add up.
+    const known = cruiser !== undefined || civilian?.occupied === true || this.witnessed(world, gear.stunS > 0 ? SEEN_M : HEARD_M, gear.stunS === 0);
+    if (!known) return;
+    if (this.wanted.stars === 0) this.wanted.raise(1, from);
+    else this.wanted.addHeat(gear.heat * (cruiser ? 1.5 : 1), from);
   }
 
   // -- collisions
 
   private collide(dt: number, world: World): void {
     this.impactS = Math.max(0, this.impactS - dt);
-    this.scrapeS = Math.max(0, this.scrapeS - dt);
     const player = this.playerBody(world);
-    const cruisers = this.police.cruisers.map((c) => cruiserBody(c, world));
+    const cruisers = this.police.cruisers.map((c) => ({ cruiser: c, body: cruiserBody(c, world) }));
     const street = this.traffic.vehicles.map((vehicle) => ({ vehicle, body: streetBody(vehicle, world) }));
     street.forEach(({ vehicle, body }, i) => {
-      this.meet(player, body, vehicle);
-      for (const cruiser of cruisers) bounce(cruiser, body);
-      // Traffic keeps out of its own way until somebody shoves it.
-      if (isKnocked(vehicle.knock)) for (const other of street.slice(0, i)) bounce(body, other.body);
+      this.meet(player, body, vehicle.car, vehicle);
+      for (const cruiser of cruisers) bounce(cruiser.body, body);
+      // Traffic keeps out of its own way until somebody shoves it, or nobody is driving it.
+      if (isKnocked(vehicle.knock) || (!vehicle.lane && Math.abs(vehicle.pose.speedMs) > 1)) for (const other of street.slice(0, i)) bounce(body, other.body);
     });
-    cruisers.forEach((cruiser, i) => {
-      this.meet(player, cruiser, null);
-      for (const other of cruisers.slice(i + 1)) bounce(cruiser, other);
+    cruisers.forEach(({ cruiser, body }, i) => {
+      this.meet(player, body, cruiser.car, null);
+      for (const other of cruisers.slice(i + 1)) bounce(body, other.body);
     });
     this.runOver(world);
   }
 
   /** The player against one vehicle: what the blow does, how it looks and what it costs. */
-  private meet(player: Body, other: Body, civilian: StreetVehicle | null): void {
+  private meet(player: Body, other: Body, otherCar: Vehicle, civilian: StreetVehicle | null): void {
     const met = bounce(player, other);
     if (!met) return;
-    const { closingMs, rubbingMs, at } = met;
+    const { closingMs, rubbingMs, ownMs, at } = met;
     const { elevationM } = this.pose;
     if (this.car && rubbingMs > SCRAPE_MS && this.scrapeS === 0) {
       this.scrapeS = SCRAPE_EVERY_S;
@@ -499,9 +819,22 @@ export class Sandbox {
     }
     if (closingMs < 3 || this.impactS > 0) return;
     this.impactS = 0.3;
-    this.events.push({ type: 'impact', with: 'vehicle', at, elevationM, strength: clamp(closingMs / 18, 0.15, 1) });
-    if (!this.car) return;
-    if (closingMs > 7 && (!civilian || civilian.occupied)) this.wanted.addHeat(0.35);
+    const strength = clamp(closingMs / 18, 0.15, 1);
+    this.events.push({ type: 'impact', with: 'vehicle', at, elevationM, strength });
+    batter(otherCar, strength * strength * 0.2);
+    if (!this.car) {
+      // On foot and hit by a car: that is going to hurt.
+      this.hurt((closingMs - 4) * 4.5, 'crash');
+      return;
+    }
+    batter(this.car, strength * strength * 0.14 * clamp(other.massKg / player.massKg, 0.35, 1.6));
+    if (getVehicle(this.car.kind).open) this.hurt((strength - 0.35) * 36, 'crash');
+    // Ramming is paid for by weight: the momentum the player drove into somebody else, if there is somebody in there to mind.
+    const crewed = civilian ? civilian.occupied : true;
+    if (crewed && closingMs > 5 && ownMs > closingMs * 0.45) {
+      const blowNs = (closingMs * player.massKg * other.massKg) / (player.massKg + other.massKg);
+      this.wanted.addHeat(clamp(blowNs / RAM_STAR_NS, 0.1, 1.25) * (civilian ? 1 : 1.5), positionOf(this.pose));
+    }
     if (civilian?.occupied && civilian.honkS === 0) {
       civilian.honkS = 3;
       this.events.push({ type: 'honk', distanceM: 4 });
@@ -514,7 +847,7 @@ export class Sandbox {
     if (this.car && Math.abs(this.pose.speedMs) > KNOCK_DOWN_MS) {
       for (const { at, elevationM } of world.strike(this.car.kind, this.pose)) {
         this.events.push({ type: 'struck', at, elevationM, strength: clamp(Math.abs(this.pose.speedMs) / 16, 0.2, 1) });
-        this.wanted.raise(1);
+        this.wanted.raise(1, positionOf(this.pose));
         const kept = 1 - PERSON_KG / (PERSON_KG + getVehicle(this.car.kind).massKg);
         this.pose = { ...this.pose, speedMs: this.pose.speedMs * kept };
       }
@@ -576,11 +909,8 @@ function streetBody(v: StreetVehicle, world: World): Body {
     massKg: getVehicle(v.car.kind).massKg,
     velocity: () => velocityOf(v.pose, v.knock),
     shift: (move) => {
-      const before = positionOf(v.pose);
       const past = shifted(v.pose, move, v.car.kind, world);
       v.pose = past.pose;
-      const [east, north] = metresTo(before, positionOf(v.pose));
-      v.strayed = [v.strayed[0] + east, v.strayed[1] + north];
       return past.share;
     },
     kick: ([east, north], spin) => {
@@ -618,6 +948,8 @@ interface Meeting {
   /** How fast they ran into each other, and slid along each other. */
   closingMs: number;
   rubbingMs: number;
+  /** How much of the closing speed was the first body's own doing. */
+  ownMs: number;
   at: LngLat;
 }
 
@@ -642,14 +974,14 @@ function bounce(a: Body, b: Body): Meeting | null {
   return met;
 }
 
-/** The exchange of momentum in a contact, along the line between the two. */
+/** The exchange of momentum in a contact, along the line between the two: the heavier body keeps more of its way. */
 function blow(a: Body, b: Body, n: Vector, bearingDeg: number): Meeting {
   const [va, vb] = [a.velocity(), b.velocity()];
   const between: Vector = [va[0] - vb[0], va[1] - vb[1]];
   const closing = between[0] * n[0] + between[1] * n[1];
   const from = positionOf(a.pose());
   const at = travel(from, bearingBetween(from, positionOf(b.pose())), metersBetween(from, positionOf(b.pose())) / 2);
-  const meeting: Meeting = { closingMs: Math.max(0, closing), rubbingMs: Math.abs(between[0] * n[1] - between[1] * n[0]), at };
+  const meeting: Meeting = { closingMs: Math.max(0, closing), rubbingMs: Math.abs(between[0] * n[1] - between[1] * n[0]), ownMs: va[0] * n[0] + va[1] * n[1], at };
   if (closing <= 0) return meeting;
   const impulse = closing * (1 + BOUNCE);
   const shareA = b.massKg / (a.massKg + b.massKg);

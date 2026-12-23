@@ -9,6 +9,17 @@ export interface MoodLight {
   night: number;
   /** Brightness of an unlit room by day. */
   indoors: number;
+  /** 0 = dry stone, 1 = streets after rain: dark, and mirrors for every lamp. */
+  wet: number;
+}
+
+/** What a change of light tells the rest of the picture. */
+export interface MoodAir extends MoodLight {
+  /** Towards the sun, or the moon. */
+  sun: THREE.Vector3;
+  sunColor: THREE.Color;
+  haze: THREE.Color;
+  exposure: number;
 }
 
 /** Chunks across the wrap-around map of what is shown in full. */
@@ -119,6 +130,26 @@ vec2 faceOf(vec3 p, vec3 n) {
   return a.x > a.z ? p.zy : p.xy;
 }`;
 
+/** Basalt waves through the limestone, a stride from crest to crest, and rain on any paving. */
+const PAVING_GLSL = /* glsl */ `
+uniform float uWet;
+/** 0 on the limestone, 1 on the dark wave. Too far to tell the waves apart, it is their average grey. */
+float calcadaWave(vec2 metres) {
+  float phase = metres.x * 7.4 + sin(metres.y * 2.45) * 1.55;
+  float blur = fwidth(phase);
+  float band = smoothstep(0.5 - blur * 0.7, 0.66 + blur * 0.7, sin(phase));
+  return mix(band, 0.31, smoothstep(0.9, 2.4, blur));
+}
+/** Rain: the stone darkens, the hollows fill and lie flat. */
+void soak(inout Ground top, vec2 metres, float hollows) {
+  if (uWet <= 0.0) return;
+  float puddle = smoothstep(0.5, 0.74, softNoise(metres * 0.17) * 0.62 + softNoise(metres * 0.83 + 7.0) * 0.38) * hollows;
+  float wet = uWet * (0.6 + 0.4 * puddle);
+  top.color *= 1.0 - 0.34 * wet;
+  top.rough = mix(top.rough, mix(0.3, 0.06, puddle), wet);
+  top.slope *= 1.0 - 0.85 * puddle * uWet;
+}`;
+
 export class CityMaterials {
   readonly facade: THREE.Material;
   readonly roof: THREE.Material;
@@ -144,6 +175,7 @@ export class CityMaterials {
     uShown: { value: this.shown },
     uRipples: { value: this.ripples },
     uNight: { value: 0 },
+    uWet: { value: 0 },
     uIndoors: { value: 0.1 },
     uTime: { value: 0 },
     /** Where the scene's zero lies on an endless ripple pattern, metres. */
@@ -178,8 +210,9 @@ export class CityMaterials {
     uGroundDetail.value = stackTexture(ground, ground.detail, false, true, this.anisotropy);
   }
 
-  setMood({ night, indoors }: MoodLight): void {
+  setMood({ night, indoors, wet }: MoodLight): void {
     this.uniforms.uNight.value = night;
+    this.uniforms.uWet.value = wet;
     this.uniforms.uIndoors.value = indoors;
   }
 
@@ -218,7 +251,7 @@ export class CityMaterials {
         ['#include <project_vertex>', `#include <project_vertex>\n${SKYLINE_VERTEX}`],
       ],
       fragment: [
-        ['#include <common>', `#include <common>\n${NOISE_GLSL}\n${GROUND_GLSL}\nuniform sampler2D uCover; varying vec2 vCover; varying vec3 vSpot;`],
+        ['#include <common>', `#include <common>\n${NOISE_GLSL}\n${GROUND_GLSL}\n${PAVING_GLSL}\nuniform sampler2D uCover; varying vec2 vCover; varying vec3 vSpot;`],
         [
           '#include <map_fragment>',
           /* glsl */ `
@@ -234,9 +267,10 @@ export class CityMaterials {
             Ground plaza = G_CALCADA(vSpot.xz);
             plaza.color *= 0.86;
             // Basalt waves through the limestone, as on Porto's squares.
-            float wave = sin(vSpot.x * 0.9 + sin(vSpot.z * 0.7) * 1.4);
-            plaza.color *= mix(vec3(1.0), vec3(0.27, 0.28, 0.3), smoothstep(0.62, 0.7, wave));
+            plaza.color *= mix(vec3(1.0), vec3(0.27, 0.28, 0.3), calcadaWave(vSpot.xz));
+            float paved = smoothstep(0.15, 0.42, cover.a);
             soil = blend(soil, plaza, smoothstep(0.68, 0.88, cover.a));
+            soak(soil, vSpot.xz, paved);
           #endif
           Ground lawn = G_GRASS(vSpot.xz);
           lawn.color *= 0.72 + 0.5 * large;
@@ -436,7 +470,7 @@ export class CityMaterials {
         ['#include <begin_vertex>', '#include <begin_vertex>\nvSurface = surface; vSpot = position;'],
       ],
       fragment: [
-        ['#include <common>', `#include <common>\n${NOISE_GLSL}\n${GROUND_GLSL}\nvarying vec4 vSurface; varying vec3 vSpot;`],
+        ['#include <common>', `#include <common>\n${NOISE_GLSL}\n${GROUND_GLSL}\n${PAVING_GLSL}\nvarying vec4 vSurface; varying vec3 vSpot;`],
         [
           '#include <map_fragment>',
           /* glsl */ `
@@ -485,6 +519,7 @@ export class CityMaterials {
             // The shaded, splashed corner at the foot of a wall.
             top.color *= mix(0.56, 1.0, smoothstep(0.0, 0.7, vSurface.y));
           }
+          if (kind != ${glsl(SURFACE.kerb)}) soak(top, vSpot.xz, kind == ${glsl(SURFACE.road)} ? 1.0 : 0.6);
           diffuseColor.rgb = top.color;`,
         ],
         ['#include <roughnessmap_fragment>', 'float roughnessFactor = top.rough;'],
@@ -569,7 +604,7 @@ export class CityMaterials {
   // ------------------------------------------------------------------------ water
 
   private makeWater(sea: boolean): THREE.Material {
-    return patched(new THREE.MeshStandardMaterial({ color: sea ? '#16382f' : '#24402f', roughness: 0.07, metalness: 0 }), {
+    return patched(new THREE.MeshStandardMaterial({ color: sea ? '#12302a' : '#1f3a2b', roughness: 0.07, metalness: 0 }), {
       key: 'porto-water',
       uniforms: { uRipples: this.uniforms.uRipples, uTime: this.uniforms.uTime, uSeaShift: sea ? this.uniforms.uSeaShift : { value: new THREE.Vector2() } },
       vertex: [
@@ -577,18 +612,30 @@ export class CityMaterials {
         ['#include <project_vertex>', '#include <project_vertex>\nvSea = (modelMatrix * vec4(position, 1.0)).xz + uSeaShift; vFar = -mvPosition.z;'],
       ],
       fragment: [
-        ['#include <common>', '#include <common>\nuniform sampler2D uRipples; uniform float uTime; varying vec2 vSea; varying float vFar;'],
+        ['#include <common>', `#include <common>\n${NOISE_GLSL}\nuniform sampler2D uRipples; uniform float uTime; varying vec2 vSea; varying float vFar;`],
+        [
+          '#include <map_fragment>',
+          /* glsl */ `
+          // The Douro carries silt: green-brown in the slack water, darker where the current runs.
+          float current = softNoise(vSea * 0.011 + uTime * 0.004) * 0.6 + softNoise(vSea * 0.047 - uTime * 0.007) * 0.4;
+          diffuseColor.rgb *= mix(vec3(0.72, 0.86, 0.8), vec3(1.5, 1.34, 0.98), smoothstep(0.3, 0.75, current));`,
+        ],
         [
           '#include <normal_fragment_maps>',
           /* glsl */ `
+          // Three fields of ripples, each turned a different way, so no row of them ever lines up with the next.
           vec2 swell = texture2D(uRipples, vSea / 46.0 + uTime * vec2(0.011, 0.006)).xy - 0.5;
-          vec2 waves = texture2D(uRipples, vSea.yx / 13.0 + uTime * vec2(-0.021, 0.017)).xy - 0.5;
-          vec2 chop = texture2D(uRipples, vSea / 3.7 + uTime * vec2(0.05, -0.041)).xy - 0.5;
+          vec2 across = mat2(0.819, 0.574, -0.574, 0.819) * vSea;
+          vec2 waves = mat2(0.819, -0.574, 0.574, 0.819) * (texture2D(uRipples, across / 13.7 + uTime * vec2(-0.021, 0.017)).xy - 0.5);
+          vec2 skew = mat2(0.342, -0.94, 0.94, 0.342) * vSea;
+          vec2 chop = mat2(0.342, 0.94, -0.94, 0.342) * (texture2D(uRipples, skew / 4.3 + uTime * vec2(0.05, -0.041)).xy - 0.5);
           float calm = 1.0 / (1.0 + vFar * 0.0022);
-          vec2 tilt = (swell * 0.32 + waves * 0.34 + chop * 0.26 * calm) * mix(0.55, 1.0, calm);
+          // Wind lies on the river in streaks: glassy slicks between ruffled water.
+          float gust = smoothstep(0.28, 0.7, softNoise(vSea * vec2(0.021, 0.006) + uTime * 0.013) * 0.7 + softNoise(vSea * 0.09) * 0.3);
+          vec2 tilt = (swell * 0.3 + waves * 0.3 * mix(0.45, 1.0, gust) + chop * 0.24 * calm * gust) * mix(0.55, 1.0, calm);
           normal = normalize(mat3(viewMatrix) * vec3(tilt.x, 1.0, tilt.y));`,
         ],
-        // Far waves blur together into a broad glitter.
+        // Far waves blur together into a broad glitter; a slick is a mirror.
         ['#include <roughnessmap_fragment>', 'float roughnessFactor = mix(roughness, 0.24, smoothstep(40.0, 900.0, vFar));'],
       ],
     });

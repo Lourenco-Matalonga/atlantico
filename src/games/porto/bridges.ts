@@ -154,39 +154,131 @@ export function deckHeight(deck: BridgeDeck, lng: number, lat: number): number |
 }
 
 /** How far inland, to either side and back beneath the span the ground is made to meet a deck. */
-const APPROACH_M = 140;
+const APPROACH_M = 150;
 const FLANK_M = 80;
 const UNDER_M = 40;
+/** The first stretch of every approach is as level as the deck it leads to: an abutment, not a ramp. */
+const PLATEAU_M = 36;
+/** The road bed runs on a little way under the end of a deck, this far below its top, and deeper further in. */
+const BED_M = 0.12;
+const CLEAR_M = 0.4;
+const CLEAR_OVER_M = 12;
+/** The bed is cut this far out beside a deck at its full depth, and no further than this at all. */
+const CLEAR_FULL_M = 2;
+const CLEAR_BESIDE_M = 6;
+
+/**
+ * The abutment itself: under the end of a deck the ground stands on at the deck's height this far in, as wide as
+ * the deck and a lane or two to either side, before it falls away. The elevation lattice has a point every seven
+ * metres; were the first of them beneath the span already down the bank, the last yards of the approach would sag to meet it.
+ */
+const ABUTMENT_M = 11;
+const ABUTMENT_WING_M = 13;
+const ABUTMENT_TAPER_M = 8;
+
+const ease = (t: number): number => t * t * (3 - 2 * t);
 
 /**
  * The ground levelled to meet the bridges. An elevation model knows nothing of abutments: left alone,
- * the deck ends in mid-air or the hillside swallows it. The ground eases to each deck's end height as
- * it nears it, from far off on the landward side and only at the last moment beneath the span.
+ * the deck ends in mid-air or the hillside swallows it. The ground is the deck's own height for the
+ * first stretch of each approach and eases back to the hill from there; beneath the span it falls
+ * away at once. Nowhere does it dip before a deck: whoever drives up to one drives onto it.
  */
 export function levelAtAbutments(lng: number, lat: number, groundM: number): number {
-  let ground = groundM;
+  let [strongest, total, weighted] = [0, 0, 0];
   for (const deck of DECKS) {
     const { along, aside, length } = onDeck(deck, lng, lat);
-    const wide = Math.max(0, Math.abs(aside) - deck.widthM / 2) / FLANK_M;
+    const besideM = Math.max(0, Math.abs(aside) - deck.widthM / 2);
+    const wide = besideM / FLANK_M;
     if (wide >= 1) continue;
+    const abutmentM = ABUTMENT_M * (1 - Math.min(1, Math.max(0, (besideM - ABUTMENT_WING_M) / ABUTMENT_TAPER_M)));
     for (const [out, heightM] of [[-along, deck.fromM], [along - length, deck.toM]] as const) {
-      const reach = Math.hypot(out / (out > 0 ? APPROACH_M : UNDER_M), wide);
-      if (reach < 1) ground += (heightM - ground) * (1 - reach * reach * (3 - 2 * reach));
+      const reach = Math.hypot(out > 0 ? Math.max(0, out - PLATEAU_M) / (APPROACH_M - PLATEAU_M) : Math.max(0, -out - abutmentM) / UNDER_M, wide);
+      if (reach >= 1) continue;
+      const pull = 1 - ease(reach);
+      // Where two decks both have a say, the one whose abutment this is has all of it: nothing argues with a pull of 1.
+      const say = pull / (1 - pull + 1e-6);
+      strongest = Math.max(strongest, pull);
+      total += say;
+      weighted += say * heightM;
     }
   }
-  // Nothing may stand up through a deck, whatever the radar thought it saw there.
-  const deckM = deckOverhead(lng, lat, 6);
-  return deckM === null ? ground : Math.min(ground, deckM - 0.4);
+  const ground = total > 0 ? groundM + (weighted / total - groundM) * strongest : groundM;
+  // The lattice is too coarse to carry the drop of the slab at the abutment: it stays flush there, and whoever builds on it cuts the bed in.
+  return Math.min(ground, deckCeiling(lng, lat, ABUTMENT_M));
 }
 
-/** The lowest deck over a point or within `marginM` to its side, or null. */
-function deckOverhead(lng: number, lat: number, marginM: number): number | null {
-  let lowest: number | null = null;
+/**
+ * The highest the ground may stand under the decks at a point; Infinity out in the open. Nothing may come up
+ * through a deck, whatever the radar thought it saw there and however the streets around were levelled.
+ * `flushM` leaves the first stretch under each end level with the deck, for a lattice too coarse to step down there.
+ */
+export function deckCeiling(lng: number, lat: number, flushM = 0): number {
+  let ceiling = Infinity;
   for (const deck of DECKS) {
-    const height = deckHeight({ ...deck, widthM: deck.widthM + 2 * marginM }, lng, lat);
-    if (height !== null && (lowest === null || height < lowest)) lowest = height;
+    const { along, aside, length } = onDeck(deck, lng, lat);
+    const besideM = Math.abs(aside) - deck.widthM / 2;
+    if (along < 0 || along > length || besideM > CLEAR_BESIDE_M) continue;
+    const inside = Math.min(along, length - along);
+    const deckM = deck.fromM + (deck.toM - deck.fromM) * (along / length);
+    // Out beside the girders the bed comes back up to the deck's height: a hollow under the bridge, not a trench with walls.
+    const hollow = inside < flushM ? 0 : 1 - ease(Math.min(1, Math.max(0, (besideM - CLEAR_FULL_M) / (CLEAR_BESIDE_M - CLEAR_FULL_M))));
+    ceiling = Math.min(ceiling, deckM - (BED_M + (CLEAR_M - BED_M) * ease(Math.min(1, inside / CLEAR_OVER_M))) * hollow);
   }
-  return lowest;
+  return ceiling;
+}
+
+/** The mouth of a deck: level for the first strides before each end, then let down gently, and banked off to either side. */
+const MOUTH_M = 12;
+const MOUTH_LEVEL_M = 5;
+const MOUTH_FALL = 0.15;
+const MOUTH_BANK = 1;
+const MOUTH_SIDE_M = 3;
+const MOUTH_UNDER_M = 3;
+
+/**
+ * The lowest the ground may lie in the mouth of a deck and just under its lip; -Infinity anywhere else. A street that runs down the
+ * bank beside a bridge takes its verges with it, and would hollow out the last yards before the abutment:
+ * whoever came onto the deck off its middle line met a ledge there.
+ */
+export function deckFloor(lng: number, lat: number): number {
+  let floor = -Infinity;
+  for (const deck of DECKS) {
+    const { along, aside, length } = onDeck(deck, lng, lat);
+    for (const [out, levelM] of [[-along, deck.fromM], [along - length, deck.toM]] as const) {
+      const besideM = Math.max(0, Math.abs(aside) - deck.widthM / 2);
+      if (out < -MOUTH_UNDER_M || out > MOUTH_M || besideM > MOUTH_SIDE_M) continue;
+      // Under the lip the bed itself is the floor: the last cell before the abutment slopes to whatever lies there.
+      const topM = out < 0 ? deck.fromM + (deck.toM - deck.fromM) * (along / length) - BED_M - (CLEAR_M - BED_M) * ease(Math.min(1, -out / CLEAR_OVER_M)) : levelM;
+      floor = Math.max(floor, topM - besideM * MOUTH_BANK - Math.max(0, out - MOUTH_LEVEL_M) * MOUTH_FALL);
+    }
+  }
+  return floor;
+}
+
+/** Streets this close to the end of a deck are built to meet it, whatever the hill does. */
+export const ABUTMENT_ZONE_M = 60;
+
+/**
+ * What a street is held to as it runs up to a bridge: the height of the deck's end, and how firmly,
+ * from 1 on the abutment to nothing at the edge of its zone. Null away from every bridge.
+ * Without it a steep approach is cut down by the road builders, and ends a storey below its own bridge.
+ */
+export function abutmentPin(lng: number, lat: number): { levelM: number; hold: number } | null {
+  let best: { levelM: number; hold: number } | null = null;
+  for (const deck of DECKS) {
+    const { along, aside, length } = onDeck(deck, lng, lat);
+    for (const [out, levelM] of [[-along, deck.fromM], [along - length, deck.toM]] as const) {
+      // A little way onto the deck counts too: a street may end a stride past the abutment.
+      if (out < -4 || out > ABUTMENT_ZONE_M) continue;
+      const beside = Math.max(0, Math.abs(aside) - deck.widthM / 2 - BESIDE_M - Math.max(0, out) * 0.5);
+      if (beside >= 12) continue;
+      const far = Math.max(0, out - PLATEAU_M * 0.5) / (ABUTMENT_ZONE_M - PLATEAU_M * 0.5);
+      const hold = (1 - ease(far)) * (1 - ease(beside / 12));
+      if (hold > (best?.hold ?? 0)) best = { levelM, hold };
+    }
+  }
+  return best;
 }
 
 /** The lowest deck over any part of an outline, or null when it stands clear of every bridge. */
@@ -266,6 +358,43 @@ export function keepOnDeck(from: LngLat, to: LngLat, elevationM: number, clearan
     const railed = alongRailing(deck, from, to, Math.max(0.5, clearanceM));
     const past = LAMPS.get(deck)!.slide(from, railed.at, 0, clearanceM);
     return past.kept < railed.kept ? past : { ...railed, at: past.at };
+  }
+  return null;
+}
+
+/** A deck edge standing this far above whoever is beside it is a wall to them, as far up as a deck is ridden onto. */
+const LIP_M = 0.05;
+/** The masonry of an abutment: its flanks are solid this far along the deck from each end, and this far down. */
+const ABUTMENT_SIDES_M = 30;
+const ABUTMENT_WALL_M = 6;
+
+/**
+ * The same railings from the outside: nobody comes onto a deck over its side, where the ground beside it
+ * would otherwise lift them through the ironwork. Null when the move does not run into the side of a deck:
+ * the ends are open, and far enough below one passes underneath. `lipM` is how far the deck stands above them.
+ */
+export function keepOffDeck(from: LngLat, to: LngLat, elevationM: number, clearanceM = 0.5): (SlideResult & { lipM: number }) | null {
+  for (const deck of DECKS) {
+    const p = onDeck(deck, ...from);
+    const q = onDeck(deck, ...to);
+    const half = deck.widthM / 2 + 1;
+    // Clear of the strip in which the deck would take them up, and by their own width of its ironwork.
+    const edge = deck.widthM / 2 + Math.max(1.05, clearanceM);
+    if (Math.abs(p.aside) <= half || p.along < 0 || p.along > p.length) continue;
+    if (Math.abs(q.aside) >= edge || q.along < 0 || q.along > q.length) continue;
+    const lip = deck.fromM + (deck.toM - deck.fromM) * (q.along / q.length) - elevationM;
+    // Out over the valley whoever is far enough below goes underneath. At either end there is no underneath:
+    // the abutment stands there, and the ground beneath the deck comes up to meet it.
+    const wallM = Math.min(q.along, q.length - q.along) < ABUTMENT_SIDES_M ? ABUTMENT_WALL_M : STEP_UP_M;
+    if (lip < LIP_M || lip > wallM) continue;
+    const out = Math.sign(p.aside);
+    const back = out * edge - q.aside;
+    const ex = ((deck.to[0] - deck.from[0]) * METERS_PER_DEG_LNG) / q.length;
+    const ey = ((deck.to[1] - deck.from[1]) * METERS_PER_DEG_LAT) / q.length;
+    const at: LngLat = [to[0] - (ey * back) / METERS_PER_DEG_LNG, to[1] + (ex * back) / METERS_PER_DEG_LAT];
+    const wanted = Math.hypot((to[0] - from[0]) * METERS_PER_DEG_LNG, (to[1] - from[1]) * METERS_PER_DEG_LAT);
+    const moved = Math.hypot((at[0] - from[0]) * METERS_PER_DEG_LNG, (at[1] - from[1]) * METERS_PER_DEG_LAT);
+    return { at, kept: wanted < 1e-6 ? 1 : Math.min(1, moved / wanted), hit: { kind: 'railing', normal: [-ey * out, ex * out] }, lipM: lip };
   }
   return null;
 }

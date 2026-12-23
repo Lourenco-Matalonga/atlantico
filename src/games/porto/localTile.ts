@@ -1,6 +1,6 @@
 /** One map tile flattened into metres: x runs east and z south from its north-west corner, as in the 3D scene. */
 import { DEM_TILE_PX, bilinear } from './demLoader';
-import { BRIDGES, alongDeck, deckHeight, deckOver } from './bridges';
+import { BRIDGES, abutmentPin, alongDeck, deckCeiling, deckFloor, deckHeight, deckOver } from './bridges';
 import { METERS_PER_DEG_LAT, METERS_PER_DEG_LNG } from './geoPhysics';
 import { ROAD_SPECS, isOldTown, tilePoint, type Building, type CityTile, type GreenKind, type Shop, type TileId } from './osmTiles';
 import type { RoadKind } from './roads';
@@ -60,8 +60,10 @@ function ashore(path: readonly LngLat[], bridge: boolean, groundM?: (lng: number
   for (let i = 1; i < path.length; i += 1) {
     const [a, b] = [path[i - 1]!, path[i]!];
     const middle: LngLat = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
-    const crosses = bridge && BRIDGES.some(({ decks }) => decks.some((deck) => deckHeight({ ...deck, widthM: deck.widthM + 6 }, ...middle) !== null));
-    const [from, to] = crosses ? [0, 1] : (alongDeck(a, b, groundM) ?? [1, 1]);
+    // Only the stretch that lies on a deck goes: the yards of street before the abutment are what leads onto it.
+    const onto = alongDeck(a, b, bridge ? undefined : groundM);
+    const crosses = !onto && bridge && BRIDGES.some(({ decks }) => decks.some((deck) => deckHeight({ ...deck, widthM: deck.widthM + 6 }, ...middle) !== null));
+    const [from, to] = crosses ? [0, 1] : (onto ?? [1, 1]);
     const at = (t: number): LngLat => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
     if (from > 0) runs[runs.length - 1]!.push(at(from));
     if (from < 1) runs.push(to < 1 ? [at(to), b] : [b]);
@@ -78,6 +80,24 @@ export function localStreets(id: TileId, raw: CityTile['streets'], groundM?: (ln
     for (const run of ashore(path, bridge, groundM)) streets.push({ points: run.map(local), kind, halfM: width / 2, sidewalkM: ROAD_SPECS[kind].sidewalkM, oneway, cobbled });
   }
   return streets;
+}
+
+/** Where the streets of a tile are held to the height of a bridge they lead onto. */
+export function bridgePins(id: TileId): (at: Point) => { levelM: number; hold: number } | null {
+  const { origin } = tileFrame(id);
+  return ([x, z]) => abutmentPin(origin[0] + x / METERS_PER_DEG_LNG, origin[1] - z / METERS_PER_DEG_LAT);
+}
+
+/** The underside of the bridge decks over a tile, for ground that must stay beneath them. */
+export function bridgeCeiling(id: TileId): (x: number, z: number) => number {
+  const { origin } = tileFrame(id);
+  return (x, z) => deckCeiling(origin[0] + x / METERS_PER_DEG_LNG, origin[1] - z / METERS_PER_DEG_LAT);
+}
+
+/** The least the ground may be in the mouths of the bridge decks over a tile. */
+export function bridgeFloor(id: TileId): (x: number, z: number) => number {
+  const { origin } = tileFrame(id);
+  return (x, z) => deckFloor(origin[0] + x / METERS_PER_DEG_LNG, origin[1] - z / METERS_PER_DEG_LAT);
 }
 
 export function toLocalTile(id: TileId, tile: CityTile, groundM?: (lng: number, lat: number) => number): LocalTile {

@@ -1,58 +1,118 @@
-/** Wanted stars, and the PSP cruisers that come with them. */
+/** Wanted stars, and the PSP cruisers that come with them: who sees the player, who chases, who blocks the road and who shoots. */
 import { STALL_DAMAGE, STALL_SECONDS } from './combat';
-import { bearingBetween, bearingDelta, clamp, createScooter, metersBetween, stepScooter, type GeoScooterState, type ScooterInput } from './geoPhysics';
+import { bearingBetween, bearingDelta, clamp, createScooter, metersBetween, stepScooter, travel, type GeoScooterState, type ScooterInput } from './geoPhysics';
 import type { LngLat } from './types';
 import { getVehicle, type Vehicle } from './vehicles';
 import { NO_KNOCK, applyKnock, isKnocked, positionOf, type Knock, type World } from './world';
 
 export const MAX_STARS = 5;
-/** Stay this far from every cruiser, for this long, and they give up. */
+/** Further than this from every cruiser nobody has eyes on the player, walls or no walls. */
 export const ESCAPE_DISTANCE_M = 200;
+/** An officer sees this far down an open street, and knows who stands right beside the car without looking. */
+export const SIGHT_M = 130;
+const BESIDE_M = 16;
+/** Seen from a bridge is not seen: further apart in height than this, nobody recognises anybody. */
+const SIGHT_HEIGHT_M = 30;
+/** Out of sight for this long at one star and the search is called off; every further star adds to it. */
 export const ESCAPE_SECONDS = 10;
-/** Stand still next to a working cruiser for this long and it is over. */
+const ESCAPE_SECONDS_PER_STAR = 3;
+/** The search starts this wide around where the player was last seen, and closes in. */
+export const SEARCH_RADIUS_M = 170;
+/** Stay next to a working cruiser, on its own level, slower than this, for this long, and it is over. */
 export const BUST_DISTANCE_M = 8;
+export const BUST_HEIGHT_M = 6;
 export const BUST_SPEED_MS = 6 / 3.6;
+/** On foot a walk is not an escape: only running is. */
+export const BUST_FOOT_SPEED_MS = 3.6;
 export const BUST_SECONDS = 3;
+/** The fine, for every star on the player's head when the cuffs go on. */
 export const BUST_FINE_EUR = 500;
+/** From this many stars the police ram, set up roadblocks, and open fire. */
+export const PIT_STARS = 2;
+export const ROADBLOCK_STARS = 3;
+export const GUNFIRE_STARS = 3;
 
-/** How many cruisers a star level brings. */
+/** How many cruisers a star level sends after the player. Roadblocks come on top. */
 export function cruisersFor(stars: number): number {
   return Math.min(4, Math.max(0, stars));
+}
+
+/** How long the police keep looking for someone they cannot see. */
+export function searchSeconds(stars: number): number {
+  return ESCAPE_SECONDS + ESCAPE_SECONDS_PER_STAR * Math.max(0, stars - 1);
+}
+
+/** What the police know about the player at this moment. */
+export interface Sighting {
+  /** Metres to the closest cruiser of any kind. */
+  nearestM: number;
+  /** Metres to the closest cruiser fit to make an arrest, on the player's own level. Infinity when there is none. */
+  arrestM: number;
+  /** Somebody in uniform has eyes on the player. */
+  seen: boolean;
+  speedMs: number;
+  onFoot: boolean;
+  at: LngLat;
 }
 
 /** The law's opinion of the player. */
 export class Wanted {
   stars = 0;
+  /** Where the player was last seen, which is where the search goes. */
+  lastSeen: LngLat | null = null;
   /** 0..1 on the way to the next star. */
   private heat = 0;
   private escapeS = 0;
   private bustS = 0;
+  private unseenS = Infinity;
   /** False once a new outfit has been put on unseen, until the police learn about it. */
   private recognised = true;
 
+  /** Stars and the share of the next one already earned: how much trouble, as one number. */
+  get trouble(): number {
+    return this.stars + (this.stars < MAX_STARS ? this.heat : 0);
+  }
+
+  /** 0..1 through the search: at 1 they give up. */
   get escape(): number {
-    return this.stars === 0 ? 0 : clamp(this.escapeS / ESCAPE_SECONDS, 0, 1);
+    return this.stars === 0 ? 0 : clamp(this.escapeS / searchSeconds(this.stars), 0, 1);
   }
 
   get pinned(): number {
     return clamp(this.bustS / BUST_SECONDS, 0, 1);
   }
 
-  /** Whole stars for a serious crime. */
-  raise(stars: number): void {
+  /** Eyes on the player now, or a moment ago. */
+  get sighted(): boolean {
+    return this.stars > 0 && this.unseenS < 0.6;
+  }
+
+  /** How wide the search still is around `lastSeen`, metres. */
+  get searchRadiusM(): number {
+    return SEARCH_RADIUS_M * (1 - this.escape * 0.82);
+  }
+
+  /** Whole stars for a serious crime, committed at `at`. */
+  raise(stars: number, at: LngLat | null = null): void {
+    if (stars <= 0) return;
     this.stars = Math.min(MAX_STARS, this.stars + stars);
-    this.escapeS = 0;
-    this.recognised = true;
+    this.noticed(at);
   }
 
   /** Smaller offences add up to stars. */
-  addHeat(heat: number): void {
-    this.escapeS = 0;
-    this.recognised = true;
+  addHeat(heat: number, at: LngLat | null = null): void {
+    if (heat <= 0) return;
     // Rounding errors must not hold back a star that has been earned.
     const total = this.heat + heat + 1e-9;
     this.heat = total % 1;
     this.stars = Math.min(MAX_STARS, this.stars + Math.floor(total));
+    this.noticed(at);
+  }
+
+  private noticed(at: LngLat | null): void {
+    this.escapeS = 0;
+    this.recognised = true;
+    if (at) this.lastSeen = at;
   }
 
   /** A change of clothes. Works once until the police recognise the player again. */
@@ -70,22 +130,31 @@ export class Wanted {
     this.heat = 0;
     this.escapeS = 0;
     this.bustS = 0;
+    this.unseenS = Infinity;
+    this.lastSeen = null;
   }
 
   /** @returns `escaped` or `busted` in the step it happens. */
-  step(dt: number, nearestCruiserM: number, nearestActiveM: number, playerSpeedMs: number): 'escaped' | 'busted' | null {
+  step(dt: number, { nearestM, arrestM, seen, speedMs, onFoot, at }: Sighting): 'escaped' | 'busted' | null {
     if (this.stars === 0) {
       this.bustS = 0;
       return null;
     }
-    if (nearestActiveM < 75) this.recognised = true;
-
-    this.escapeS = nearestCruiserM > ESCAPE_DISTANCE_M ? this.escapeS + dt : 0;
-    if (this.escapeS >= ESCAPE_SECONDS) {
+    const watched = seen && nearestM <= ESCAPE_DISTANCE_M;
+    if (watched) {
+      this.recognised = true;
+      this.lastSeen = at;
+      this.unseenS = 0;
+      this.escapeS = 0;
+    } else {
+      this.unseenS += dt;
+      this.escapeS += dt;
+    }
+    if (this.escapeS >= searchSeconds(this.stars)) {
       this.clear();
       return 'escaped';
     }
-    const caught = nearestActiveM <= BUST_DISTANCE_M && Math.abs(playerSpeedMs) < BUST_SPEED_MS;
+    const caught = arrestM <= BUST_DISTANCE_M && Math.abs(speedMs) < (onFoot ? BUST_FOOT_SPEED_MS : BUST_SPEED_MS);
     this.bustS = caught ? this.bustS + dt : Math.max(0, this.bustS - dt * 2);
     if (this.bustS >= BUST_SECONDS) {
       this.clear();
@@ -95,10 +164,14 @@ export class Wanted {
   }
 }
 
+/** `chase` runs the player down, `flank` gets ahead and boxes them in, `block` stands across the road. */
+export type CruiserRole = 'chase' | 'flank' | 'block';
+
 export interface Cruiser {
   car: Vehicle;
   pose: GeoScooterState;
   knock: Knock;
+  role: CruiserRole;
   /** Electrics out: no motor, no lights, no arrest. */
   stunS: number;
   damage: number;
@@ -109,9 +182,18 @@ export interface Cruiser {
   /** Seconds since it last got anywhere, and from where. */
   stuckS: number;
   stuckAt: LngLat;
+  /** Backing out of trouble: for how long still, and with the wheel which way. */
   reverseS: number;
-  /** Times it got stuck in a row; the second time it is sent round another way. */
+  reverseSteer: number;
+  /** Times it got stuck in a row; each try backs out further and the other way. */
   stuckCount: number;
+  /** Until the officer in the passenger seat fires again. */
+  shotS: number;
+  /** Somewhere to look while nobody knows where the player is. */
+  lookAt: LngLat | null;
+  lookS: number;
+  /** A roadblock holds its place this long after the player has gone by. */
+  holdS: number;
 }
 
 export interface Quarry {
@@ -120,12 +202,26 @@ export interface Quarry {
   topSpeedMs: number;
   stars: number;
   viewBearing: number | null;
+  onFoot: boolean;
+  /** Somebody has eyes on the player; otherwise the chase goes to `lastSeen`. */
+  seen: boolean;
+  lastSeen: LngLat | null;
+}
+
+/** A shot from a cruiser's window: where from, for the sandbox to decide where it lands. */
+export interface PoliceShot {
+  from: LngLat;
+  fromM: number;
+  distanceM: number;
 }
 
 const SPAWN_MIN_M = 85;
 const SPAWN_MAX_M = 175;
-/** Further away than this a cruiser has lost the player and waits for the escape to run out. */
+/** Further away than this a cruiser has lost the player for good. */
 const LOST_M = 420;
+/** What the player's camera takes in, either side of where it looks; and how close nothing can come or go unnoticed. */
+const VIEW_HALF_DEG = 66;
+const NEVER_UNSEEN_M = 34;
 /** A cruiser that has not covered this much ground in this time is stuck. */
 const PROGRESS_M = 6;
 const STUCK_S = 2;
@@ -134,21 +230,50 @@ const PULL_UP_M = 6.6;
 const ARRIVAL_DECEL = 6;
 /** Slower than this the player counts as stopped, so cruisers brake instead of keeping pace and shoving. */
 const ROLLING_MS = 5;
+/** A ramming cruiser comes in this much faster than the car it is after. */
+const RAM_MS = 6;
+const ROADBLOCK_EVERY_S = 16;
+const ROADBLOCK_AHEAD_M = 150;
+const GUN_RANGE_M = 62;
 
 export class PoliceForce {
   readonly cruisers: Cruiser[] = [];
   private spawnS = 0;
+  private blockS = 6;
 
   constructor(private readonly nextId: () => number) {}
 
   reset(): void {
     this.cruisers.length = 0;
     this.spawnS = 0;
+    this.blockS = 6;
   }
 
   /** A patrol car already on the street joins the chase. */
-  recruit(car: Vehicle, pose: GeoScooterState): void {
-    this.cruisers.push({ car, pose, knock: NO_KNOCK, stunS: 0, damage: 0, slowS: 0, path: null, routeS: 0, stuckS: 0, stuckAt: positionOf(pose), reverseS: 0, stuckCount: 0 });
+  recruit(car: Vehicle, pose: GeoScooterState, role: CruiserRole | null = null): Cruiser {
+    const chasing = this.cruisers.filter((c) => c.role !== 'block').length;
+    const cruiser: Cruiser = {
+      car,
+      pose,
+      knock: NO_KNOCK,
+      role: role ?? (chasing % 2 === 0 ? 'chase' : 'flank'),
+      stunS: 0,
+      damage: 0,
+      slowS: 0,
+      path: null,
+      routeS: 0,
+      stuckS: 0,
+      stuckAt: positionOf(pose),
+      reverseS: 0,
+      reverseSteer: 1,
+      stuckCount: 0,
+      shotS: 1.5,
+      lookAt: null,
+      lookS: 0,
+      holdS: 0,
+    };
+    this.cruisers.push(cruiser);
+    return cruiser;
   }
 
   remove(cruiser: Cruiser): void {
@@ -156,44 +281,113 @@ export class PoliceForce {
     if (index >= 0) this.cruisers.splice(index, 1);
   }
 
-  /** Distance to the closest cruiser: any at all, and one fit to make an arrest. */
-  nearest(at: LngLat): { anyM: number; activeM: number } {
+  /**
+   * Distance to the closest cruiser, and to the closest one that could make an arrest: working,
+   * and on the same level as the player. A cruiser on the quay arrests nobody on the bridge above it.
+   */
+  nearest(at: LngLat, elevationM: number): { anyM: number; arrestM: number } {
     let anyM = Infinity;
-    let activeM = Infinity;
+    let arrestM = Infinity;
     for (const { pose, stunS } of this.cruisers) {
       const distance = metersBetween(at, positionOf(pose));
       anyM = Math.min(anyM, distance);
-      if (stunS === 0) activeM = Math.min(activeM, distance);
+      if (stunS === 0 && Math.abs(pose.elevationM - elevationM) < BUST_HEIGHT_M) arrestM = Math.min(arrestM, distance);
     }
-    return { anyM, activeM };
+    return { anyM, arrestM };
   }
 
-  step(dt: number, quarry: Quarry, world: World): void {
+  /** Does any working cruiser have eyes on this spot? */
+  sees(at: LngLat, elevationM: number, world: Pick<World, 'sight'>): boolean {
+    for (const { pose, stunS } of this.cruisers) {
+      if (stunS > 0) continue;
+      const from = positionOf(pose);
+      const distance = metersBetween(from, at);
+      const height = Math.abs(pose.elevationM - elevationM);
+      if (distance > SIGHT_M || height > SIGHT_HEIGHT_M) continue;
+      if ((distance < BESIDE_M && height < BUST_HEIGHT_M) || world.sight(from, at) >= distance - 2) return true;
+    }
+    return false;
+  }
+
+  /** @returns the shots fired at the player in this step */
+  step(dt: number, quarry: Quarry, world: World): PoliceShot[] {
     this.spawnS -= dt;
-    if (this.cruisers.length < cruisersFor(quarry.stars) && this.spawnS <= 0) {
+    this.blockS -= dt;
+    const chasing = this.cruisers.filter((c) => c.role !== 'block').length;
+    if (chasing < cruisersFor(quarry.stars) && this.spawnS <= 0) {
       this.spawnS = 1;
       const spot = this.ambush(quarry, world);
-      if (spot) this.recruit({ id: this.nextId(), kind: 'police', paint: getVehicle('police').paints[0]!, loaded: false }, spot);
+      if (spot) this.recruit(this.newCar(), spot);
     }
-    for (const cruiser of this.cruisers) this.chase(cruiser, dt, quarry, world);
+    if (quarry.stars >= ROADBLOCK_STARS && this.blockS <= 0) {
+      this.blockS = 2;
+      if (this.blockRoad(quarry, world)) this.blockS = ROADBLOCK_EVERY_S;
+    }
+    const shots: PoliceShot[] = [];
+    for (const cruiser of [...this.cruisers]) {
+      this.drive(cruiser, dt, quarry, world);
+      const shot = this.aim(cruiser, dt, quarry, world);
+      if (shot) shots.push(shot);
+    }
+    return shots;
   }
 
-  /** Somewhere on a street nearby, out of the player's sight if possible, facing them. */
-  private ambush({ pose, viewBearing }: Quarry, world: World): GeoScooterState | null {
+  private newCar(): Vehicle {
+    return { id: this.nextId(), kind: 'police', paint: getVehicle('police').paints[0]!, loaded: false, wear: 0 };
+  }
+
+  /** Could the player see something standing here? What appears or vanishes must not. */
+  private inView({ pose, viewBearing }: Quarry, at: LngLat, world: Pick<World, 'sight'>): boolean {
+    if (viewBearing === null) return false;
     const here = positionOf(pose);
-    const unseen = (at: LngLat, distance: number): boolean =>
-      viewBearing === null || Math.abs(bearingDelta(viewBearing, bearingBetween(here, at))) > 60 || world.sight(here, at) < distance - 4;
-    const random = (): number => world.random();
-    const spot =
-      world.roads.randomSpot(here, SPAWN_MIN_M, SPAWN_MAX_M, random, ({ at, distanceM, segment }) => !segment.bridge && unseen(at, distanceM)) ??
-      world.roads.randomSpot(here, SPAWN_MIN_M, SPAWN_MAX_M, random, ({ segment }) => !segment.bridge);
+    const distance = metersBetween(here, at);
+    if (distance < NEVER_UNSEEN_M) return true;
+    return Math.abs(bearingDelta(viewBearing, bearingBetween(here, at))) <= VIEW_HALF_DEG && world.sight(here, at) >= distance - 4;
+  }
+
+  /** Somewhere on a street nearby that the player cannot see, facing them. Null when every street is in plain view: then nobody comes yet. */
+  private ambush(quarry: Quarry, world: World): GeoScooterState | null {
+    const here = positionOf(quarry.pose);
+    const spot = world.roads.randomSpot(here, SPAWN_MIN_M, SPAWN_MAX_M, () => world.random(), ({ at, segment }) => !segment.bridge && !this.inView(quarry, at, world));
     if (!spot) return null;
     const { segment, at } = spot;
     const towards = Math.abs(bearingDelta(segment.bearingDeg, bearingBetween(at, here))) <= 90 ? segment.bearingDeg : segment.bearingDeg + 180;
-    return { ...createScooter(at, towards, world.ground(at[0], at[1], pose.elevationM) ?? pose.elevationM), speedMs: 8 };
+    return { ...createScooter(at, towards, world.ground(at[0], at[1], quarry.pose.elevationM) ?? quarry.pose.elevationM), speedMs: 8 };
   }
 
-  private chase(c: Cruiser, dt: number, quarry: Quarry, world: World): void {
+  /** Two cruisers nose to tail across the street the player is heading down, set up where they cannot see it happen. */
+  private blockRoad(quarry: Quarry, world: World): boolean {
+    const { pose, onFoot } = quarry;
+    if (onFoot || pose.speedMs < 9 || this.cruisers.some((c) => c.role === 'block') || this.cruisers.length >= 6) return false;
+    const here = positionOf(pose);
+    const ahead = travel(here, pose.bearingDeg, ROADBLOCK_AHEAD_M + pose.speedMs * 2);
+    const spot = world.roads.randomSpot(ahead, 0, 70, () => world.random(), ({ at, segment }) => !segment.bridge && segment.widthM >= 5 && segment.lengthM > 12 && !this.inView(quarry, at, world));
+    if (!spot) return false;
+    const { segment, at } = spot;
+    const elevationM = world.ground(at[0], at[1], pose.elevationM) ?? pose.elevationM;
+    const { halfLengthM, handling } = getVehicle('police');
+    for (const side of [-1, 1]) {
+      const across = segment.bearingDeg + 90;
+      const stood = world.obstacles(at, travel(at, across, side * (halfLengthM + 0.15)), elevationM, handling.clearanceM).at;
+      const cruiser = this.recruit(this.newCar(), createScooter(stood, across + (side < 0 ? 180 : 0), world.ground(stood[0], stood[1], elevationM) ?? elevationM), 'block');
+      cruiser.holdS = 14;
+    }
+    return true;
+  }
+
+  /** The officer riding along opens fire when it has come to that, the player is in range, and there is a line to them. */
+  private aim(c: Cruiser, dt: number, { pose, stars }: Quarry, world: World): PoliceShot | null {
+    c.shotS -= dt;
+    if (stars < GUNFIRE_STARS || c.stunS > 0 || c.shotS > 0) return null;
+    const from = positionOf(c.pose);
+    const at = positionOf(pose);
+    const distanceM = metersBetween(from, at);
+    if (distanceM > GUN_RANGE_M || distanceM < 2 || Math.abs(c.pose.elevationM - pose.elevationM) > 12 || world.sight(from, at) < distanceM - 2) return null;
+    c.shotS = (0.9 + world.random() * 1.1) * (stars >= 5 ? 0.65 : stars >= 4 ? 0.8 : 1);
+    return { from, fromM: c.pose.elevationM + 1.25, distanceM };
+  }
+
+  private drive(c: Cruiser, dt: number, quarry: Quarry, world: World): void {
     const { handling } = getVehicle('police');
     c.stunS = Math.max(0, c.stunS - dt);
     c.slowS = Math.max(0, c.slowS - dt);
@@ -204,72 +398,127 @@ export class PoliceForce {
     }
 
     const at = positionOf(c.pose);
-    const target = positionOf(quarry.pose);
-    const distance = metersBetween(at, target);
+    const player = positionOf(quarry.pose);
+    const distance = metersBetween(at, player);
+    // Gone for good, and nobody is looking: off the books, without a puff of smoke.
+    if (distance > LOST_M && !this.inView(quarry, at, world)) {
+      this.remove(c);
+      return;
+    }
     const speed = c.pose.speedMs;
+    const rolling = quarry.pose.speedMs > ROLLING_MS;
     let input: ScooterInput;
     let top = handling.topSpeedMs;
     if (c.stunS > 0 || distance > LOST_M) {
       input = { throttle: 0, brake: speed > 0.1 ? 0.5 : 0, steer: 0, boost: false, hop: false };
+    } else if (c.role === 'block' && this.holding(c, dt, quarry, distance)) {
+      input = { throttle: 0, brake: Math.abs(speed) > 0.1 ? 1 : 0, steer: 0, boost: false, hop: false, handbrake: true };
     } else if (c.reverseS > 0) {
+      // Back out with the wheel hard over, so the nose comes round to where it needs to go.
       c.reverseS -= dt;
-      const aim = bearingDelta(c.pose.bearingDeg, bearingBetween(at, target));
-      input = { throttle: 0, brake: 1, steer: -Math.sign(aim || 1), boost: false, hop: false };
+      input = { throttle: 0, brake: 1, steer: c.reverseSteer, boost: false, hop: false };
     } else {
-      const goal = this.nextGoal(c, dt, target, distance, world);
+      const { goal, target } = this.nextGoal(c, dt, quarry, distance, world);
       const aim = bearingDelta(c.pose.bearingDeg, bearingBetween(at, goal));
-      // Fast enough to be a threat to whatever the player is in, never impossible to shake.
-      const pace = clamp(quarry.topSpeedMs * (0.84 + 0.035 * quarry.stars), 9, handling.boostSpeedMs) * (c.slowS > 0 ? 0.5 : 1);
+      // Fast enough to be a threat to whatever the player is in, never impossible to shake. Interceptors come with four stars.
+      const keen = 0.84 + 0.035 * quarry.stars + (quarry.stars >= 4 ? 0.05 : 0);
+      const pace = clamp(quarry.topSpeedMs * keen, 9, handling.boostSpeedMs) * (c.slowS > 0 ? 0.5 : 1);
       const turning = Math.abs(aim) > 70 ? 5 : Math.abs(aim) > 30 ? 10 : Infinity;
-      // Pull up alongside a player who has stopped instead of driving over them.
-      const lead = quarry.pose.speedMs > ROLLING_MS ? quarry.pose.speedMs : 0;
-      const arriving = lead + Math.sqrt(2 * ARRIVAL_DECEL * Math.max(0, distance - PULL_UP_M));
-      const wanted = Math.min(pace, turning, arriving);
+      // Pull up alongside a player who has stopped instead of driving over them; one who runs gets rammed off the road.
+      const ramming = rolling && quarry.seen && !quarry.onFoot && quarry.stars >= PIT_STARS && c.role === 'chase';
+      const lead = rolling ? quarry.pose.speedMs + (ramming ? RAM_MS : 0) : 0;
+      // How far there is still to go: to the player, or to where the search is headed. Never to the next corner
+      // of the route, or a cruiser pulls up short of it and waits there for ever.
+      const toGoal = quarry.seen ? distance : metersBetween(at, target);
+      const arriving = lead + Math.sqrt(2 * ARRIVAL_DECEL * Math.max(0, toGoal - (ramming ? 0 : PULL_UP_M)));
+      // A flanker that has got in front slows the whole procession down.
+      const boxing = c.role === 'flank' && rolling && quarry.seen && distance < 22 && Math.abs(bearingDelta(quarry.pose.bearingDeg, bearingBetween(player, at))) < 50 ? quarry.pose.speedMs * 0.55 : Infinity;
+      const wanted = Math.min(pace, turning, arriving, boxing);
       top = Math.max(pace, 4);
       input = { throttle: speed < wanted ? 1 : 0, brake: speed > wanted + 0.8 || wanted < 0.5 ? (speed > 0.3 ? 0.8 : 0) : 0, steer: clamp(aim / 22, -1, 1), boost: false, hop: false };
 
       // Measured in ground covered: scraping along a wall has speed but gets nowhere.
-      c.stuckS = distance > 11 ? c.stuckS + dt : 0;
+      c.stuckS = toGoal > 11 ? c.stuckS + dt : 0;
       if (c.stuckS === 0 || metersBetween(c.stuckAt, at) > PROGRESS_M) {
         if (c.stuckS > 0) c.stuckCount = 0;
         c.stuckS = 0;
         c.stuckAt = at;
       }
-      if (c.stuckS > STUCK_S) this.unstick(c, quarry, world, distance);
+      if (c.stuckS > STUCK_S && this.unstick(c, quarry, world, aim, distance)) return;
     }
     c.pose = stepScooter(c.pose, input, dt, world.ground, world.obstacles, { ...handling, topSpeedMs: top });
   }
 
-  /** Straight at the player when they are in the open, otherwise along the streets. */
-  private nextGoal(c: Cruiser, dt: number, target: LngLat, distance: number, world: World): LngLat {
+  /** A roadblock stands until the player is past it and away, or it has stood long enough for nothing. */
+  private holding(c: Cruiser, dt: number, { pose }: Quarry, distance: number): boolean {
+    const passed = distance < 40 && Math.abs(bearingDelta(pose.bearingDeg, bearingBetween(positionOf(pose), positionOf(c.pose)))) > 100;
+    c.holdS -= dt * (passed || distance > 260 ? 4 : distance > 120 ? 0.35 : 1);
+    if (c.holdS > 0) return true;
+    c.role = 'chase';
+    return false;
+  }
+
+  /**
+   * Where to steer for now, and where that leads: the player in the open, the streets to them otherwise,
+   * and their last known whereabouts when nobody can see them.
+   */
+  private nextGoal(c: Cruiser, dt: number, quarry: Quarry, distance: number, world: World): { goal: LngLat; target: LngLat } {
     const at = positionOf(c.pose);
+    const player = positionOf(quarry.pose);
+    let target = player;
+    if (!quarry.seen) {
+      target = this.searching(c, dt, quarry, world) ?? player;
+    } else if (quarry.pose.speedMs > ROLLING_MS && !quarry.onFoot) {
+      // Flankers race for the street ahead; chasers go for a rear corner, which is where a car is turned round.
+      if (c.role === 'flank') target = travel(player, quarry.pose.bearingDeg, clamp(distance * 0.6, 8, 60));
+      else if (quarry.stars >= PIT_STARS && distance < 16) target = travel(travel(player, quarry.pose.bearingDeg + 180, 1.6), quarry.pose.bearingDeg + 90, c.car.id % 2 === 0 ? 0.9 : -0.9);
+    }
     c.routeS -= dt;
     if (c.routeS <= 0) {
       c.routeS = 0.8 + world.random() * 0.4;
-      const open = distance < 90 && world.sight(at, target) >= distance - 1.5;
+      const span = metersBetween(at, target);
+      const open = span < 90 && world.sight(at, target) >= span - 1.5;
       c.path = open ? null : world.roads.route(at, target, c.pose.bearingDeg);
     }
     const { path } = c;
-    if (!path) return target;
+    if (!path) return { goal: target, target };
     const reach = 5 + Math.max(0, c.pose.speedMs) * 0.35;
     while (path.length > 1 && metersBetween(at, path[0]!) < reach) path.shift();
-    return path[0] ?? target;
+    return { goal: path[0] ?? target, target };
   }
 
-  /** First back out; if that did not help, come from another street. */
-  private unstick(c: Cruiser, quarry: Quarry, world: World, distance: number): void {
+  /** Nobody can see the player: go to where they were last seen, then comb the streets around it. */
+  private searching(c: Cruiser, dt: number, { lastSeen }: Quarry, world: World): LngLat | null {
+    if (!lastSeen) return null;
+    const at = positionOf(c.pose);
+    c.lookS -= dt;
+    if (c.lookAt && (c.lookS <= 0 || metersBetween(at, c.lookAt) < 14)) c.lookAt = null;
+    if (c.lookAt) return c.lookAt;
+    if (metersBetween(at, lastSeen) > 26) return lastSeen;
+    c.lookAt = world.roads.randomSpot(lastSeen, 30, SEARCH_RADIUS_M * 0.8, () => world.random(), ({ segment }) => !segment.bridge)?.at ?? null;
+    c.lookS = 7;
+    c.routeS = 0;
+    return c.lookAt ?? lastSeen;
+  }
+
+  /**
+   * Stuck: back out with the wheel over, further and the other way each time, until the nose is free.
+   * A cruiser that cannot get out at all is quietly taken off the street, but only where the player
+   * cannot see it go. Nothing is ever picked up and put down somewhere else. Returns true when it left.
+   */
+  private unstick(c: Cruiser, quarry: Quarry, world: World, aimDeg: number, distance: number): boolean {
     c.stuckS = 0;
     c.stuckCount += 1;
     c.routeS = 0;
-    if (c.stuckCount < 2) {
-      c.reverseS = 1.1;
-      return;
+    if (c.stuckCount > 3 && distance > 60 && !this.inView(quarry, positionOf(c.pose), world)) {
+      this.remove(c);
+      return true;
     }
-    c.stuckCount = 0;
-    // Never closer than it was, so getting stuck cannot undo an escape.
-    if (distance > ESCAPE_DISTANCE_M) return;
-    const elsewhere = this.ambush(quarry, world);
-    if (elsewhere) c.pose = elsewhere;
+    // Reversing with the wheel away from the goal swings the nose towards it: the first move of a three-point turn.
+    const away = -Math.sign(aimDeg || 1);
+    c.reverseSteer = c.stuckCount % 2 === 1 ? away : -away;
+    c.reverseS = 0.9 + 0.5 * Math.min(3, c.stuckCount);
+    return false;
   }
 }
 

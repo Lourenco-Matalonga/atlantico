@@ -1,6 +1,6 @@
 /** Live traffic: vehicles that follow Porto's real streets around the player, queue, corner, honk and get out of the way. */
 import { STALL_DAMAGE, STALL_SECONDS } from './combat';
-import { bearingBetween, bearingDelta, clamp, createScooter, damp, metersBetween, offsetMeters, standOnWheels, travel, wrapBearing, type GeoScooterState } from './geoPhysics';
+import { bearingBetween, bearingDelta, clamp, createScooter, damp, metersBetween, standOnWheels, stepScooter, travel, wrapBearing, type GeoScooterState, type Impact } from './geoPhysics';
 import { stepOnFoot } from './onFoot';
 import { along, type RoadNode, type RoadSegment } from './roads';
 import type { LngLat, VehicleId } from './types';
@@ -24,6 +24,17 @@ const ACCEL = 3.4;
 const BRAKE = 9;
 const PARKED_SHARE = 0.16;
 const FLEE_SECONDS = 7;
+/** A driver steers at a point this far up their lane, and further the faster they go: corners are driven round, not pivoted on. */
+const CARROT_M = 5.5;
+const CARROT_PER_MS = 0.32;
+/** The tightest circle a car in traffic turns, and the one it turns round in at a dead end. */
+const TURN_RADIUS_M = 4.2;
+const U_TURN_RADIUS_M = 2.3;
+const U_TURN_MS = 2.4;
+/** Nobody at the wheel: a car rolls out against its engine, a bike goes down and grinds along on its side. */
+const COAST_BRAKE = 0.3;
+const SLIDE_BRAKE = 0.75;
+const DROPPED_LEAN = 1.32;
 
 interface Lane {
   segment: RoadSegment;
@@ -41,8 +52,6 @@ export interface StreetVehicle {
   occupied: boolean;
   lane: Lane | null;
   knock: Knock;
-  /** Metres it was pushed off its lane, east and north. */
-  strayed: [east: number, north: number];
   /** Metres right of the street's centre line. */
   offsetM: number;
   /** Share of the street's usual speed this driver keeps. */
@@ -55,6 +64,15 @@ export interface StreetVehicle {
   /** While positive, the driver squeezes past whatever is in the way. */
   passS: number;
   honkS: number;
+  /** A two-wheeler let go of at speed: on its side, and which side. 0 = upright. */
+  dropped: number;
+}
+
+/** A driverless vehicle that has just run into something. */
+export interface Crash {
+  at: LngLat;
+  elevationM: number;
+  impact: Impact;
 }
 
 export interface Fleer {
@@ -98,13 +116,13 @@ export class Traffic {
     if (index >= 0) this.vehicles.splice(index, 1);
   }
 
-  /** Leave a vehicle standing in the street, rolling out whatever speed it had. */
+  /**
+   * Leave a vehicle in the street with nobody in it. Whatever speed it had it keeps: a car rolls on,
+   * wheels turning, until the road, its own drag or a wall stops it; a bike goes over and slides.
+   */
   park(car: Vehicle, pose: GeoScooterState): StreetVehicle {
-    const heading = pose.bearingDeg * DEG;
-    const vehicle: StreetVehicle = {
-      ...blank(car, { ...pose, speedMs: 0, steer: 0, lean: 0, pitch: 0, slipDeg: 0, hopHeight: 0, hopVel: 0 }),
-      knock: { east: Math.sin(heading) * pose.speedMs, north: Math.cos(heading) * pose.speedMs, spin: 0 },
-    };
+    const fast = Math.abs(pose.speedMs) > 4;
+    const vehicle: StreetVehicle = { ...blank(car, { ...pose, steer: fast ? pose.steer : 0, impact: null }), dropped: fast && getVehicle(car.kind).open ? (pose.lean < 0 ? -1 : 1) : 0 };
     this.vehicles.push(vehicle);
     return vehicle;
   }
@@ -122,7 +140,6 @@ export class Traffic {
       ...blank(car, pose),
       occupied: true,
       lane: { segment, forward, metres: (forward ? t : 1 - t) * segment.lengthM, next: null },
-      strayed: [...metresTo(spot.at, positionOf(pose))],
     });
   }
 
@@ -133,11 +150,15 @@ export class Traffic {
     this.fleers.push({ id: this.nextId(), pose: createScooter(at, away, from.elevationM), leftS: FLEE_SECONDS });
   }
 
-  step(dt: number, ctx: TrafficContext): { honks: LngLat[] } {
+  step(dt: number, ctx: TrafficContext): { honks: LngLat[]; crashes: Crash[] } {
     const honks: LngLat[] = [];
+    const crashes: Crash[] = [];
+    if (!(dt > 0)) return { honks, crashes };
     this.recycle(dt, ctx);
     for (const vehicle of [...this.vehicles]) {
       if (this.drive(vehicle, dt, ctx)) honks.push(positionOf(vehicle.pose));
+      const { impact } = vehicle.pose;
+      if (impact && !vehicle.lane) crashes.push({ at: positionOf(vehicle.pose), elevationM: vehicle.pose.elevationM, impact });
     }
     for (const fleer of this.fleers) {
       fleer.leftS -= dt;
@@ -146,7 +167,7 @@ export class Traffic {
       fleer.pose = stepOnFoot(fleer.pose, { moveX: 0, moveY: 1, viewBearing: away + wobble, sprint: true, jump: false, armed: true }, dt, ctx.world.ground, ctx.world.obstacles);
     }
     for (let i = this.fleers.length - 1; i >= 0; i -= 1) if (this.fleers[i]!.leftS <= 0) this.fleers.splice(i, 1);
-    return { honks };
+    return { honks, crashes };
   }
 
   // --------------------------------------------------------------------- population
@@ -174,7 +195,7 @@ export class Traffic {
     if (!spot) return;
 
     const { paints } = getVehicle(kind);
-    const car: Vehicle = { id: this.nextId(), kind, paint: paints[Math.floor(world.random() * paints.length)]!, loaded: kind === 'armored' };
+    const car: Vehicle = { id: this.nextId(), kind, paint: paints[Math.floor(world.random() * paints.length)]!, loaded: kind === 'armored', wear: 0 };
     const { segment, t, at } = spot;
     const forward = segment.oneway || world.random() < 0.5;
     const parked = kind !== 'armored' && world.random() < PARKED_SHARE;
@@ -220,17 +241,14 @@ export class Traffic {
     v.honkS = Math.max(0, v.honkS - dt);
 
     if (isKnocked(v.knock)) {
-      const before = positionOf(v.pose);
       const slid = applyKnock(v.pose, v.knock, dt, world, handling.clearanceM);
       v.pose = slid.pose;
       v.knock = slid.knock;
-      const [east, north] = metresTo(before, positionOf(v.pose));
-      v.strayed = [v.strayed[0] + east, v.strayed[1] + north];
     }
 
     const { lane } = v;
     if (!lane) {
-      v.pose = { ...v.pose, ...standOnWheels(v.pose, positionOf(v.pose), v.pose.bearingDeg, 0, handling, dt, world.ground) };
+      this.coast(v, dt, world);
       return false;
     }
 
@@ -264,35 +282,46 @@ export class Traffic {
       v.blockedS = 0;
     }
 
-    lane.metres += speedMs * dt;
-    while (lane.metres >= lane.segment.lengthM) {
+    // Keep right, as far as the houses allow; swing left to pass.
+    const side = lane.segment.oneway ? 0 : lane.segment.widthM / 4;
+    const offset = v.passS > 0 ? -Math.max(side, 1.8) : side;
+    v.offsetM = damp(v.offsetM, offset, 1.8, dt);
+
+    // The driver steers at a point up the lane and the car goes where its nose points. It is never put anywhere: it cannot slide
+    // sideways, whatever the road does, and it finds its own way back after a shove.
+    const before = positionOf(v.pose);
+    const reverse = lane.next !== null && lane.next.segment === lane.segment;
+    const doubling = reverse || Math.abs(bearingDelta(v.pose.bearingDeg, headingOf(lane))) > 115;
+    if (doubling) speedMs = Math.min(speedMs, U_TURN_MS);
+    const carrot = laneAt(lane, CARROT_M + speedMs * CARROT_PER_MS, v.offsetM, world, v.pose.elevationM, handling.clearanceM);
+    const off = bearingDelta(v.pose.bearingDeg, bearingBetween(before, carrot));
+    const swing = ((speedMs / (doubling ? U_TURN_RADIUS_M : TURN_RADIUS_M)) * dt) / DEG;
+    // Turning round, always across the road: to the left, where there is the room to do it.
+    const wanted180 = Math.abs(off) > 150 && v.offsetM >= 0 ? -Math.abs(off) : off;
+    const turned = clamp(wanted180 * (1 - Math.exp(-9 * dt)), -swing, swing);
+    const bearingDeg = wrapBearing(v.pose.bearingDeg + turned);
+    const yawRate = (turned * DEG) / Math.max(dt, 1e-3);
+    const [lng, lat] = travel(before, bearingDeg, speedMs * dt);
+
+    // How far along its street that has brought it: the street does the counting, so a cut corner or a wide one costs nothing.
+    for (let hops = 0; hops < 4; hops += 1) {
+      const [east, north] = metresTo(along(lane.segment, lane.forward ? 0 : 1), [lng, lat]);
+      const heading = headingOf(lane) * DEG;
+      lane.metres = clamp(east * Math.sin(heading) + north * Math.cos(heading), lane.metres, lane.segment.lengthM);
+      // Round the corner a lane's width early: the lane it is turning into starts that much before the crossing.
+      const reach = Math.min(Math.abs(v.offsetM) + 1.2, lane.segment.lengthM * 0.5);
+      if (lane.metres < lane.segment.lengthM - reach) break;
       const taken: Lane['next'] = lane.next ?? chooseTurn(lane, world.random());
       if (!taken) {
         // The street leaves the loaded city: hand this one back to be recycled.
         this.remove(v);
         return false;
       }
-      lane.metres -= lane.segment.lengthM;
       lane.segment = taken.segment;
       lane.forward = taken.forward;
+      lane.metres = 0;
       lane.next = null;
     }
-
-    const heading = headingOf(lane);
-    const turned = bearingDelta(v.pose.bearingDeg, heading) * (1 - Math.exp(-(1.5 + speedMs * 0.55) * dt));
-    const bearingDeg = wrapBearing(v.pose.bearingDeg + turned);
-    const yawRate = (turned * DEG) / Math.max(dt, 1e-3);
-    const { segment } = lane;
-    const share = lane.metres / segment.lengthM;
-    const rail = along(segment, lane.forward ? share : 1 - share);
-
-    // Keep right, as far as the houses allow; swing left to pass.
-    const side = segment.oneway ? 0 : segment.widthM / 4;
-    let offset = v.passS > 0 ? -Math.max(side, 1.8) : side;
-    if (offset !== 0 && world.obstacles(rail, travel(rail, bearingDeg + 90, offset), v.pose.elevationM, handling.clearanceM).kept < 1) offset = 0;
-    v.offsetM = damp(v.offsetM, offset, 1.8, dt);
-    v.strayed = [damp(v.strayed[0], 0, 0.9, dt), damp(v.strayed[1], 0, 0.9, dt)];
-    const [lng, lat] = offsetMeters(travel(rail, bearingDeg + 90, v.offsetM), v.strayed[0], v.strayed[1]);
 
     v.pose = {
       ...v.pose,
@@ -301,12 +330,27 @@ export class Traffic {
       bearingDeg,
       speedMs,
       ...standOnWheels(v.pose, [lng, lat], bearingDeg, speedMs, handling, dt, world.ground),
-      steer: damp(v.pose.steer, clamp(bearingDelta(bearingDeg, heading) / 25, -1, 1), 8, dt),
+      steer: damp(v.pose.steer, clamp(off / 25, -1, 1), 8, dt),
       lean: open ? damp(v.pose.lean, clamp(Math.atan((speedMs * yawRate) / 9.81), -0.5, 0.5), 6, dt) : 0,
+      slipDeg: 0,
       wheelSpin: v.pose.wheelSpin + (speedMs * dt) / handling.wheelRadiusM,
       distanceM: v.pose.distanceM + speedMs * dt,
+      impact: null,
     };
     return honk;
+  }
+
+  /** Nobody at the wheel: roll out, run into things, and come to rest. */
+  private coast(v: StreetVehicle, dt: number, world: World): void {
+    const { handling } = getVehicle(v.car.kind);
+    if (Math.abs(v.pose.speedMs) < 0.15 && v.pose.hopHeight === 0) {
+      v.pose = { ...v.pose, speedMs: 0, slipDeg: damp(v.pose.slipDeg, 0, 6, dt), ...standOnWheels(v.pose, positionOf(v.pose), v.pose.bearingDeg, 0, handling, dt, world.ground), impact: null };
+      if (v.dropped !== 0) v.pose = { ...v.pose, lean: v.dropped * DROPPED_LEAN };
+      return;
+    }
+    const rolled = stepScooter(v.pose, { throttle: 0, brake: v.dropped !== 0 ? SLIDE_BRAKE : COAST_BRAKE, steer: 0, boost: false, hop: false }, dt, world.ground, world.obstacles, handling);
+    // It only ever rolls out: brakes that would have put it in reverse just hold it.
+    v.pose = { ...rolled, speedMs: Math.sign(rolled.speedMs) === Math.sign(v.pose.speedMs) ? rolled.speedMs : 0, lean: v.dropped !== 0 ? damp(v.pose.lean, v.dropped * DROPPED_LEAN, 9, dt) : rolled.lean };
   }
 
   /** The nearest thing in this driver's path, and the free road before it. */
@@ -340,7 +384,7 @@ export class Traffic {
 }
 
 function blank(car: Vehicle, pose: GeoScooterState): StreetVehicle {
-  return { car, pose, occupied: false, lane: null, knock: NO_KNOCK, strayed: [0, 0], offsetM: 0, temper: 1, stunS: 0, damage: 0, haltS: 0, panicS: 0, blockedS: 0, passS: 0, honkS: 0 };
+  return { car, pose, occupied: false, lane: null, knock: NO_KNOCK, offsetM: 0, temper: 1, stunS: 0, damage: 0, haltS: 0, panicS: 0, blockedS: 0, passS: 0, honkS: 0, dropped: 0 };
 }
 
 /** A bullet or a bolt lands. Enough of it stalls the vehicle; the rest scares the driver. Returns true on a stall. */
@@ -352,6 +396,32 @@ export function hitStreetVehicle(vehicle: Pick<StreetVehicle, 'stunS' | 'damage'
   vehicle.damage = 0;
   vehicle.stunS = Math.max(vehicle.stunS, STALL_SECONDS);
   return true;
+}
+
+/** A point `metres` further down a lane's centre line, on into the street it turns into. */
+function pointAlong(lane: Lane, metres: number): LngLat {
+  const { segment, forward, next } = lane;
+  const at = lane.metres + metres;
+  if (at <= segment.lengthM || !next) {
+    const share = clamp(at / segment.lengthM, 0, 1);
+    const end = along(segment, forward ? share : 1 - share);
+    // Past the end of the loaded city the street simply carries straight on.
+    return at <= segment.lengthM ? end : travel(end, headingOf(lane), at - segment.lengthM);
+  }
+  const over = at - segment.lengthM;
+  const share = clamp(over / next.segment.lengthM, 0, 1);
+  const end = along(next.segment, next.forward ? share : 1 - share);
+  return over <= next.segment.lengthM ? end : travel(end, headingOf(next), over - next.segment.lengthM);
+}
+
+/** The point a driver aims for: so far up the street, and so far right of its centre line, as far as the houses allow. */
+function laneAt(lane: Lane, metres: number, offsetM: number, world: World, elevationM: number, clearanceM: number): LngLat {
+  const centre = pointAlong(lane, metres);
+  if (offsetM === 0) return centre;
+  const { segment, next } = lane;
+  const on = lane.metres + metres <= segment.lengthM || !next ? lane : next;
+  const aside = travel(centre, headingOf(on) + 90, offsetM);
+  return world.obstacles(centre, aside, elevationM, clearanceM).kept < 1 ? centre : aside;
 }
 
 function headingOf({ segment, forward }: { segment: RoadSegment; forward: boolean }): number {
