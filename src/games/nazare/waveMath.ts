@@ -5,7 +5,7 @@
  * [GPU]; `nazareWave.test.ts` executes both and fails if they drift apart, which
  * is what keeps the board glued to the water that is actually drawn.
  */
-import type { SwellConfig, SwellPreset, WaveCharacter, WaveParams, WaveSample, WaveSide } from './types';
+import type { SwellConfig, SwellPreset, WaveCharacter, WaveParams, WaveSample } from './types';
 
 export const SWELL_CONFIGS: Record<SwellPreset, SwellConfig> = {
   classic15: {
@@ -57,11 +57,8 @@ export const LIP_LANDING = 0.64;
 export const PEAK_ROUND = 24;
 /** Seconds from the start of the tow until the peak throws. */
 export const PEAK_BREAKS_AT = 6.8;
-/** Each wall surges and stalls to its own rhythm. */
-const SECTIONS = {
-  right: { rate: 0.42, phase: 0 },
-  left: { rate: 0.37, phase: 0.8 },
-} as const;
+/** Both walls surge and stall to the same rhythm, so a left is exactly as hard as a right. */
+const SECTION_RATE = 0.42;
 const SURGE = 0.3;
 
 export function clamp(value: number, lo: number, hi: number): number {
@@ -321,37 +318,45 @@ const CALIBRATION: Record<SwellPreset, Calibration> = {
   giant30: calibrate(SWELL_CONFIGS.giant30),
 };
 
-/** How far wall `side` has peeled from the peak. Negative until the peak throws. */
-function peeled(t: number, swell: SwellConfig, side: WaveSide, seed: number): number {
-  const { rate } = SECTIONS[side];
-  const phase = SECTIONS[side].phase + waveCharacter(seed).phase;
-  return swell.peelSpeed * (t - PEAK_BREAKS_AT + SURGE * (Math.sin(rate * t + phase) - Math.sin(phase)));
+/** How far either wall has peeled from the peak. Negative until the peak throws. */
+function peeled(t: number, swell: SwellConfig, seed: number): number {
+  const { phase } = waveCharacter(seed);
+  return swell.peelSpeed * (t - PEAK_BREAKS_AT + SURGE * (Math.sin(SECTION_RATE * t + phase) - Math.sin(phase)));
 }
 
 /** Breaking point of the right-hand wall. Sections run fast, then stall and throw. */
 export function breakRightX(t: number, swell: SwellConfig, seed = 0): number {
-  return peeled(t, swell, 'right', seed);
+  return peeled(t, swell, seed);
 }
 
-/** Breaking point of the left-hand wall. */
+/** Breaking point of the left-hand wall: the mirror image. */
 export function breakLeftX(t: number, swell: SwellConfig, seed = 0): number {
-  return -peeled(t, swell, 'left', seed);
+  return -peeled(t, swell, seed);
 }
 
-/** Speed at which wall `side` runs away from the peak. */
-export function breakingSpeed(t: number, swell: SwellConfig, side: WaveSide, seed = 0): number {
-  const { rate, phase } = SECTIONS[side];
-  return swell.peelSpeed * (1 + SURGE * rate * Math.cos(rate * t + phase + waveCharacter(seed).phase));
+/** Speed at which each wall runs away from the peak. */
+export function breakingSpeed(t: number, swell: SwellConfig, seed = 0): number {
+  return swell.peelSpeed * (1 + SURGE * SECTION_RATE * Math.cos(SECTION_RATE * t + waveCharacter(seed).phase));
 }
+
+let lastParams: { t: number; id: SwellPreset; seed: number; params: WaveParams } | null = null;
 
 /** Wave number `seed` of the set at wave time `t`: every number the GPU needs to draw this exact water. */
 export function waveParams(t: number, swell: SwellConfig, seed = 0): WaveParams {
+  // Every step starts from the instant the last one ended at.
+  if (lastParams && lastParams.t === t && lastParams.id === swell.id && lastParams.seed === seed) return lastParams.params;
+  const params = freezeWave(t, swell, seed);
+  lastParams = { t, id: swell.id, seed, params };
+  return params;
+}
+
+function freezeWave(t: number, swell: SwellConfig, seed: number): WaveParams {
   const { amp, peakSize } = CALIBRATION[swell.id];
   const wave = waveCharacter(seed);
   // The swell feels the canyon and stands up while you are still on the rope.
   const grow = mix(0.62, 1, smoothstep(0, PEAK_BREAKS_AT, t)) * wave.height;
   // Sections breathe: they stretch out fast and open, then stall, stand up and throw.
-  const breath = 1 - 0.2 * Math.cos(0.42 * t + wave.phase);
+  const breath = 1 - 0.2 * Math.cos(SECTION_RATE * t + wave.phase);
   return {
     amp: amp * grow,
     width: swell.faceWidth,
@@ -394,10 +399,10 @@ export function sampleWaveAt(p: WaveParams, x: number, z: number): WaveSample {
   const localFaceHeight = p.faceScale * size;
   const crestTop = p.amp * size * 0.97;
 
-  const landing = lipLanding(p);
+  // In the tube means under it: the sheet has to reach out past the surfer, with room to stand below.
+  const reach = lipThrow(p, x) * lipLanding(p);
   const line = smoothstep(-10, -3, pocket) * (1 - smoothstep(0.5 * hollow, 0.9 * hollow, pocket));
-  const tube = smoothstep(0.08, 0.22, faceU) * (1 - smoothstep(landing - 0.02, landing + 0.16, faceU));
-  const barrelDepth = line * tube * smoothstep(0.6, 0.85, channel);
+  const barrelDepth = line * smoothstep(0.17, 0.27, faceU) * smoothstep(-0.01, 0.06, reach - faceU);
 
   return {
     height,

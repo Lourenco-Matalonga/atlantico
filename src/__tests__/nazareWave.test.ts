@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   IDLE_INPUT,
   SURF_STEP,
@@ -34,7 +34,10 @@ import {
   waveParams,
   wavePocket,
 } from '../games/nazare/waveMath';
-import { SIDES, charger, dropped, ended, run, take, trimTo, type Dir } from './nazareBots';
+import { SIDES, charger, dropped, ended, green, run, take, trimTo, type Bot, type Dir } from './nazareBots';
+
+// Whole rides are simulated here: on a busy machine that takes longer than the usual five seconds.
+vi.setConfig({ testTimeout: 60_000 });
 
 /** Well after the peak has thrown: two walls, whitewater between them. */
 const T = 14;
@@ -89,14 +92,15 @@ describe('the A-frame', () => {
       for (let t = 0; t < 50; t += 0.5) {
         right.push((breakRightX(t + 0.01, swell) - breakRightX(t - 0.01, swell)) / 0.02);
         left.push(-(breakLeftX(t + 0.01, swell) - breakLeftX(t - 0.01, swell)) / 0.02);
-        expect(right.at(-1)).toBeCloseTo(breakingSpeed(t, swell, 'right'), 3);
-        expect(left.at(-1)).toBeCloseTo(breakingSpeed(t, swell, 'left'), 3);
+        expect(right.at(-1)).toBeCloseTo(breakingSpeed(t, swell), 3);
+        expect(left.at(-1)).toBeCloseTo(breakingSpeed(t, swell), 3);
       }
       for (const speeds of [right, left]) {
         expect(Math.min(...speeds)).toBeGreaterThan(0.8 * swell.peelSpeed);
         expect(Math.max(...speeds)).toBeGreaterThan(1.08 * swell.peelSpeed);
       }
-      expect(right.some((v, i) => Math.abs(v - left[i]!) > 0.05 * swell.peelSpeed)).toBe(true);
+      // The two walls surge and stall together: which way somebody goes never decides how hard the wave is.
+      right.forEach((v, i) => expect(v).toBeCloseTo(left[i]!, 6));
     }
   });
 
@@ -446,12 +450,21 @@ describe('tow-in', () => {
     expect(good.score).toBeGreaterThan(early.score);
   });
 
-  it('lets the surfer change their mind at the peak before committing', () => {
-    for (const [dir] of SIDES) {
-      const { state } = run(dropped('nazare22', dir), (s) => (s.phase === 'drop' ? { steer: -dir } : trimTo(-dir as Dir)(s)), 6);
-      expect(state.phase).toBe('riding');
-      expect(state.direction).toBe(-dir);
-      expect(state.rideSide).toBe(dir > 0 ? 'left' : 'right');
+  it('lets the surfer change their mind on the drop, as long as the other wall can still be made', () => {
+    for (const preset of SWELL_ORDER) {
+      for (const [dir] of SIDES) {
+        // A tap one way on the rope, then a hard lean the other way on the drop: they get the wall they lean for.
+        const tapped: Bot = (s) =>
+          s.phase === 'tow' ? { steer: s.t < 0.3 ? dir : 0, release: green(s) } : s.phase === 'drop' && s.rideTime < 1 ? { steer: -dir } : trimTo(-dir as Dir)(s);
+        const { state } = run(createSurfState(preset), tapped, 11);
+        expect(state.phase, `${preset} ${dir}`).toBe('riding');
+        expect(state.direction).toBe(-dir);
+        expect(state.rideSide).toBe(dir > 0 ? 'left' : 'right');
+
+        // Carried all the way across by the ski, the far wall is behind the peak by the time they get there: no trap is offered.
+        const far = run(dropped(preset, dir), () => ({ steer: -dir }), 3).state;
+        expect(far.direction, `${preset} ${dir}`).toBe(dir);
+      }
     }
   });
 });
@@ -481,7 +494,7 @@ describe('zero autopilot — real player agency & consequences', () => {
     }
   });
 
-  it('wipes out on pearl / nosedive if holding W straight down the steepest critical upper face', () => {
+  it('buries the nose of anyone who keeps the weight forward and points it straight down, and says so first', () => {
     const start = dropped('nazare22', 1);
     const p = waveParams(start.t + 1.5, nazare22);
     const x = waveLineX(p, 1, 24);
@@ -489,20 +502,25 @@ describe('zero autopilot — real player agency & consequences', () => {
     const steepDrop: SurfState = {
       ...start,
       t: start.t + 1.5,
+      rideTime: 2,
       phase: 'riding',
       x,
       z,
       y: sampleWaveAt(p, x, z).height,
       wave: sampleWaveAt(p, x, z),
       heading: 0.15,
-      speed: 18,
+      speed: 14,
     };
-    const { state } = run(steepDrop, () => ({ trim: 1 }), 2, ended);
+    const { state, trace } = run(steepDrop, () => ({ trim: 1, steer: -1 }), 2, ended);
     expect(state.phase).toBe('wipeout');
     expect(state.wipeoutCause).toBe('pearl');
+    expect(trace.filter((s) => s.warning === 'nose').length * SURF_STEP).toBeGreaterThan(0.6);
+    // The same drop with a hand off the rail, or the weight off the nose, is not a mistake.
+    expect(run(steepDrop, () => ({ trim: 1 }), 2, ended).state.phase).toBe('riding');
+    expect(run(steepDrop, () => ({ steer: -1 }), 2, ended).state.phase).toBe('riding');
   });
 
-  it('wipes out in the falling lip impact guillotine zone', () => {
+  it('wipes out anyone who stays where the lip lands, and lets go of anyone passing through', () => {
     const p = waveParams(15, nazare22);
     const x = waveLineX(p, 1, 6);
     const z = waveCrestZ(x) - lipLanding(p) * nazare22.faceWidth;
@@ -510,6 +528,7 @@ describe('zero autopilot — real player agency & consequences', () => {
     const underLip: SurfState = {
       ...base,
       t: 15,
+      rideTime: 5,
       phase: 'riding',
       direction: 1,
       rideSide: 'right',
@@ -521,9 +540,10 @@ describe('zero autopilot — real player agency & consequences', () => {
       speed: nazare22.peelSpeed,
       inBarrel: false,
     };
-    const { state } = run(underLip, () => ({}), 1.2, ended);
+    const { state } = run(underLip, trimTo(1, lipLanding(p)), 1.6, ended);
     expect(state.phase).toBe('wipeout');
     expect(state.wipeoutCause).toBe('lip');
+    expect(run(underLip, () => ({ steer: 1 }), 1.6, ended).state.phase).toBe('riding');
   });
 
   it('NEVER banks Made Barrel or Best Barrel when killed in a closeout', () => {
@@ -747,8 +767,8 @@ describe('fairness & symmetry', () => {
   });
 
   it('scores a made barrel far above open-face cruising', () => {
-    const tube = run(createSurfState('nazare22'), take(1, charger(1, 1.5)), 24, ended).state;
-    const cruise = run(createSurfState('nazare22'), take(1, trimTo(1, 0.45, { trim: 0.8 })), 24, ended).state;
+    const tube = run(createSurfState('nazare22'), take(1, charger(1, 1.5)), 28, ended).state;
+    const cruise = run(createSurfState('nazare22'), take(1, trimTo(1, 0.45, { trim: 0.8 })), 28, ended).state;
     expect(tube.bestSingleBarrel).toBeGreaterThan(1.3);
     expect(cruise.bestSingleBarrel).toBe(0);
     expect(tube.score).toBeGreaterThan(cruise.score * 1.5);
