@@ -1,6 +1,6 @@
 /** The city's physically based materials: façades with rooms behind the glass, worn streets, clay roofs, living water. */
 import * as THREE from 'three';
-import { BALCONY_GLSL, COMMON, GROUND, SHOP_LAYERS, STYLES, STYLE_LAYERS, STYLE_SPECS } from './facadeStyles';
+import { BALCONY_GLSL, COMMON, GROUND, SHOP_BAYS, SHOP_LAYERS, STYLES, STYLE_LAYERS, STYLE_SPECS } from './facadeStyles';
 import { GROUND_LAYERS, GROUND_TILE_M, type CityTextures, type TextureStack } from './pbrTextures';
 import { SURFACE } from './streetSurface';
 
@@ -271,6 +271,28 @@ export class CityMaterials {
             float paved = smoothstep(0.15, 0.42, cover.a);
             soil = blend(soil, plaza, smoothstep(0.68, 0.88, cover.a));
             soak(soil, vSpot.xz, paved);
+            // Nobody paves a slope. Where the ground falls away beside a street it is a bank of earth and weeds, and where
+            // it falls steeply it is held by a wall of granite blocks, laid in courses.
+            float level = dot(normalize(vNormal), normalize((viewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz));
+            float sloping = paved * smoothstep(0.95, 0.88, level);
+            if (sloping > 0.0) {
+              Ground bank = G_EARTH(vSpot.xz * 1.3);
+              Ground weeds = G_GRASS(vSpot.xz);
+              weeds.color *= 0.62;
+              bank = blend(bank, weeds, smoothstep(0.35, 0.65, large));
+              float course = vSpot.y / 0.42;
+              float run = (vSpot.x + vSpot.z) * 0.7071 / 0.95 + 0.5 * mod(floor(course), 2.0);
+              Ground block = G_GRANITE(vec2(run * 0.95, vSpot.y * 1.4));
+              block.color *= 0.8 + 0.34 * hash12(floor(vec2(run, course)));
+              vec2 gap = min(fract(vec2(run, course)), 1.0 - fract(vec2(run, course))) * vec2(0.95, 0.42);
+              vec2 fine = vec2(fwidth(run) * 0.95, fwidth(course) * 0.42);
+              vec2 joint = (1.0 - smoothstep(vec2(0.008), vec2(0.022) + fine, gap)) * (1.0 - smoothstep(0.05, 0.3, fine));
+              block.color *= 1.0 - 0.5 * max(joint.x, joint.y);
+              // Damp and moss creep up from the foot of it and down from the top.
+              block.color *= mix(vec3(0.74, 0.8, 0.68), vec3(1.0), smoothstep(0.2, 0.75, softNoise(vec2(run * 0.6, vSpot.y * 0.5))));
+              bank = blend(bank, block, smoothstep(0.82, 0.68, level));
+              soil = blend(soil, bank, sloping);
+            }
           #endif
           Ground lawn = G_GRASS(vSpot.xz);
           lawn.color *= 0.72 + 0.5 * large;
@@ -324,8 +346,9 @@ export class CityMaterials {
           ${BALCONY_GLSL}
           /** The room behind a pane: follow the line of sight to whichever wall, floor or ceiling it meets. */
           vec3 room(vec2 f, vec2 cell, vec2 size, vec3 ray, float seed, bool shop) {
-            float depthM = shop ? 5.0 : 3.6;
             vec3 id = vec3(hash12(cell + seed), hash12(cell * 1.7 + seed + 3.1), hash12(cell * 2.3 + seed + 7.7));
+            // No two shops are as deep as each other.
+            float depthM = shop ? 3.6 + 3.4 * id.x : 3.6;
             vec3 p = vec3(f * size, 0.0);
             vec3 d = normalize(ray);
             d.z = min(d.z, -0.05);
@@ -336,16 +359,20 @@ export class CityMaterials {
             float deep = -q.z / depthM;
             vec3 walls = mix(mix(vec3(0.72, 0.62, 0.48), vec3(0.55, 0.62, 0.62), id.x), vec3(0.75, 0.42, 0.3), step(0.82, id.y));
             vec3 color = walls;
-            if (hit == t.y) color = d.y > 0.0 ? vec3(0.8) : vec3(0.34, 0.2, 0.11);
-            else if (hit == t.z) {
+            if (hit == t.y) color = d.y > 0.0 ? vec3(0.8) : shop ? mix(vec3(0.3, 0.2, 0.13), vec3(0.5, 0.48, 0.44), step(0.5, id.x)) * (0.8 + 0.2 * step(0.5, fract(q.x * 1.6 + floor(q.z * 1.6) * 0.5))) : vec3(0.34, 0.2, 0.11);
+            else if (shop) {
+              // Shelves of goods along the back and down both sides, in the colours of this shop's trade; a counter below.
+              bool back = hit == t.z;
+              vec2 w = vec2(back ? q.x / size.x : -q.z / 2.6, q.y / size.y);
+              vec2 g = vec2(w.x * (8.0 + 10.0 * id.y), w.y * (4.0 + 3.0 * id.z));
+              float n = hash12(floor(g) + seed + (back ? 0.0 : 9.0));
+              vec3 trade = id.y < 0.33 ? vec3(0.86, 0.66, 0.3) : id.y < 0.66 ? vec3(0.3, 0.5, 0.62) : vec3(0.72, 0.28, 0.24);
+              vec3 goods = mix(trade, trade.gbr * 0.8 + 0.2, n * n) * (0.4 + 0.9 * hash12(floor(g) * 1.3 + seed));
+              color = mix(walls * 0.4, goods, step(0.2, fract(g.y)) * step(0.12, fract(g.x)) * step(w.y, 0.84));
+              if (back) color = mix(color, mix(vec3(0.3, 0.19, 0.11), vec3(0.72, 0.7, 0.64), step(0.5, id.z)) * (0.7 + 0.3 * step(0.93, fract(w.y * 3.4))), step(w.y, 0.3));
+            } else if (hit == t.z) {
               vec2 w = q.xy / size;
-              if (shop) {
-                // Shelves of goods.
-                vec2 g = vec2(w.x * 14.0, w.y * 5.0);
-                float n = hash12(floor(g) + seed);
-                vec3 goods = mix(vec3(0.75, 0.3, 0.16), vec3(0.2, 0.42, 0.5), n) * (0.5 + 0.8 * hash12(floor(g) * 1.3 + seed));
-                color = mix(walls * 0.5, goods, step(0.18, fract(g.y)) * step(0.1, fract(g.x)) * step(w.y, 0.8));
-              } else {
+              {
                 // A picture, and dark furniture along the wall.
                 vec2 a = abs(w - vec2(0.35 + 0.3 * id.z, 0.6)) - vec2(0.13, 0.09);
                 color = mix(color, vec3(0.3, 0.34, 0.4) * (0.4 + id.y), step(max(a.x, a.y), 0.0));
@@ -353,9 +380,10 @@ export class CityMaterials {
               }
             }
             bool lit = id.z < (shop ? 1.0 : 0.46);
-            float day = uIndoors * mix(1.0, 0.2, deep);
+            // A shop has its lights on in the daytime too, and brightest at the back.
+            float day = uIndoors * (shop ? mix(1.0, 0.6, deep) : mix(1.0, 0.2, deep));
             vec3 lamp = vec3(1.0, 0.66, 0.34) * (lit ? 1.0 : 0.03) * (0.65 + 0.5 * deep) * (shop ? 0.9 : 0.55);
-            vec3 seen = color * (vec3(day) + lamp * (uNight * 1.7 + (shop ? 0.12 : 0.0)));
+            vec3 seen = color * (vec3(day) + lamp * (uNight * 1.7 + (shop ? 0.3 : 0.0)));
             // Lace curtains drawn part of the way.
             float drawn = shop || id.y > 0.62 ? 0.0 : 0.16 + 0.3 * id.x;
             float side = abs(f.x - 0.5);
@@ -379,7 +407,9 @@ export class CityMaterials {
           else if (cell.y >= floors) f.y = min(f.y, 0.18);
           else if (cell.y == 0.0) {
             if (base == ${glsl(GROUND.shop)}) {
-              layer = ${glsl(COMMON.shop)} + mod(seed, ${glsl(SHOP_LAYERS)});
+              // One shop is a couple of bays wide, and next door is another with a front of its own.
+              float unit = floor(cell.x / ${glsl(SHOP_BAYS)});
+              layer = ${glsl(COMMON.shop)} + floor(hash12(vec2(unit * 3.7 + 1.3, seed)) * ${glsl(SHOP_LAYERS)} * 0.999);
               shop = true;
             } else if (mod(cell.x + seed, 3.0) == 0.0) layer += 2.0;
             else layer = f.y * size.y < 0.42 ? ${glsl(COMMON.plinth)} : layer + 3.0;
@@ -413,7 +443,9 @@ export class CityMaterials {
           if (glass > 0.02) {
             vec3 ray = vec3(dot(vRay, east), vRay.y, dot(vRay, vOut));
             float facing = clamp(-ray.z / length(ray), 0.0, 1.0);
-            totalEmissiveRadiance += room(f, cell, size, ray, seed, shop) * glass * (1.0 - pow(1.0 - facing, 4.0));
+            // Every bay of a shop looks into the same room.
+            vec2 lot = shop ? vec2(floor(cell.x / ${glsl(SHOP_BAYS)}) * 5.0, 0.0) : cell;
+            totalEmissiveRadiance += room(f, lot, size, ray, seed, shop) * glass * (1.0 - pow(1.0 - facing, 4.0));
           }`,
         ],
         ['#include <lights_physical_fragment>', '#include <lights_physical_fragment>\nmaterial.specularColor = mix(material.specularColor, vec3(0.13), glass);'],
@@ -492,10 +524,11 @@ export class CityMaterials {
             float mended = step(0.86, hash12(plot)) * step(0.2, within.x) * step(within.x, 0.62) * step(0.3, within.y) * step(within.y, 0.72);
             tar.color *= 1.0 - 0.24 * mended;
             Ground sett = G_SETTS(vSpot.xz);
-            sett.color *= 0.78 + 0.4 * large + 0.1 * track;
+            // Granite setts in the sun are a light grey: a lane of them across a square is a change of stone, not a hole.
+            sett.color *= 1.42 + 0.4 * large + 0.1 * track;
             top = blend(tar, sett, cobbled);
             float gutter = smoothstep(-0.5, -0.02, vSurface.x);
-            top.color = mix(top.color, top.color * vec3(0.62, 0.58, 0.52), gutter);
+            top.color = mix(top.color, top.color * vec3(0.62, 0.58, 0.52), gutter * (1.0 - 0.55 * cobbled));
           } else if (kind == ${glsl(SURFACE.kerb)}) {
             top = G_GRANITE(vec2(vSpot.x + vSpot.z, vSpot.y * 2.0));
             top.color *= mix(0.55, 1.0, vSurface.x);
@@ -503,10 +536,9 @@ export class CityMaterials {
             bool walk = kind == ${glsl(SURFACE.sidewalk)};
             Ground stone = G_CALCADA(vSpot.xz);
             stone.color *= 0.86;
-            // Basalt set into the limestone: a border line along the kerb, diamonds down the middle of a wide walk.
+            // Basalt set into the limestone: a border line along the kerb.
             float line = walk ? smoothstep(0.05, 0.03, abs(vSurface.x - 0.62)) : 0.0;
-            float diamond = walk ? 0.0 : smoothstep(1.3, 1.6, vSurface.x) * smoothstep(0.06, 0.02, abs(abs(fract(vSpot.x * 0.5) - 0.5) + abs(fract(vSpot.z * 0.5) - 0.5) - 0.36));
-            stone.color *= mix(vec3(1.0), vec3(0.3, 0.31, 0.33), max(line, diamond * 0.8));
+            stone.color *= mix(vec3(1.0), vec3(0.3, 0.31, 0.33), line);
             Ground slab = G_SLABS(vSpot.xz);
             top = blend(slab, stone, walk ? cobbled : smoothstep(0.3, 0.7, vSurface.z));
             top.color *= 0.76 + 0.36 * large;

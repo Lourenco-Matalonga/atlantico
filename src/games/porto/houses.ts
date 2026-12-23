@@ -1,5 +1,5 @@
 /** OpenStreetMap footprints raised into Porto houses: façades with floors and bays, clay roofs, cornices, balconies, awnings and signs. */
-import { GROUND, STYLES, STYLE_SPECS, hasBalcony, styleOf, type FacadeStyle } from './facadeStyles';
+import { GROUND, SHOP_BAYS, STYLES, STYLE_SPECS, hasBalcony, styleOf, type FacadeStyle } from './facadeStyles';
 import { inRect, type Ground, type LocalHouse, type LocalTile, type Point, type Rect } from './localTile';
 import { MeshSink, pushBox, rgb, type Rgb } from './meshSink';
 import type { ShopKind } from './osmTiles';
@@ -178,13 +178,15 @@ const AWNINGS: readonly (readonly [Rgb, Rgb])[] = [
   [rgb('#c8882c'), rgb('#f0e8d8')],
   [rgb('#5a2430'), rgb('#5a2430')],
   [rgb('#2c2f33'), rgb('#2c2f33')],
+  [rgb('#d8cfb8'), rgb('#d8cfb8')],
+  [rgb('#2f6b4f'), rgb('#f0e8d8')],
+  [rgb('#7a8f9c'), rgb('#7a8f9c')],
 ];
 
 type At = (along: number, y: number, off: number) => readonly [number, number, number];
 
 function dressShop(wall: Wall, shops: readonly { name: string; kind: ShopKind }[], ceilingM: number, bays: number, bay: number, seedByte: number, at: At, yaw: number, out: HouseSinks): void {
   const { length, normal } = wall;
-  const [plain, stripe] = AWNINGS[seedByte % AWNINGS.length]!;
   const signY = ceilingM - 0.42;
   const units = Math.max(1, Math.min(shops.length || 1, Math.floor(length / 2.2)));
   for (let k = 0; k < units; k += 1) {
@@ -195,12 +197,16 @@ function dressShop(wall: Wall, shops: readonly { name: string; kind: ShopKind }[
   }
   if (seedByte % 7 === 0 && shops.length === 0) return;
   const y0 = signY - 0.3;
-  const reach = 1.15;
-  const drop = 0.55;
   const [nx, nz] = normal;
-  const slant = Math.hypot(reach, drop);
-  const [upX, upY, upZ] = [(nx * drop) / slant, reach / slant, (nz * drop) / slant];
   for (let k = 0; k < bays; k += 1) {
+    // Each shop hangs out its own blind, or none: its own cloth, pulled out as far as its keeper likes.
+    const roll = ((Math.floor(k / SHOP_BAYS) + 1) * 7919 + seedByte * 131) % 97;
+    if (roll % 4 === 0) continue;
+    const [plain, stripe] = AWNINGS[roll % AWNINGS.length]!;
+    const reach = 0.85 + (roll % 5) * 0.12;
+    const drop = 0.42 + (roll % 3) * 0.09;
+    const slant = Math.hypot(reach, drop);
+    const [upX, upY, upZ] = [(nx * drop) / slant, reach / slant, (nz * drop) / slant];
     const from = k * bay + 0.12;
     const strips = 6;
     const wide = (bay - 0.24) / strips;

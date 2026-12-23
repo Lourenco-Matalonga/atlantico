@@ -16,6 +16,8 @@ import type { Solid } from './walls';
 export const COVER = { grass: 0, sand: 1, water: 2, paved: 3 } as const;
 /** Half-strength paving is plain granite slabs; full strength is a patterned square. */
 const SLABS = 128;
+/** How far back from the water's edge a quay is paved where the map says nothing. */
+const QUAY_M = 9;
 /** Between a pavement and the houses behind it, nobody leaves bare earth. */
 const FORECOURT_M = 6;
 const PATH_VERGE_M = 8;
@@ -182,7 +184,11 @@ function coverFor(tile: PreparedTile, rect: Rect, size: number, painted: boolean
   const cover = new CoverageMap(size, rect, 4);
   const near = (rings: readonly (readonly Point[])[]): boolean => overlaps(boundsOf(rings[0]!), rect);
   for (const { kind, rings } of tile.greens) if (near(rings)) cover.fill(rings, kind === 'sand' ? COVER.sand : COVER.grass);
-  for (const { rings } of tile.water) if (near(rings)) cover.fill(rings, COVER.water);
+  for (const { rings, open } of tile.water) {
+    if (near(rings)) cover.fill(rings, COVER.water);
+    // A quay is paved to its edge: land by the river that the map gives no surface is stone, not bare earth.
+    if (open && overlaps(boundsOf(rings[0]!), rect, QUAY_M)) for (const ring of rings) cover.stroke([...ring, ring[0]!], QUAY_M, COVER.paved, SLABS);
+  }
   for (const rings of tile.plazas) if (near(rings)) cover.fill(rings, COVER.paved);
   if (!painted) for (const { points, halfM } of tile.paths) if (overlaps(boundsOf(points), rect, 16)) cover.stroke(points, halfM + PATH_VERGE_M, COVER.paved, SLABS);
   for (const { points, halfM, sidewalkM } of tile.streets) {

@@ -11,6 +11,16 @@ import { clamp } from './geoPhysics';
 /** Someone 1.76 m tall: joint heights and bone lengths, metres. */
 export const BODY = { hipM: 0.93, thighM: 0.44, shinM: 0.42, ankleM: 0.075, hipWidthM: 0.092, shoulderWidthM: 0.186, shoulderM: 1.41, upperArmM: 0.285, forearmM: 0.25, neckM: 1.5 } as const;
 
+/** The legs a walk is worked out for: everyone's own, so that whatever their build their feet stay planted. */
+export interface Legs {
+  /** Height of the hip joint when standing straight. */
+  hipM: number;
+  thighM: number;
+  shinM: number;
+  /** Height of the ankle joint above the sole. */
+  ankleM: number;
+}
+
 export interface Joints {
   /** How far the pelvis moves from where it is when standing: up, and to the left. */
   rise: number;
@@ -64,7 +74,7 @@ interface Footfall {
 }
 
 /** One foot at a share of the cycle, counted from when its heel lands. */
-function footAt(cycle: number, speedMs: number): Footfall & { planted: boolean } {
+function footAt(cycle: number, speedMs: number, { ankleM }: Legs): Footfall & { planted: boolean } {
   const run = running(speedMs);
   const stance = mix(0.62, 0.34, run);
   const travel = 2 * stepLength(speedMs) * stance;
@@ -74,8 +84,8 @@ function footAt(cycle: number, speedMs: number): Footfall & { planted: boolean }
     const flat = landing - travel * share;
     const toeUp = mix(0.32, 0.08, run) * (1 - ease(share / 0.16));
     const heelUp = mix(0.95, 1.05, run) * ease((share - 0.55) / 0.45);
-    if (heelUp > 0) return { ahead: flat + BALL_M - BALL_M * Math.cos(heelUp) + BODY.ankleM * Math.sin(heelUp), up: BODY.ankleM * Math.cos(heelUp) + BALL_M * Math.sin(heelUp), pitch: heelUp };
-    return { ahead: flat + HEEL_M - HEEL_M * Math.cos(toeUp) - BODY.ankleM * Math.sin(toeUp), up: BODY.ankleM * Math.cos(toeUp) - HEEL_M * Math.sin(toeUp), pitch: -toeUp };
+    if (heelUp > 0) return { ahead: flat + BALL_M - BALL_M * Math.cos(heelUp) + ankleM * Math.sin(heelUp), up: ankleM * Math.cos(heelUp) + BALL_M * Math.sin(heelUp), pitch: heelUp };
+    return { ahead: flat + HEEL_M - HEEL_M * Math.cos(toeUp) - ankleM * Math.sin(toeUp), up: ankleM * Math.cos(toeUp) - HEEL_M * Math.sin(toeUp), pitch: -toeUp };
   };
   if (cycle < stance) return { ...planted(cycle / stance), planted: true };
   const share = (cycle - stance) / (1 - stance);
@@ -87,18 +97,17 @@ function footAt(cycle: number, speedMs: number): Footfall & { planted: boolean }
 }
 
 /** Bend a leg so that its ankle is where the foot needs it. The knee always points forwards. */
-function legTo(ahead: number, down: number): { thigh: number; shin: number } {
-  const { thighM: a, shinM: b } = BODY;
+function legTo(ahead: number, down: number, { thighM: a, shinM: b }: Legs): { thigh: number; shin: number } {
   const reach = clamp(Math.hypot(ahead, down), 0.3, (a + b) * 0.9985);
   const knee = Math.PI - Math.acos(clamp((a * a + b * b - reach * reach) / (2 * a * b), -1, 1));
   const inner = Math.acos(clamp((a * a + reach * reach - b * b) / (2 * a * reach), -1, 1));
   return { thigh: -Math.atan2(ahead, down) - inner, shin: knee };
 }
 
-export const STANDING: Joints = { rise: 0, sway: 0, lean: 0, twist: 0, thighs: [-0.03, -0.03], shins: [0.06, 0.06], feet: [-0.03, -0.03], arms: [0.04, 0.04], forearms: [-0.16, -0.16], spread: 0.075 };
+export const STANDING: Joints = { rise: 0, sway: 0, lean: 0, twist: 0, thighs: [-0.03, -0.03], shins: [0.06, 0.06], feet: [-0.03, -0.03], arms: [0.04, 0.04], forearms: [-0.3, -0.3], spread: 0.075 };
 
 /** Somebody going at a speed, `cycle` strides into it (whole numbers are left heel strikes). */
-export function walkPose(cycle: number, speedMs: number): Joints {
+export function walkPose(cycle: number, speedMs: number, legs: Legs = BODY): Joints {
   const moving = ease((speedMs - 0.05) / 0.55);
   if (moving === 0) return STANDING;
   const run = running(speedMs);
@@ -106,23 +115,24 @@ export function walkPose(cycle: number, speedMs: number): Joints {
   // The body is lowest while both feet are down and vaults over each leg in between.
   const crouch = mix(0.05, 0.085, run);
   const rise = -crouch + Math.abs(Math.sin(TAU * (c - 0.06))) * mix(0.035, 0.05, run);
-  const hip = BODY.hipM + rise;
-  const legs = [c, (c + 0.5) % 1].map((at) => {
-    const foot = footAt(at, speedMs);
-    const { thigh, shin } = legTo(foot.ahead, hip - foot.up);
+  const hip = legs.hipM + rise;
+  const pair = [c, (c + 0.5) % 1].map((at) => {
+    const foot = footAt(at, speedMs, legs);
+    const { thigh, shin } = legTo(foot.ahead, hip - foot.up, legs);
     return { thigh, shin, foot: foot.pitch - thigh - shin };
   }) as [{ thigh: number; shin: number; foot: number }, { thigh: number; shin: number; foot: number }];
   const swing = Math.cos(TAU * c);
   const reach = mix(0.4, 0.82, run) * clamp(speedMs / 1.2, 0.4, 1);
-  const bend = (back: number): number => -mix(0.3 - back * 0.2, 1.5 - back * 0.25, run);
+  // An elbow is never locked: it hangs a little bent, opens as the hand goes back and closes as it comes forward.
+  const bend = (back: number): number => -mix(0.42 - back * 0.24, 1.5 - back * 0.25, run);
   const pose: Joints = {
     rise,
     sway: 0.02 * (1 - run) * Math.sin(TAU * (c - 0.06)),
     lean: mix(0.035, 0.2, run),
     twist: mix(0.1, 0.2, run) * swing,
-    thighs: [legs[0].thigh, legs[1].thigh],
-    shins: [legs[0].shin, legs[1].shin],
-    feet: [legs[0].foot, legs[1].foot],
+    thighs: [pair[0].thigh, pair[1].thigh],
+    shins: [pair[0].shin, pair[1].shin],
+    feet: [pair[0].foot, pair[1].foot],
     // Each arm goes with the opposite leg.
     arms: [swing * reach + 0.04, -swing * reach + 0.04],
     forearms: [bend(swing), bend(-swing)],

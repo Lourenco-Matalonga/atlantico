@@ -109,11 +109,14 @@ function namePost(): THREE.BufferGeometry {
   return bake(b);
 }
 
-/** A stone slab on brackets, one metre wide, standing off the wall towards +z. */
-function balcony(): THREE.BufferGeometry {
+/**
+ * A stone slab on brackets, one metre wide, standing off the wall towards +z.
+ * @param lean a phone draws thousands of these: the slab and its rail, without the brackets
+ */
+function balcony(lean: boolean): THREE.BufferGeometry {
   const b = new GeoBatch();
   b.box('part', [1.04, 0.12, 0.62], [0, 0, 0.31], '#b5ac9b');
-  for (const x of [-0.36, 0.36]) b.box('part', [0.09, 0.2, 0.34], [x, -0.15, 0.17], '#a69d8c');
+  if (!lean) for (const x of [-0.36, 0.36]) b.box('part', [0.09, 0.2, 0.34], [x, -0.15, 0.17], '#a69d8c');
   b.box('part', [1.05, 0.04, 0.045], [0, 1.03, 0.585], IRON);
   return bake(b);
 }
@@ -313,7 +316,7 @@ export class PropKit {
   readonly hangingHead = hangingHead();
   readonly lens = new THREE.CircleGeometry(0.115, 16);
   readonly namePost = namePost();
-  readonly balcony = balcony();
+  readonly balcony: THREE.BufferGeometry;
   readonly balconyRailing = balconyRailing();
   readonly pool = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
   readonly trees = [tree(false), tree(true)] as const;
@@ -331,7 +334,8 @@ export class PropKit {
 
   private readonly wind = { uTime: { value: 0 } };
 
-  constructor() {
+  constructor(lean = false) {
+    this.balcony = balcony(lean);
     // Deep summer greens: plane trees and holm oaks, not a lawn.
     this.leaves = ([[72, 94, 40], [46, 70, 40]] as const).map((green) =>
       patched(new THREE.MeshStandardMaterial({ map: leafTexture(green), vertexColors: true, alphaTest: 0.42, side: THREE.DoubleSide, roughness: 0.82 }), {

@@ -46,6 +46,33 @@ export function drawsLongShadows(eye: THREE.Camera): boolean {
   return (eye as THREE.OrthographicCamera).right > SHADOW.nearM;
 }
 
+/**
+ * Keep a thing out of the long shadows: it moves, and would leave its shadow behind, or it is too slight to throw one
+ * that anybody could make out from a street away. It still throws a crisp one nearby.
+ */
+export function shortShadowsOnly(mesh: THREE.Mesh): void {
+  if (mesh instanceof THREE.InstancedMesh) {
+    let shown = 0;
+    mesh.onBeforeShadow = (_renderer, _object, _camera, eye) => {
+      shown = mesh.count;
+      if (drawsLongShadows(eye)) mesh.count = 0;
+    };
+    mesh.onAfterShadow = () => {
+      mesh.count = shown;
+    };
+    return;
+  }
+  // The geometry may be shared, so it is put back the moment the pass has gone by. Less than nothing to draw is skipped outright.
+  let range = { start: 0, count: Infinity };
+  mesh.onBeforeShadow = (_renderer, _object, _camera, eye) => {
+    range = { ...mesh.geometry.drawRange };
+    if (drawsLongShadows(eye)) mesh.geometry.setDrawRange(0, -1);
+  };
+  mesh.onAfterShadow = () => {
+    mesh.geometry.setDrawRange(range.start, range.count);
+  };
+}
+
 /** One sun, two shadow maps: crisp around the player, coarse to the end of the street. */
 function shareSunBetweenCascades(): void {
   const chunk = THREE.ShaderChunk.lights_fragment_begin;
