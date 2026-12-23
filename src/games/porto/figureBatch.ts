@@ -8,7 +8,7 @@ import { patched } from './pbrMaterials';
 import { BONE_COUNT, BONE_FLOATS } from './rig';
 
 /** How the cloth is finished, beyond its dye. */
-export const STYLE = { plain: 0, stripes: 1, neon: 2, leather: 3 } as const;
+export const STYLE = { plain: 0, stripes: 1, neon: 2, leather: 3, police: 4 } as const;
 
 export interface Dyes {
   top: THREE.ColorRepresentation;
@@ -93,11 +93,15 @@ if (vStyle > 0.5 && vStyle < 1.5 && top && abs(vRest.x) < 0.2) {
     + smoothstep(0.011, 0.007, abs(abs(vRest.x) - 0.47 + (1.42 - vRest.y) * 0.9)) * step(0.23, abs(vRest.x)) : smoothstep(0.012, 0.008, abs(vRest.z + 0.012)) * step(0.1, abs(vRest.x)) * step(vRest.y, 0.86);
   figureGlow = (top && abs(vRest.y - 1.13) < 0.02 && abs(vRest.x) < 0.21 ? vec3(1.0, 0.57, 0.07) : vTrim) * min(1.0, hoop) * 1.6;
   worn *= 1.0 - min(1.0, hoop);
+} else if (vStyle > 3.5 && top && abs(vRest.x) < 0.19 && vRest.y > 0.98) {
+  // The yellow vest over the uniform, with its two silver bands.
+  float band = max(smoothstep(0.03, 0.024, abs(vRest.y - 1.08)), smoothstep(0.03, 0.024, abs(vRest.y - 1.24)));
+  worn = mix(vec3(0.62, 0.86, 0.06), vec3(0.72, 0.75, 0.78), band) * shade;
 }
 diffuseColor = vec4(worn, painted.a);`;
 
 const DYE_ROUGHNESS = /* glsl */ `
-float roughnessFactor = vRegion < 0.5 || (vRegion > 5.5 && vRegion < 6.5) ? 0.58 : vRegion > 2.5 && vRegion < 4.5 ? 0.5 : vStyle > 2.5 && vRegion < 1.5 ? 0.36 : roughness;`;
+float roughnessFactor = vRegion < 0.5 || (vRegion > 5.5 && vRegion < 6.5) ? 0.58 : vRegion > 2.5 && vRegion < 4.5 ? 0.5 : vStyle > 2.5 && vStyle < 3.5 && vRegion < 1.5 ? 0.36 : roughness;`;
 
 export class FigureBatch {
   readonly mesh: THREE.InstancedMesh;

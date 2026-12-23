@@ -17,6 +17,7 @@ import { Effects, HeistBeacons, Skidmarks } from './effects';
 import { strideOver } from './gait';
 import { METERS_PER_DEG_LAT, METERS_PER_DEG_LNG, clamp, travel, type GeoScooterState } from './geoPhysics';
 import { disposeTree } from './geometry';
+import { isOfficer } from './officers';
 import { buildLandmarks, type PlacedLandmark } from './landmarkMesh';
 import type { CitySink } from './osmTileStream';
 import { CityMaterials } from './pbrMaterials';
@@ -516,7 +517,7 @@ export class WorldScene implements CitySink {
       }
       run.stride += strideOver(Math.abs(pose.distanceM - run.ranM), Math.abs(pose.speedMs));
       run.ranM = pose.distanceM;
-      return { id: -1e6 - id, seed: ((id * 0.7548776662) % 1 + 1) % 1, at: [pose.lng, pose.lat], elevationM: pose.elevationM, headingDeg: pose.bearingDeg, stride: run.stride, speedMs: Math.abs(pose.speedMs) };
+      return { id: -1e6 - id, uniform: isOfficer(id), seed: ((id * 0.7548776662) % 1 + 1) % 1, at: [pose.lng, pose.lat], elevationM: pose.elevationM, headingDeg: pose.bearingDeg, stride: run.stride, speedMs: Math.abs(pose.speedMs) };
     });
     for (const id of this.fleers.keys()) if (!seen.has(id)) this.fleers.delete(id);
     return bodies;

@@ -338,6 +338,24 @@ export function helmetFit({ eyes, halfWidthM, frontM, backM }: Figure['head']): 
   return { at: new THREE.Vector3(0, eyes[1] - 0.002, (frontM + backM) / 2 - 0.008), scale: (halfWidthM + 0.04) / 0.118 };
 }
 
+/** A policeman's navy cap, cut for one head, with the wearer's eyes at the origin. */
+export function policeCap(head: Figure['head']): THREE.BufferGeometry {
+  const b = new GeoBatch();
+  const brow = head.frontM - 0.03;
+  const deep = (brow - head.backM) / 2;
+  const midZ = (brow + head.backM) / 2 - head.eyes[2];
+  capOn(b, { rim: head.topM - head.eyes[1] - 0.076, wide: head.halfWidthM, deep, midZ }, '#18223c', '#18223c');
+  b.box('cloth', [0.05, 0.026, 0.008], [0, head.topM - head.eyes[1] - 0.036, midZ + deep + 0.006], '#e8e6df');
+  return (b.build({ cloth: PLACEHOLDER }).children[0] as THREE.Mesh).geometry;
+}
+
+/** Over the hair, pulled down at the back. */
+function capOn(b: GeoBatch, { rim, wide, deep, midZ }: { rim: number; wide: number; deep: number; midZ: number }, dye: string, button: string): void {
+  b.add('cloth', new THREE.SphereGeometry(1, 24, 10, 0, Math.PI * 2, 0, Math.PI * 0.5).scale(wide + 0.012, 0.102, deep + 0.02), [0, rim, midZ - 0.004], dye, [-0.13, 0, 0]);
+  b.add('cloth', peak(wide + 0.004).translate(0, rim + 0.014, midZ + deep * 0.8), HERE, shade(dye, 0.75));
+  b.add('cloth', ellipsoid(0.009, 0.006, 0.009, 8), [0, rim + 0.101, midZ - 0.018], button);
+}
+
 /** Made to measure, with the wearer's eyes at the origin. */
 function headgearFor(headgear: HeadgearId, top: string, outfit: Outfit, head: Figure['head']): THREE.Group | null {
   if (headgear === 'none') return null;
@@ -352,11 +370,7 @@ function headgearFor(headgear: HeadgearId, top: string, outfit: Outfit, head: Fi
   const gap = head.eyeGapM;
   switch (headgear) {
     case 'cap': {
-      // Over the hair, pulled down at the back.
-      const rim = crown - 0.076;
-      b.add('cloth', new THREE.SphereGeometry(1, 24, 10, 0, Math.PI * 2, 0, Math.PI * 0.5).scale(wide + 0.012, 0.102, deep + 0.02), [0, rim, midZ - 0.004], top, [-0.13, 0, 0]);
-      b.add('cloth', peak(wide + 0.004).translate(0, rim + 0.014, midZ + deep * 0.8), HERE, shade(top, 0.75));
-      b.add('cloth', ellipsoid(0.009, 0.006, 0.009, 8), [0, rim + 0.101, midZ - 0.018], outfit.trim);
+      capOn(b, { rim: crown - 0.076, wide, deep, midZ }, top, outfit.trim);
       break;
     }
     case 'helmet': {

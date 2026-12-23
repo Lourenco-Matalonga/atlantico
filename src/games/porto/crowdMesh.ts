@@ -4,9 +4,9 @@
  * lighter cut of the same figure stands in, and the change is made while it is too small to see.
  */
 import * as THREE from 'three';
-import { helmetFit, helmetGeometry, seatedPose, type Stance } from './characterMesh';
+import { helmetFit, helmetGeometry, policeCap, seatedPose, type Stance } from './characterMesh';
 import { halo } from './decals';
-import { FigureBatch, POSE_FLOATS, type Dyes } from './figureBatch';
+import { FigureBatch, POSE_FLOATS, STYLE, type Dyes } from './figureBatch';
 import { BODY, tumblePose, walkPose } from './gait';
 import { clamp } from './geoPhysics';
 import { CAST, type Figure, type People } from './people';
@@ -50,6 +50,9 @@ const TIERS: Record<Tier, { figures: number; nearM: number; farShadows: boolean 
   medium: { figures: 8, nearM: 13, farShadows: false },
   low: { figures: 6, nearM: 8, farShadows: false },
 };
+/** Who puts the uniform on, and how many can wear it at once. */
+const POLICE_FIGURE = 'ped-m1';
+const POLICE = 6;
 /** A figure changes cut this far either side of the line, so that nobody standing on it flickers. */
 const LOD_SLACK_M = 1.5;
 
@@ -58,6 +61,8 @@ export interface CrowdBody {
   readonly id: number;
   /** 0..1: who they are, what they wear and how they are built. */
   readonly seed: number;
+  /** The police: navy, a yellow vest and a cap, so that nobody takes them for a passer-by. */
+  readonly uniform?: boolean;
   at: LngLat;
   elevationM: number;
   headingDeg: number;
@@ -96,6 +101,8 @@ export class CrowdMesh {
   readonly mesh = new THREE.Group();
   private readonly shades: THREE.InstancedMesh;
   private readonly helmets: THREE.InstancedMesh;
+  /** Cut once the head it goes on has arrived. */
+  private caps: THREE.InstancedMesh | null = null;
   private readonly troupes = new Map<string, Troupe>();
   private readonly cast: readonly string[];
   private readonly tier: (typeof TIERS)[Tier];
@@ -132,16 +139,18 @@ export class CrowdMesh {
     for (const troupe of this.troupes.values()) troupe.counts[0] = troupe.counts[1] = 0;
     let shaded = 0;
     let helmeted = 0;
+    let capped = 0;
     const seen = new Set<number>();
 
     for (const walker of walkers) {
-      const troupe = this.troupeOf(walker.seed);
+      const uniform = walker.uniform === true;
+      const troupe = uniform ? this.troupe(POLICE_FIGURE) : this.troupeOf(walker.seed);
       if (!troupe) continue;
       const { skeleton } = troupe.figure;
       const { tall, wide } = buildOf(walker.seed);
       place(walker.at, walker.elevationM, dummy.position);
       const lod = this.cut(walker.id, dummy.position.distanceTo(eye), seen);
-      const slot = this.slot(troupe, lod, walker.id, walker.seed);
+      const slot = this.slot(troupe, lod, walker.id, walker.seed, uniform ? 'cap' : null);
       if (slot < 0) continue;
       const batch = troupe.batches[lod];
       dummy.rotation.set(0, Math.PI - walker.headingDeg * DEG, 0, 'YXZ');
@@ -165,6 +174,16 @@ export class CrowdMesh {
         skeleton.pose(rigPose(joints, -joints.lean * 0.7, 0.03 * (1 - clamp(walker.speedMs, 0, 1))), batch.poses, slot * POSE_FLOATS);
       }
       batch.mesh.setMatrixAt(slot, dummy.matrix);
+      if (uniform && capped < POLICE) {
+        const { head } = troupe.figure;
+        this.caps ??= this.makeCaps(head);
+        this.matrix.copy(dummy.matrix);
+        skeleton.attach(BONE.head, dummy, spot.set(0, head.eyes[1], head.eyes[2]), IDENTITY);
+        dummy.scale.setScalar(1);
+        dummy.updateMatrix();
+        this.caps.setMatrixAt(capped, dummy.matrix.premultiply(this.matrix));
+        capped += 1;
+      }
     }
 
     for (const rider of riders) {
@@ -176,7 +195,7 @@ export class CrowdMesh {
       const [x, y, z] = rider.seat;
       this.matrix.makeTranslation(x, y - skeleton.legs.hipM, z).premultiply(rider.saddle.matrixWorld);
       const lod = this.cut(rider.id, spot.setFromMatrixPosition(this.matrix).distanceTo(eye), seen);
-      const slot = this.slot(troupe, lod, rider.id, rider.seed, true);
+      const slot = this.slot(troupe, lod, rider.id, rider.seed, 'helmet');
       if (slot < 0) continue;
       const batch = troupe.batches[lod];
       skeleton.pose(seatedPose(rider.stance, rider.steer, skeleton), batch.poses, slot * POSE_FLOATS);
@@ -198,6 +217,11 @@ export class CrowdMesh {
     shades.count = shaded;
     shades.visible = shaded > 0;
     shades.instanceMatrix.needsUpdate = true;
+    if (this.caps) {
+      this.caps.count = capped;
+      this.caps.visible = capped > 0;
+      this.caps.instanceMatrix.needsUpdate = true;
+    }
     helmets.count = helmeted;
     helmets.visible = helmeted > 0;
     helmets.instanceMatrix.needsUpdate = true;
@@ -207,7 +231,7 @@ export class CrowdMesh {
   dispose(): void {
     for (const { batches } of this.troupes.values()) for (const batch of batches) batch.dispose();
     this.troupes.clear();
-    for (const mesh of [this.shades, this.helmets]) {
+    for (const mesh of [this.shades, this.helmets, ...(this.caps ? [this.caps] : [])]) {
       mesh.geometry.dispose();
       const material = mesh.material as THREE.MeshBasicMaterial;
       material.map?.dispose();
@@ -219,7 +243,10 @@ export class CrowdMesh {
   /** Whose figure somebody is, once it has arrived. */
   private troupeOf(seed: number): Troupe | null {
     const id = this.cast[Math.floor(((seed * 7919.31) % 1) * this.cast.length)];
-    if (id === undefined) return null;
+    return id === undefined ? null : this.troupe(id);
+  }
+
+  private troupe(id: string): Troupe | null {
     let troupe = this.troupes.get(id);
     if (!troupe) {
       const figure = this.people.get(id);
@@ -233,6 +260,14 @@ export class CrowdMesh {
     return troupe;
   }
 
+  private makeCaps(head: Figure['head']): THREE.InstancedMesh {
+    const caps = new THREE.InstancedMesh(policeCap(head), new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.88 }), POLICE);
+    caps.frustumCulled = false;
+    caps.castShadow = true;
+    this.mesh.add(caps);
+    return caps;
+  }
+
   /** 0 for the full cut, 1 for the light one. */
   private cut(id: number, awayM: number, seen: Set<number>): 0 | 1 {
     seen.add(id);
@@ -242,19 +277,22 @@ export class CrowdMesh {
     return near ? 0 : 1;
   }
 
-  private slot(troupe: Troupe, lod: 0 | 1, id: number, seed: number, helmeted = false): number {
+  private slot(troupe: Troupe, lod: 0 | 1, id: number, seed: number, hat: 'helmet' | 'cap' | null = null): number {
     const slot = troupe.counts[lod];
     if (slot >= troupe.batches[lod].size) return -1;
     troupe.counts[lod] = slot + 1;
     if (troupe.worn[lod][slot] !== id) {
       troupe.worn[lod][slot] = id;
-      troupe.batches[lod].dress(slot, { ...dyesOf(seed, troupe.figure), hatM: helmeted ? 0.01 : 0 });
+      const { head } = troupe.figure;
+      const dyes = dyesOf(seed, troupe.figure);
+      troupe.batches[lod].dress(slot, hat === 'cap' ? { ...dyes, ...UNIFORM, hatM: head.topM - 0.07, hatAtM: (head.frontM + head.backM) / 2 } : { ...dyes, hatM: hat ? 0.01 : 0 });
     }
     return slot;
   }
 }
 
 const IDENTITY = new THREE.Quaternion();
+const UNIFORM = { top: '#1c2745', bottom: '#161d30', trim: '#e8e6df', shoes: '#24242a', style: STYLE.police } as const;
 
 const pick = (list: readonly string[], seed: number, salt: number): string => list[Math.floor(((seed * salt) % 1) * list.length)]!;
 

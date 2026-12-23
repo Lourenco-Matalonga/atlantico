@@ -22,9 +22,11 @@ const EYES_M = 55;
 /** Out of the way of a bumper: this far, and winded for this long. */
 const DIVE_M = 1.2;
 const DIVE_S = 2.6;
-/** Kept apart from everybody else's numbers. Whole dozens and one: the darkest suit in the wardrobe. */
+/** Kept apart from everybody else's numbers. */
 const FIRST_ID = 6_000_001;
 const ID_STEP = 6;
+/** Is this number, among people on foot, somebody in uniform? */
+export const isOfficer = (id: number): boolean => id >= FIRST_ID;
 
 export interface Officer {
   id: number;
