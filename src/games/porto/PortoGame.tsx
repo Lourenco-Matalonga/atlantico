@@ -5,8 +5,8 @@ import { GameShell, GameStage, HudPill, type ControlsHelp } from '../../shared/c
 import { isTouchDevice } from '../../shared/quality';
 import { PORTO_LANDMARK_COUNT, type GameComponentProps } from '../../shared/types';
 import { CitySheet, type CityTab } from './CitySheet';
-import { ArrivalPlate, HintLine, JobLine, MapNote } from './Guidance';
-import { PortoEngine, type PortoArrival, type PortoControls, type PortoNotice, type PortoSession } from './PortoEngine';
+import { ArrivalPlate, HintLine, JobLine, MapNote, VerdictScreen } from './Guidance';
+import { PortoEngine, type PortoArrival, type PortoControls, type PortoNotice, type PortoSession, type PortoVerdict } from './PortoEngine';
 import { Minimap } from './Minimap';
 import { GEAR_ICONS, GearBar, Notice, PhoneMenu, Prompts, Sights, StatusCorner, Telemetry, type PhoneItem } from './SandboxHud';
 import { TouchPad } from './TouchPad';
@@ -74,6 +74,7 @@ const FIRST_FRAME: PortoHudSnapshot = {
   district: 'Ribeira',
   street: null,
   held: false,
+  veiled: true,
   boosting: false,
   discovered: [],
   mode: 'drive',
@@ -104,6 +105,8 @@ const FIRST_FRAME: PortoHudSnapshot = {
 };
 
 const NOTICE_MS = 2600;
+/** As long as its animation. */
+const VERDICT_MS = 3400;
 /** The plate with the street's name stays this long, and takes this long to go. */
 const PLATE_MS = 4400;
 const PLATE_FADE_MS = 500;
@@ -157,6 +160,7 @@ export function PortoGame(props: GameComponentProps) {
     return restoreHoldings({ vehicles, tried: triedVehicles, outfits, home, garage }, restoreLook(progress.porto).outfit, returning);
   });
   const [arrival, setArrival] = useState<{ card: PortoArrival; id: number; leaving: boolean } | null>(null);
+  const [verdict, setVerdict] = useState<{ card: PortoVerdict; id: number } | null>(null);
   const [hint, setHint] = useState<Hint | null>(null);
   const [notice, setNotice] = useState<(PortoNotice & { id: number }) | null>(null);
   /** Bumped when the browser drops the WebGL context, to rebuild the city in place. */
@@ -228,6 +232,7 @@ export function PortoGame(props: GameComponentProps) {
         onCash: (cashEur) => latest.current.onUpdateProgress((prev) => ({ ...prev, porto: { ...prev.porto, cashEur } })),
         onNotice: (next) => setNotice((last) => ({ ...next, id: (last?.id ?? 0) + 1 })),
         onArrive: (card) => setArrival((last) => ({ card, id: (last?.id ?? 0) + 1, leaving: false })),
+        onVerdict: (card) => setVerdict((last) => ({ card, id: (last?.id ?? 0) + 1 })),
         onHoldings: keepHoldings,
         onDeliveries: (deliveries) => latest.current.onUpdateProgress((prev) => ({ ...prev, porto: { ...prev.porto, deliveries } })),
         onContextLost: () => setGeneration((n) => n + 1),
@@ -262,6 +267,12 @@ export function PortoGame(props: GameComponentProps) {
     const timer = window.setTimeout(() => setNotice(null), NOTICE_MS);
     return () => window.clearTimeout(timer);
   }, [notice]);
+
+  useEffect(() => {
+    if (!verdict) return;
+    const timer = window.setTimeout(() => setVerdict(null), VERDICT_MS);
+    return () => window.clearTimeout(timer);
+  }, [verdict]);
 
   useEffect(() => {
     if (!arrival) return;
@@ -572,6 +583,7 @@ export function PortoGame(props: GameComponentProps) {
       )}
 
       <MapNote hud={hud} />
+      {verdict && <VerdictScreen key={verdict.id} verdict={verdict.card} />}
       <PhoneMenu open={phoneOpen && hud.phase !== 'intro'} items={apps} keys={!touch} onClose={() => setPhoneOpen(false)} />
 
       {riding && (

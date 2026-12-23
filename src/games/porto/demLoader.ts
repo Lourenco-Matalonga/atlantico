@@ -89,18 +89,63 @@ const QUAY_REACH_M = 45;
 const QUAY_M = 5;
 
 /** The waterside streets climb gently for this far; then come the cliffs. */
-const BANK_M = 60;
+const BANK_M = 40;
+/** East of the upper bridge no low town lies between the river road and the cliff: Fontainhas looks straight down on it. */
+const SHEER_BANK_M = 5;
+const SHEER_CLIFF_GRADE = 3;
+const [LOW_TOWN_LNG, SHEER_LNG] = [-8.6112, -8.6096];
+
+/** How sheer the banks are at a longitude: 0 in the low town, 1 below the cliffs. */
+export function sheerness(lng: number): number {
+  return clamp((lng - LOW_TOWN_LNG) / (SHEER_LNG - LOW_TOWN_LNG), 0, 1);
+}
 const BANK_GRADE = 0.2;
-const CLIFF_GRADE = 0.5;
+const CLIFF_GRADE = 1.2;
 
 /**
  * The highest ground believable this far from the water. Porto stands on cliffs, and any blur wide
  * enough to flatten its roofs also spills those cliffs over the quays at their feet. This keeps the
  * waterfront down at the water, and the slope the blur made of the cliff behind the streets there.
  */
-export function bankCeiling(fromWaterM: number): number {
+export function bankCeiling(fromWaterM: number, sheer = 0): number {
   const inland = Math.max(0, fromWaterM - QUAY_REACH_M);
-  return QUAY_M + BANK_GRADE * Math.min(BANK_M, inland) + CLIFF_GRADE * Math.max(0, inland - BANK_M);
+  const bankM = BANK_M + (SHEER_BANK_M - BANK_M) * sheer;
+  return QUAY_M + BANK_GRADE * Math.min(bankM, inland) + (CLIFF_GRADE + (SHEER_CLIFF_GRADE - CLIFF_GRADE) * sheer) * Math.max(0, inland - bankM);
+}
+
+/**
+ * The floor of the buried Rio da Vila, up from Praça da Ribeira by Rua de São João and Mouzinho da Silveira.
+ * Its houses stand wall to wall across the whole valley, so the radar never saw the bottom of it and has
+ * those streets twenty metres up. Heights as the streets climb them, to where the data is right again.
+ */
+const VALLEY: readonly (readonly [lng: number, lat: number, levelM: number])[] = [
+  [-8.61295, 41.1406, 6.5],
+  [-8.61316, 41.14091, 8.5],
+  [-8.61344, 41.14142, 16],
+  [-8.61415, 41.14274, 31],
+  [-8.61316, 41.14352, 47],
+  [-8.61252, 41.14397, 56],
+  [-8.61191, 41.14442, 64],
+];
+/** Level this far either side of the floor, then gently up as far as the side streets go, then the hills. */
+const VALLEY_FLOOR_M = 10;
+const VALLEY_SIDE_M = 70;
+const VALLEY_REACH_M = 160;
+
+/** The highest ground believable beside that valley; Infinity away from it. */
+export function valleyCeiling(lng: number, lat: number): number {
+  let lowest = Infinity;
+  for (let i = 1; i < VALLEY.length; i += 1) {
+    const [a, b] = [VALLEY[i - 1]!, VALLEY[i]!];
+    const [dx, dy] = [(b[0] - a[0]) * METERS_PER_DEG_LNG, (b[1] - a[1]) * METERS_PER_DEG_LAT];
+    const [px, py] = [(lng - a[0]) * METERS_PER_DEG_LNG, (lat - a[1]) * METERS_PER_DEG_LAT];
+    const t = clamp((px * dx + py * dy) / (dx * dx + dy * dy), 0, 1);
+    const off = Math.hypot(px - dx * t, py - dy * t);
+    if (off > VALLEY_REACH_M) continue;
+    const side = Math.max(0, off - VALLEY_FLOOR_M);
+    lowest = Math.min(lowest, a[2] + (b[2] - a[2]) * t + BANK_GRADE * Math.min(side, VALLEY_SIDE_M) + CLIFF_GRADE * Math.max(0, side - VALLEY_SIDE_M));
+  }
+  return lowest;
 }
 
 /** The lower of two heights, with the corner between them rounded off. */
@@ -158,9 +203,10 @@ function extreme(values: Float32Array, side: number, reach: number, step: number
  * melts what steps remain.
  *
  * @param raw heights at pixel centres, `(size + 2 × BARE_EARTH_MARGIN)²`
+ * @param sheerAt how sheer the banks are, by column of corners
  * @returns heights at the `(size + 1)²` pixel corners in the middle
  */
-export function bareEarth(raw: Float32Array, size: number): Float32Array {
+export function bareEarth(raw: Float32Array, size: number, sheerAt: (column: number) => number = () => 0): Float32Array {
   const side = size + 2 * BARE_EARTH_MARGIN;
   // The sea floor and the river bed are not ground anyone stands on, and must not drag the quays down.
   let ground: Float32Array = raw.map((height) => Math.max(LAND_FLOOR_M, height));
@@ -185,7 +231,7 @@ export function bareEarth(raw: Float32Array, size: number): Float32Array {
       const at = (BARE_EARTH_MARGIN + j) * across + i;
       let sum = 0;
       for (let k = 0; k < BLUR_PX; k += 1) sum += BLUR[k]! * (rows[at + k * across]! + rows[at - (1 + k) * across]!);
-      out[j * across + i] = Math.max(LAND_FLOOR_M, gentleMin(sum, bankCeiling(Math.sqrt(water[j * across + i]!) * PIXEL_M), 6));
+      out[j * across + i] = Math.max(LAND_FLOOR_M, gentleMin(sum, bankCeiling(Math.sqrt(water[j * across + i]!) * PIXEL_M, sheerAt(i)), 6));
     }
   }
   return out;
@@ -279,11 +325,12 @@ export class DemLoader {
     const side = SQUARE + 2 * BARE_EARTH_MARGIN;
     const raw = new Float32Array(side * side);
     for (let j = 0; j < side; j += 1) for (let i = 0; i < side; i += 1) raw[j * side + i] = this.pixel(left - BARE_EARTH_MARGIN + i, top - BARE_EARTH_MARGIN + j, left, top);
-    const corners = bareEarth(raw, SQUARE);
+    const corners = bareEarth(raw, SQUARE, (i) => sheerness(demPixelToLngLat(left + i, top)[0]));
     for (let j = 0; j <= SQUARE; j += 1) {
       for (let i = 0; i <= SQUARE; i += 1) {
         const at = j * (SQUARE + 1) + i;
-        corners[at] = levelAtAbutments(...demPixelToLngLat(left + i, top + j), corners[at]!);
+        const here = demPixelToLngLat(left + i, top + j);
+        corners[at] = levelAtAbutments(...here, gentleMin(corners[at]!, valleyCeiling(...here), 2));
       }
     }
     const square = { corners, final, tiles: this.arrivals };

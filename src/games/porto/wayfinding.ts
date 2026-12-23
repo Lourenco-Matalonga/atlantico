@@ -1,5 +1,7 @@
 /** The way to a job, as marks along the road: where they lie does not depend on where the player is, so they never crawl. */
+import { upperDeckUnder, type BridgeDeck } from './bridges';
 import { bearingBetween, metersBetween, travel } from './geoPhysics';
+import type { RoadNetwork } from './roads';
 import type { LngLat } from './types';
 
 export interface TrailMark {
@@ -7,6 +9,31 @@ export interface TrailMark {
   bearingDeg: number;
   /** Metres to it along the way. */
   aheadM: number;
+}
+
+const lengthOf = (path: readonly LngLat[]): number => path.reduce((sum, point, i) => (i === 0 ? 0 : sum + metersBetween(path[i - 1]!, point)), 0);
+
+/**
+ * The way along the streets between two people or places, by the ends of the upper deck for whoever is on it: straight
+ * down is not a way.
+ * @param fromM height above the sea of whoever sets off
+ * @param toM and of where they are going, when that may be up there too
+ */
+export function wayAlong(roads: Pick<RoadNetwork, 'route'>, from: LngLat, fromM: number, to: LngLat, headingDeg: number, toM = -Infinity): LngLat[] | null {
+  const [here, there] = [upperDeckUnder(from, fromM), upperDeckUnder(to, toM)];
+  if (here && here === there) return [to];
+  if (!here && !there) return roads.route(from, to, headingDeg);
+  const ends = (deck: BridgeDeck | null): (LngLat | null)[] => (deck ? [deck.from, deck.to] : [null]);
+  let best: LngLat[] | null = null;
+  for (const off of ends(here)) {
+    for (const on of ends(there)) {
+      const streets = roads.route(off ?? from, on ?? to, off ? bearingBetween(from, off) : headingDeg);
+      if (!streets) continue;
+      const path = [...(off ? [off] : []), ...streets, ...(on ? [to] : [])];
+      if (!best || lengthOf([from, ...path]) < lengthOf([from, ...best])) best = path;
+    }
+  }
+  return best;
 }
 
 export const MARK_EVERY_M = 11;

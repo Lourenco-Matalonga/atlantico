@@ -127,6 +127,8 @@ export interface PortoHudSnapshot extends SandboxHud {
   street: string | null;
   /** Everything stands still until there is ground to stand on. */
   held: boolean;
+  /** Haze over the view: there is no street behind it yet. */
+  veiled: boolean;
   boosting: boolean;
   discovered: readonly PortoLandmarkId[];
 }

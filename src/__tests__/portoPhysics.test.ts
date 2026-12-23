@@ -3,7 +3,7 @@ import { BRIDGES, deckHeight, deckOver, keepOnDeck, rideSurface } from '../games
 import { RideCameraRig, blendPose, dragDrone, eyeOf, type CameraPose, type Subject } from '../games/porto/cameraRig';
 import { belowDeck } from '../games/porto/houses';
 import { HeightPatch, type Ground, type LocalHouse, type LocalStreet, type Point } from '../games/porto/localTile';
-import { BARE_EARTH_MARGIN, DEM_TILE_PX, DemLoader, LAND_FLOOR_M, bareEarth, bilinear, decodeTerrarium, lngLatToDemPixel } from '../games/porto/demLoader';
+import { BARE_EARTH_MARGIN, DEM_TILE_PX, DemLoader, LAND_FLOOR_M, bankCeiling, bareEarth, bilinear, decodeTerrarium, lngLatToDemPixel, sheerness, valleyCeiling } from '../games/porto/demLoader';
 import { SHOULDER_M, gradeGround, gradeStreets } from '../games/porto/grading';
 import {
   PORTO_BOUNDS,
@@ -751,6 +751,29 @@ describe('find my street', () => {
   });
 });
 
+describe('the banks of the Douro', () => {
+  it('are a cliff under Fontainhas and a low town at Ribeira', () => {
+    const [fontainhas, ribeira] = [sheerness(-8.603), sheerness(-8.6131)];
+    expect([fontainhas, ribeira]).toEqual([1, 0]);
+    // The river road lies low under both; a hundred metres from the water one side is up on its cliff already.
+    for (const sheer of [0, 1]) expect(bankCeiling(40, sheer)).toBeLessThan(6);
+    expect(bankCeiling(85, ribeira)).toBeLessThan(15);
+    expect(bankCeiling(85, fontainhas)).toBeGreaterThan(60);
+  });
+
+  it('let Rua de São João climb from the river to Largo de São Domingos without a wall in it', () => {
+    const climb: [number, number][] = [[-8.61316, 41.14091], [-8.61344, 41.14142], [-8.61397, 41.1424], [-8.61415, 41.14274]];
+    const levels = climb.map((at) => valleyCeiling(...at));
+    levels.slice(1).forEach((level, i) => {
+      const [a, b] = [climb[i]!, climb[i + 1]!];
+      const run = Math.hypot((b[0] - a[0]) * 83_830, (b[1] - a[1]) * 111_132);
+      expect(level).toBeGreaterThan(levels[i]!);
+      expect((level - levels[i]!) / run).toBeLessThan(0.16);
+    });
+    expect(valleyCeiling(-8.6055, 41.147)).toBe(Infinity);
+  });
+});
+
 describe('streets on a hillside', () => {
   /** Falls 18 % to the east and 9 % to the south, with roof-sized bumps left in it. */
   const hillside: Ground = { at: (x, z) => 90 - x * 0.18 - z * 0.09 + Math.sin(x / 9) * 0.8 + Math.cos(z / 11) * 0.8, normal: () => [0, 1, 0] };
@@ -788,6 +811,22 @@ describe('streets on a hillside', () => {
       return Math.max(...corners) - Math.min(...corners);
     };
     expect(spread(ground)).toBeLessThan(spread(hillside) * 0.6);
+  });
+
+  it('meet at one height where the map forgot to join them', () => {
+    // A lane runs into the side of a steep street between two of its points, as at Largo do Actor Dias.
+    const { profiles, ground } = graded([street([[-40, 100], [240, 100]], 3), street([[103, 101], [103, 240]], 3)]);
+    const levelOn = (id: number, x: number, z: number): number => profiles[id]!.levels[profiles[id]!.points.findIndex((p) => p[0] === x && p[1] === z)]!;
+    expect(levelOn(0, 103, 101)).toBe(levelOn(1, 103, 101));
+    for (let z = 100; z < 130; z += 3) expect(Math.abs(ground.at(103, z + 3) - ground.at(103, z)) / 3).toBeLessThan(0.2);
+  });
+
+  it('do not fold where two of them run side by side', () => {
+    // Two carriageways that overlap, one of which starts off well below the other.
+    const steep: Ground = { at: (x, z) => 60 - x * 0.1 - z * 0.6, normal: () => [0, 1, 0] };
+    const pair = [street([[-40, 98], [240, 98]], 3), street([[-40, 102.5], [240, 102.5]], 3)];
+    const ground = gradeGround(pair, gradeStreets(pair, steep, { x0: -500, z0: -500, x1: 700, z1: 700 }), rect, 160, steep);
+    for (let x = 20; x < 180; x += 20) expect(Math.abs(ground.at(x, 98) - ground.at(x, 102.5))).toBeLessThan(1);
   });
 
   it('give way to the open hill within the shoulder', () => {

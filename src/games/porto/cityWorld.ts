@@ -22,6 +22,13 @@ const EASE_BACK_M = 0.08;
 /** Higher than this above the river bed there is still air under one's feet. */
 const AFLOAT_M = 3;
 
+/** Ground that rises more than this for every metre is a rock face or a retaining wall: nobody walks or drives up it. */
+const SCARP_GRADE = 0.9;
+/** Rises are measured over this far, so that a kerb is none. */
+const SCARP_STEP_M = 1.2;
+/** Unless a street climbs it: Porto has a few that nearly do. */
+const STREET_REACH_M = 4;
+
 type City = Pick<CityStream, 'surface' | 'walls' | 'water' | 'roads' | 'spans'>;
 
 export class CityWorld {
@@ -54,7 +61,9 @@ export class CityWorld {
     const barred = keepOffDeck(from, to, elevationM, clearanceM);
     const kerb = barred && (barred.lipM > SLIP_LIP_M || !this.city.roads.nearest(from, SLIP_LANE_M)) ? barred : null;
     const above = this.aboveGround(from, elevationM);
-    const past = this.city.walls.slide(from, kerb?.at ?? to, above, clearanceM);
+    const scarp = above < SCARP_STEP_M ? this.belowScarp(from, kerb?.at ?? to) : null;
+    const slid = this.city.walls.slide(from, scarp?.at ?? kerb?.at ?? to, above, clearanceM);
+    const past: SlideResult = scarp ? { ...slid, kept: slid.kept * scarp.kept, hit: slid.hit ?? scarp.hit } : slid;
     const held = (free: SlideResult): SlideResult => (kerb ? { ...free, kept: free.kept * kerb.kept, hit: free.hit ?? kerb.hit } : free);
     // Onto the end of a great bridge, at its own height: the deck takes over from the shore.
     if (onAnyDeck(past.at, elevationM)) return held(past);
@@ -70,6 +79,26 @@ export class CityWorld {
     const dry = this.city.water.slide(from, past.at, above, clearanceM);
     return held(dry.kept < past.kept ? dry : { ...past, at: dry.at });
   };
+
+  /** A move up a rock face loses its climb and slides along the foot of it. Null when there is none. */
+  private belowScarp(from: LngLat, to: LngLat): SlideResult | null {
+    const { surface, roads } = this.city;
+    const [east, north] = [(to[0] - from[0]) * METERS_PER_DEG_LNG, (to[1] - from[1]) * METERS_PER_DEG_LAT];
+    const wanted = Math.hypot(east, north);
+    const here = surface.at(from[0], from[1]);
+    if (here === null || wanted < 1e-6) return null;
+    const riseTo = (dx: number, dy: number): number => (surface.at(from[0] + dx / METERS_PER_DEG_LNG, from[1] + dy / METERS_PER_DEG_LAT) ?? here) - here;
+    const step = SCARP_STEP_M;
+    if (riseTo((east / wanted) * step, (north / wanted) * step) < SCARP_GRADE * step || onAnyDeck(from, here)) return null;
+    if (roads.nearest(from, STREET_REACH_M) && roads.nearest([from[0] + ((east / wanted) * step) / METERS_PER_DEG_LNG, from[1] + ((north / wanted) * step) / METERS_PER_DEG_LAT], STREET_REACH_M)) return null;
+    const [gx, gy] = [riseTo(step, 0) - riseTo(-step, 0), riseTo(0, step) - riseTo(0, -step)];
+    const steep = Math.hypot(gx, gy);
+    if (steep < 1e-6) return null;
+    const [ux, uy] = [gx / steep, gy / steep];
+    const climb = Math.max(0, east * ux + north * uy);
+    const [alongX, alongY] = [east - climb * ux, north - climb * uy];
+    return { at: [from[0] + alongX / METERS_PER_DEG_LNG, from[1] + alongY / METERS_PER_DEG_LAT], kept: Math.hypot(alongX, alongY) / wanted, hit: { kind: 'wall', normal: [-ux, -uy] } };
+  }
 
   /** Is whoever is here in the river, or about to be? Nobody is on a bridge, however far below it they are looking from. */
   readonly afloat = (at: LngLat, elevationM: number): boolean => {

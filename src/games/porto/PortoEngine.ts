@@ -36,7 +36,7 @@ import { aspectFor } from './signals';
 import type { SparkStyle } from './effects';
 import type { GearId, LightingMood, LngLat, Look, MapStatus, OutfitId, PortoHudSnapshot, PortoLandmarkId, PortoPhase, PortoPlaceId, RideCamera, VehicleId } from './types';
 import { clearOfVehicle, getVehicle, type MotorVoice } from './vehicles';
-import { remainder, trailAlong } from './wayfinding';
+import { remainder, trailAlong, wayAlong } from './wayfinding';
 import { positionOf, type World } from './world';
 import { WorldScene } from './worldScene';
 
@@ -98,6 +98,12 @@ export interface RadarData {
   timeS: number;
 }
 
+export interface PortoVerdict {
+  title: 'Busted' | 'Wasted';
+  /** What it cost. */
+  detail: string;
+}
+
 export interface PortoEngineEvents {
   onHud(snapshot: PortoHudSnapshot): void;
   onDiscover(id: PortoLandmarkId): void;
@@ -106,6 +112,8 @@ export interface PortoEngineEvents {
   onCash(totalEur: number): void;
   onNotice(notice: PortoNotice): void;
   onArrive(arrival: PortoArrival): void;
+  /** The end of a chase or a life: the whole screen stops for it. */
+  onVerdict(verdict: PortoVerdict): void;
   /** What the player owns, and how many deliveries they have made, changed: save them. */
   onHoldings(holdings: Holdings): void;
   onDeliveries(count: number): void;
@@ -229,6 +237,12 @@ interface Finger {
   mouse: boolean;
   /** Turning and tilting rather than dragging. */
   turning: boolean;
+}
+
+/** “Fine €300 · Loot seized €1,200”, or what there is to say when it cost nothing. */
+function costs(items: readonly (readonly [what: string, eur: number])[], free: string): string {
+  const paid = items.filter(([, eur]) => eur > 0).map(([what, eur]) => `${what} €${eur.toLocaleString('en-GB')}`);
+  return paid.length > 0 ? paid.join(' · ') : free;
 }
 
 export class PortoEngine {
@@ -622,7 +636,7 @@ export class PortoEngine {
     this.groundlessS = grounded || this.arriving ? 0 : this.groundlessS + dt;
     // Held here a moment, the run-up is spent: whoever would rather turn back can.
     if (this.groundlessS > PATIENCE_S && this.game.pose.speedMs !== 0) this.game.pose = { ...this.game.pose, speedMs: 0 };
-    if (!frozen && !this.arriving && grounded && dt > 0) {
+    if (!frozen && !this.arriving && !(riding && this.isVeiled) && grounded && dt > 0) {
       if (riding) this.simulate(dt);
       else this.game.stepAmbient(dt, this.world);
       const { traffic, police, car } = this.game;
@@ -712,7 +726,7 @@ export class PortoEngine {
     this.city.update(at, this.pose.distanceM < DETAIL_VISIBLE_M);
     // Said only when the map itself cannot be reached. However long this machine takes to build what arrived, that is loading.
     this.setStatus(nextMapStatus(this.status, { ready: this.city.isReady, failing: this.city.isFailing || this.dem.isFailing || (typeof navigator !== 'undefined' && navigator.onLine === false && !this.city.isReady), stalled: this.city.isStalled }));
-    if (!this.arriving && this.host.dataset.veil !== undefined && this.city.isBuilt(at, REVEAL_M)) {
+    if (!this.arriving && this.isVeiled && this.city.isBuilt(at, REVEAL_M)) {
       this.veil(false);
       this.sayWhere();
     }
@@ -751,7 +765,7 @@ export class PortoEngine {
     if (this.phase !== 'ride' || game.wanted.stars > 0) return null;
     const here = positionOf(game.pose);
     const way = (to: LngLat): LngLat[] | null => {
-      const route = this.city.roads.route(here, to, game.pose.bearingDeg);
+      const route = wayAlong(this.city.roads, here, game.pose.elevationM, to, game.pose.bearingDeg);
       return route && [here, ...route];
     };
     if (game.jobs?.target) return way(game.jobs.target);
@@ -951,7 +965,7 @@ export class PortoEngine {
         break;
       case 'wasted':
         soundEngine.playBusted();
-        this.events.onNotice({ text: event.lostEur > 0 ? `Wasted · lost €${event.lostEur.toLocaleString('en-GB')} of loot` : event.feeEur > 0 ? `Wasted · clinic -€${event.feeEur.toLocaleString('en-GB')}` : 'Wasted', tone: 'bad' });
+        this.events.onVerdict({ title: 'Wasted', detail: costs([['Clinic', event.feeEur], ['Loot lost', event.lostEur]], 'The clinic patched you up for free') });
         break;
       case 'stalled':
         effects.burst(event.emp ? 'emp' : 'metal', event.at, event.elevationM + 1.2, 1);
@@ -990,7 +1004,7 @@ export class PortoEngine {
       }
       case 'busted':
         soundEngine.playBusted();
-        this.events.onNotice({ text: event.lostEur > 0 ? `Busted · loot seized, -€${(event.fineEur + event.lostEur).toLocaleString('en-GB')}` : event.fineEur > 0 ? `Busted · -€${event.fineEur.toLocaleString('en-GB')}` : 'Busted', tone: 'bad' });
+        this.events.onVerdict({ title: 'Busted', detail: costs([['Fine', event.fineEur], ['Loot seized', event.lostEur]], 'Let off with a warning') });
         break;
       case 'splash':
         effects.burst('splash', event.at, event.elevationM + 0.3, event.strength);
@@ -1121,6 +1135,10 @@ export class PortoEngine {
     }
   }
 
+  private get isVeiled(): boolean {
+    return this.host.dataset.veil !== undefined;
+  }
+
   /** Haze over the view while there is nothing behind it yet. The HUD stays clear. */
   private veil(on: boolean): void {
     this.host.toggleAttribute('data-veil', on);
@@ -1128,7 +1146,7 @@ export class PortoEngine {
 
   /** The name of the street goes up with the street in view, however long this machine took to build it. */
   private sayWhere(): void {
-    if (!this.card || this.phase === 'intro' || this.host.dataset.veil !== undefined) return;
+    if (!this.card || this.phase === 'intro' || this.isVeiled) return;
     this.events.onArrive(this.card);
     this.card = null;
   }
@@ -1432,7 +1450,8 @@ export class PortoEngine {
       elevationM: Math.round(Math.max(0, riding ? pose.elevationM : this.pose.altitudeM)),
       district: getDistrictName(lng, lat),
       street: this.street,
-      held: riding && (this.arriving !== null || this.groundlessS > PATIENCE_S),
+      held: riding && (this.arriving !== null || this.isVeiled || this.groundlessS > PATIENCE_S),
+      veiled: this.isVeiled,
       boosting: riding && !this.game.onFoot && this.controls.boost && pose.speedMs > 7,
       discovered: [...this.discovered],
     };

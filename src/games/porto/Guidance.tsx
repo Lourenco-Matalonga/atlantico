@@ -1,6 +1,6 @@
 import type { MouseEvent as ReactMouseEvent } from 'react';
 import { ArrowRight, CloudOff, LoaderCircle, Package } from 'lucide-react';
-import type { PortoArrival } from './PortoEngine';
+import type { PortoArrival, PortoVerdict } from './PortoEngine';
 import type { Hint } from './hints';
 import type { JobHud, PortoHudSnapshot } from './types';
 
@@ -12,6 +12,16 @@ export function ArrivalPlate({ arrival, leaving }: { arrival: PortoArrival; leav
     <div className="porto-plate" role="status" data-leaving={leaving ? '' : undefined}>
       <strong className="porto-plate__name">{arrival.title}</strong>
       <span className="porto-plate__detail">{arrival.detail}</span>
+    </div>
+  );
+}
+
+/** Busted, or worse: said across the whole screen, with what it cost. */
+export function VerdictScreen({ verdict }: { verdict: PortoVerdict }) {
+  return (
+    <div className="porto-verdict" role="alert" data-verdict={verdict.title.toLowerCase()}>
+      <strong className="porto-verdict__title">{verdict.title}</strong>
+      <span className="porto-verdict__detail">{verdict.detail}</span>
     </div>
   );
 }
@@ -66,11 +76,12 @@ export function HintLine({ hint, touch, onOpenMap }: { hint: Hint; touch: boolea
 }
 
 /** What to say about the map when it is not simply there. Null when it is. */
-export function mapNote({ phase, status, held }: Pick<PortoHudSnapshot, 'phase' | 'status' | 'held'>): string | null {
+export function mapNote({ phase, status, held, veiled }: Pick<PortoHudSnapshot, 'phase' | 'status' | 'held' | 'veiled'>): string | null {
   if (status === 'offline') {
     if (phase === 'intro' || held) return 'No connection to the map of Porto. Trying again by itself';
     return 'No connection. The streets further on will come when it is back';
   }
+  if (phase === 'intro') return veiled ? 'Loading Porto, street by street' : null;
   return held ? 'Loading the streets here' : null;
 }
 
@@ -78,7 +89,7 @@ export function MapNote({ hud }: { hud: PortoHudSnapshot }) {
   const note = mapNote(hud);
   if (!note) return null;
   return (
-    <p className="porto-mapnote glass" role="status" data-tone={hud.status === 'offline' ? 'bad' : undefined}>
+    <p className="porto-mapnote glass" role="status" data-veiled={hud.veiled ? '' : undefined} data-tone={hud.status === 'offline' ? 'bad' : undefined}>
       {hud.status === 'offline' ? <CloudOff size={16} strokeWidth={2.3} aria-hidden="true" /> : <LoaderCircle className="porto-spin" size={16} strokeWidth={2.3} aria-hidden="true" />}
       {note}
     </p>

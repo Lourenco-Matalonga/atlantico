@@ -417,12 +417,68 @@ p.porto-hint {
   animation: porto-arrive 0.3s var(--p-ease-out);
 }
 
+/* Nothing behind the haze yet: this is the one thing to look at. */
+.porto-mapnote[data-veiled] {
+  top: 42%;
+  padding: 14px 22px;
+  font-size: 16px;
+}
+
 .porto-mapnote svg {
   flex: none;
 }
 
 .porto-mapnote[data-tone='bad'] svg {
   color: #ff9d7f;
+}
+
+/* Busted, wasted --------------------------------------------------------------- */
+
+.porto-verdict {
+  position: absolute;
+  z-index: 40;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 10px;
+  padding: 0 24px;
+  color: var(--p-ink);
+  text-align: center;
+  background: radial-gradient(ellipse at center, rgb(9 14 22 / 0.35), rgb(9 14 22 / 0.82));
+  backdrop-filter: grayscale(0.9) contrast(1.1);
+  pointer-events: none;
+  animation: porto-verdict 3.4s ease both;
+}
+
+.porto-verdict__title {
+  color: #7fb4ff;
+  font: 700 clamp(56px, 13vw, 132px)/1 var(--p-font-display);
+  letter-spacing: 0.02em;
+  text-shadow: 0 4px 30px rgb(0 0 0 / 0.6);
+}
+
+.porto-verdict[data-verdict='wasted'] .porto-verdict__title {
+  color: #ff7a66;
+}
+
+.porto-verdict__detail {
+  font: 600 clamp(15px, 2.2vw, 20px)/1.4 'Plus Jakarta Sans', system-ui, sans-serif;
+}
+
+@keyframes porto-verdict {
+  0% {
+    opacity: 0;
+    scale: 1.06;
+  }
+  10%,
+  86% {
+    opacity: 1;
+    scale: 1;
+  }
+  100% {
+    opacity: 0;
+  }
 }
 
 /* Radar and telemetry ------------------------------------------------------------- */
@@ -2125,6 +2181,7 @@ p.porto-hint {
   .porto-prompt,
   .porto-hint,
   .porto-plate,
+  .porto-verdict,
   .porto-mapnote,
   .porto-intro,
   .porto-drone {

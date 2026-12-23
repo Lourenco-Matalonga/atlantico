@@ -361,6 +361,14 @@ export function onAnyDeck([lng, lat]: LngLat, elevationM: number): boolean {
   return DECKS.some((deck) => Math.abs((deckHeight(deck, lng, lat) ?? Infinity) - elevationM) <= ON_DECK_M);
 }
 
+/**
+ * The upper deck of a two-storey bridge, when somebody is on it. The map has only the street on the storey below, so
+ * whoever plans a way from up here has to get to one of its ends first.
+ */
+export function upperDeckUnder([lng, lat]: LngLat, elevationM: number): BridgeDeck | null {
+  return BRIDGES.flatMap(({ decks }) => decks.slice(0, -1)).find((deck) => Math.abs((deckHeight(deck, lng, lat) ?? Infinity) - elevationM) <= ON_DECK_M) ?? null;
+}
+
 /** A street of a great bridge runs this near its deck's line, and this far past its ends. */
 const DECK_STREET_M = 12;
 const DECK_RUN_ON_M = 60;
@@ -382,6 +390,48 @@ export function smallSpans(streets: readonly Street[]): Street[] {
       return known ? [] : [{ ...street, path: [a, b] }];
     });
   });
+}
+
+/** How far the avenues at either end of an upper deck run on over it on the map. */
+const OVERRUN_M = 60;
+/** Either carriageway of it: beside an abutment there is only the bank. */
+const OVERRUN_ASIDE_M = 14;
+
+/**
+ * These streets with the avenues that lead onto an upper deck cut off where it begins. The map draws them on for a little
+ * way, flat, straight across the streets on the bank below, and a route would turn off the bridge into those.
+ */
+export function offUpperDecks(streets: readonly Street[]): Street[] {
+  const uppers = BRIDGES.flatMap(({ decks }) => decks.slice(0, -1));
+  return streets.flatMap((street) => {
+    if (street.bridge) return [street];
+    const pieces: LngLat[][] = [[street.path[0]!]];
+    street.path.slice(1).forEach((b, i) => {
+      const a = street.path[i]!;
+      const cut = uppers.map((deck) => overrun(deck, a, b)).find((found) => found !== null);
+      if (!cut) {
+        pieces[pieces.length - 1]!.push(b);
+        return;
+      }
+      const at = (t: number): LngLat => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+      if (cut[0] > 0) pieces[pieces.length - 1]!.push(at(cut[0]));
+      pieces.push(cut[1] < 1 ? [at(cut[1]), b] : [b]);
+    });
+    return pieces.filter((path) => path.length > 1).map((path) => ({ ...street, path }));
+  });
+}
+
+/** The share of a straight line that lies along the first or the last stretch of a deck. */
+function overrun(deck: BridgeDeck, a: LngLat, b: LngLat): readonly [from: number, to: number] | null {
+  const [p, q] = [onDeck(deck, ...a), onDeck(deck, ...b)];
+  const run = q.along - p.along;
+  if (Math.abs(run) < 3 * Math.abs(q.aside - p.aside) || Math.abs(run) < 0.5 || Math.abs(p.aside + q.aside) / 2 > OVERRUN_ASIDE_M) return null;
+  for (const [near, far] of [[0, OVERRUN_M], [p.length - OVERRUN_M, p.length]] as const) {
+    const [t0, t1] = [(near - p.along) / run, (far - p.along) / run].sort((x, y) => x - y) as [number, number];
+    const [from, to] = [Math.max(0, t0), Math.min(1, t1)];
+    if (to - from > 1e-6) return [from, to];
+  }
+  return null;
 }
 
 /** The railings and lamps: a move that would go over the side of the deck underneath slides along it. Null when not on a deck. */

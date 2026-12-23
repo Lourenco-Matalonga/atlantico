@@ -4,6 +4,7 @@ import { bearingBetween, bearingDelta, clamp, createScooter, metersBetween, step
 import { FootPatrol } from './officers';
 import type { LngLat } from './types';
 import { getVehicle, type Vehicle } from './vehicles';
+import { wayAlong } from './wayfinding';
 import { NO_KNOCK, applyKnock, isKnocked, positionOf, type Knock, type World } from './world';
 
 export const MAX_STARS = 5;
@@ -589,7 +590,7 @@ export class PoliceForce {
       c.routeS = 0.8 + world.random() * 0.4;
       const span = metersBetween(at, target);
       const open = span < 90 && world.sight(at, target) >= span - 1.5;
-      c.path = open ? null : world.roads.route(at, target, c.pose.bearingDeg);
+      c.path = open ? null : wayAlong(world.roads, at, c.pose.elevationM, target, c.pose.bearingDeg, quarry.pose.elevationM);
     }
     const { path } = c;
     if (!path) return { goal: target, target };

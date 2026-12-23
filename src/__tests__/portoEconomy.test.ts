@@ -1,17 +1,18 @@
 import { describe, expect, it } from 'vitest';
+import { BRIDGES, offUpperDecks, type BridgeDeck } from '../games/porto/bridges';
 import { contextActions } from '../games/porto/contextActions';
 import { GARAGE_EUR, GARAGE_SECONDS, NOTHING, OUTFIT_PRICES, VEHICLE_PRICES, VEST_ARMOR, VEST_EUR, callTerms, repairBill, restoreHoldings, type Holdings, type Home, type SavedHoldings } from '../games/porto/economy';
-import { createScooter, metersBetween, offsetMeters, travel } from '../games/porto/geoPhysics';
+import { bearingBetween, createScooter, metersBetween, offsetMeters, travel } from '../games/porto/geoPhysics';
 import { mapNote } from '../games/porto/Guidance';
 import { HintDesk, type HintId } from '../games/porto/hints';
 import { FIRST_JOB, JOB_REACH_M, JobDesk, type JobView } from '../games/porto/jobs';
 import { START } from '../games/porto/landmarks';
 import { BUST_FINE_EUR } from '../games/porto/police';
-import { RoadNetwork } from '../games/porto/roads';
+import { RoadNetwork, type Street } from '../games/porto/roads';
 import { Sandbox, type SandboxEvent, type SandboxInput } from '../games/porto/sandbox';
 import type { LngLat, PortoHudSnapshot, VehicleId } from '../games/porto/types';
 import { DEFAULT_LOOK, OUTFITS } from '../games/porto/wardrobe';
-import { MARK_EVERY_M, remainder, trailAlong } from '../games/porto/wayfinding';
+import { MARK_EVERY_M, remainder, trailAlong, wayAlong } from '../games/porto/wayfinding';
 import { positionOf, type World } from '../games/porto/world';
 import { DEFAULT_PROGRESS, sanitizeProgress } from '../shared/storage';
 
@@ -450,10 +451,45 @@ describe('gold arrows', () => {
   });
 });
 
+describe('the way off the upper deck', () => {
+  const [upper, lower] = BRIDGES[0]!.decks as [BridgeDeck, BridgeDeck];
+  const middle: LngLat = [(upper.from[0] + upper.to[0]) / 2, (upper.from[1] + upper.to[1]) / 2];
+  const gaia = travel(upper.to, 170, 300);
+  // The map knows the street over the lower deck, and one on from each end of the upper: nothing joins the storeys near the river.
+  const roads = new RoadNetwork();
+  const street = (...path: LngLat[]): Street => ({ path, kind: 'minor', oneway: false, bridge: false, widthM: 6, speedMs: 8 });
+  roads.add([street(lower.from, lower.to), street(upper.to, travel(upper.to, 170, 150), gaia), street(upper.from, travel(upper.from, 350, 200))]);
+
+  it('leads along it and off its end, not over the railing to the street underneath', () => {
+    const way = wayAlong(roads, middle, upper.fromM, gaia, 170)!;
+    expect(way[0]).toEqual(upper.to);
+    expect(metersBetween(way[way.length - 1]!, gaia)).toBeLessThan(1);
+  });
+
+  it('starts where the deck ends: an avenue drawn on over it is cut back, and the streets below are left alone', () => {
+    const into = travel(upper.to, bearingBetween(upper.to, upper.from), 40);
+    const below = street(travel(into, 80, 60), travel(into, 260, 60));
+    const [avenue, ...rest] = offUpperDecks([street(gaia, upper.to, into), below, { ...street(lower.from, lower.to), bridge: true }]);
+    expect(metersBetween(avenue!.path[avenue!.path.length - 1]!, upper.to)).toBeLessThan(1);
+    expect(rest.map(({ path }) => path)).toEqual([below.path, [lower.from, lower.to]]);
+  });
+
+  it('is the street itself for whoever is down on the lower deck', () => {
+    expect(wayAlong(roads, middle, 9, lower.to, 170)).toEqual(roads.route(middle, lower.to, 170));
+  });
+
+  it('is straight ahead between two people who are both up there', () => {
+    expect(wayAlong(roads, middle, upper.fromM, upper.from, 0, upper.fromM)).toEqual([upper.from]);
+  });
+});
+
 describe('when the map does not come', () => {
   it('always says so, and says nothing when all is well', () => {
-    expect(mapNote({ phase: 'ride', status: 'ready', held: false })).toBeNull();
-    for (const [phase, status, held] of [['intro', 'offline', false], ['ride', 'offline', false], ['ride', 'offline', true], ['ride', 'loading', true], ['ride', 'ready', true]] as const) expect(mapNote({ phase, status, held }), `${phase} ${status} ${held}`).toMatch(/map|streets/i);
+    expect(mapNote({ phase: 'ride', status: 'ready', held: false, veiled: false })).toBeNull();
+    // A blank view at the start says what it is waiting for.
+    expect(mapNote({ phase: 'intro', status: 'loading', held: false, veiled: true })).toMatch(/Loading Porto/);
+    expect(mapNote({ phase: 'intro', status: 'ready', held: false, veiled: false })).toBeNull();
+    for (const [phase, status, held] of [['intro', 'offline', false], ['ride', 'offline', false], ['ride', 'offline', true], ['ride', 'loading', true], ['ride', 'ready', true]] as const) expect(mapNote({ phase, status, held, veiled: held }), `${phase} ${status} ${held}`).toMatch(/map|streets/i);
   });
 });
 

@@ -24,7 +24,7 @@ const MUZZLE_M = 1.38;
 /** Armoured vans are robbed rolling up, not at full tilt. */
 const ROB_VAN_SPEED_MS = 15;
 /** The player is held for a moment before being let go somewhere nearby. */
-const BUST_HOLD_S = 1.2;
+const BUST_HOLD_S = 2.8;
 /** How long the arm stays up after a shot. */
 export const AIM_SECONDS = 0.7;
 const PERSON_KG = 85;

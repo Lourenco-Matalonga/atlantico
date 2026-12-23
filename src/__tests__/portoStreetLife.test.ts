@@ -180,6 +180,27 @@ describe('the river', () => {
     expect(metersBetween(pushed.at, middle)).toBeLessThan(6);
   });
 
+  it('stops wheels and feet at the foot of a retaining wall, and lets them along it and up a street', () => {
+    const at: LngLat = [-8.6083, 41.1428];
+    const eastOf = ([lng]: readonly [number, number]): number => (lng - at[0]) * METERS_PER_DEG_LNG;
+    // Level ground, then five metres of masonry in three, then level again.
+    const surface = { at: (lng: number, lat: number) => 50 + Math.min(5, Math.max(0, eastOf([lng, lat]) - 4) * 1.7) } as never;
+    const bare = (roads: RoadNetwork): CityWorld => new CityWorld({ surface, walls: new WallMap(), water: new WaterMap(), roads, spans: new RoadNetwork() }, { sampleElevation: () => 50 });
+    const wall = bare(new RoadNetwork());
+    for (const kind of ['scooter', 'supercar', 'foot'] as const) {
+      let pose: GeoScooterState = { ...createScooter(at, 90, 50), speedMs: kind === 'foot' ? 4 : 10 };
+      for (let i = 0; i < 240; i += 1) {
+        pose = kind === 'foot' ? stepOnFoot(pose, { moveX: 0, moveY: 1, viewBearing: 90, sprint: true, jump: false, armed: false }, DT, wall.ground, wall.obstacles) : stepScooter(pose, FULL, DT, wall.ground, wall.obstacles, getVehicle(kind).handling);
+      }
+      expect(pose.elevationM).toBeLessThan(52);
+    }
+    const foot = travel(at, 90, 3.9);
+    expect(wall.obstacles(foot, travel(foot, 0, 1), 50, 0.4).kept).toBeCloseTo(1, 2);
+    const street = new RoadNetwork();
+    street.add([minor([at, travel(at, 90, 30)])]);
+    expect(bare(street).obstacles(foot, travel(foot, 90, 1), 50, 0.4).kept).toBe(1);
+  });
+
   it('has its surface where the drawn river is', () => {
     expect(WATER_LEVEL_M).toBeGreaterThan(0);
   });

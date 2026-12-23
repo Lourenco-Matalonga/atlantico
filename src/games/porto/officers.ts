@@ -2,6 +2,7 @@
 import { bearingBetween, bearingDelta, clamp, createScooter, metersBetween, travel, type GeoScooterState } from './geoPhysics';
 import type { LngLat } from './types';
 import { getVehicle } from './vehicles';
+import { wayAlong } from './wayfinding';
 import { positionOf, type World } from './world';
 
 /** A hand on the shoulder: this near, on the same level, and it is only a matter of a moment. */
@@ -151,7 +152,7 @@ export class FootPatrol {
     if (officer.routeS <= 0) {
       officer.routeS = 0.7;
       const span = metersBetween(at, goal);
-      officer.path = world.sight(at, goal) >= span - 1.2 ? null : world.roads.route(at, goal, officer.pose.bearingDeg);
+      officer.path = world.sight(at, goal) >= span - 1.2 ? null : wayAlong(world.roads, at, elevationM, goal, officer.pose.bearingDeg, elevationM);
     }
     const { path } = officer;
     while (path && path.length > 1 && metersBetween(at, path[0]!) < 3) path.shift();
