@@ -621,6 +621,8 @@ export class PortoEngine {
     // A frame of no length moves nothing: the picture is drawn again, the game is not asked to divide by zero.
     const grounded = this.isGroundAhead();
     this.groundlessS = grounded || this.arriving ? 0 : this.groundlessS + dt;
+    // Held here a moment, the run-up is spent: whoever would rather turn back can.
+    if (this.groundlessS > PATIENCE_S && this.game.pose.speedMs !== 0) this.game.pose = { ...this.game.pose, speedMs: 0 };
     if (!frozen && !this.arriving && grounded && dt > 0) {
       if (riding) this.simulate(dt);
       else this.game.stepAmbient(dt, this.world);
@@ -650,10 +652,12 @@ export class PortoEngine {
   /** Nobody drives off the edge of the map: where the next street has not been built yet, the city holds its breath until it is. */
   private isGroundAhead(): boolean {
     if (this.phase !== 'ride') return true;
-    const { pose } = this.game;
+    const { pose, onFoot } = this.game;
+    const { throttle, brake, steer } = this.controls;
     const at = positionOf(pose);
-    const back = pose.speedMs < 0 ? 180 : 0;
-    const ahead = travel(at, pose.bearingDeg + back, Math.max(AHEAD_M, Math.abs(pose.speedMs) * AHEAD_S));
+    // From a standstill it is where they mean to go that counts.
+    const heading = onFoot ? (throttle !== brake || steer !== 0 ? this.rig.viewBearing + (Math.atan2(steer, throttle - brake) * 180) / Math.PI : pose.bearingDeg) : pose.bearingDeg + (pose.speedMs < 0 || (pose.speedMs < 0.5 && brake > throttle) ? 180 : 0);
+    const ahead = travel(at, heading, Math.max(AHEAD_M, Math.abs(pose.speedMs) * AHEAD_S));
     return [at, ahead].every((spot) => this.city.surface.at(...spot) !== null || this.city.isBuilt(spot, 1));
   }
 

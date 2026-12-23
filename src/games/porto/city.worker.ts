@@ -34,9 +34,9 @@ type Handlers = { [K in JobName]: (ask: CityJobs[K]['ask']) => Promise<[CityJobs
 const handlers: Handlers = {
   async tile({ id, url }) {
     const response = await fetch(url, { signal: AbortSignal.timeout(GIVE_UP_MS) });
-    // Open sea and empty country have no tile at all.
-    if (!response.ok && response.status !== 404 && response.status !== 204) throw new Error(`HTTP ${response.status} for map tile ${keyOf(id)}`);
-    const city = decodeTile(response.ok ? await response.arrayBuffer() : new ArrayBuffer(0), id);
+    // Even open sea has a tile here. One that is missing is a map that failed, and must never pass for a Porto without streets.
+    if (!response.ok) throw new Error(`HTTP ${response.status} for map tile ${keyOf(id)}`);
+    const city = decodeTile(await response.arrayBuffer(), id);
     const tile = prepareTile(toLocalTile(id, city));
     tiles.set(keyOf(id), tile);
     rawStreets.set(keyOf(id), city.streets);

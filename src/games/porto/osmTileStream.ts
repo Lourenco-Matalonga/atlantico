@@ -136,9 +136,9 @@ export class CityStream {
     return false;
   }
 
-  /** The last attempt to reach the map failed and nothing has worked since. */
+  /** The last attempt to reach the map failed, nothing has worked since, and it is still being tried: what nobody needs any more is not missing. */
   get isFailing(): boolean {
-    return this.failedAt > 0;
+    return this.failedAt > 0 && (this.askedAt > 0 || performance.now() - this.failedAt < RETRY_MS * 1.5);
   }
 
   /** A request has been out for a long time and nothing has come back since: the line is dead, whatever the browser says. */

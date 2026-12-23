@@ -209,7 +209,7 @@ export class DemLoader {
   private readonly pending = new Map<string, number>();
   private readonly abort = new AbortController();
   private clock = 0;
-  private failing = false;
+  private failedAt = 0;
   private arrivals = 0;
   private restUntil = 0;
 
@@ -222,9 +222,9 @@ export class DemLoader {
     private readonly onLoad: () => void = () => undefined,
   ) {}
 
-  /** The last height that was asked for did not come, and none has since. It is asked for again by itself. */
+  /** The last height that was asked for did not come, none has since, and it is still wanted: it is asked for again by itself for as long as it is. */
   get isFailing(): boolean {
-    return this.failing;
+    return this.failedAt > 0 && (performance.now() - this.failedAt < RETRY_MS * 1.5 || [...this.pending.values()].includes(Infinity));
   }
 
   /** Start loading the tile that holds a pixel, unless it is here or on its way. */
@@ -241,15 +241,15 @@ export class DemLoader {
       (pixels) => {
         if (this.abort.signal.aborted) return;
         this.pending.delete(key);
-        this.failing = false;
+        this.failedAt = 0;
         this.insert(tx, ty, pixels);
         this.onLoad();
       },
       (error: unknown) => {
         if (this.abort.signal.aborted) return;
         console.warn('[porto] terrain:', error);
-        this.failing = true;
-        this.pending.set(key, performance.now() + RETRY_MS);
+        this.failedAt = performance.now();
+        this.pending.set(key, this.failedAt + RETRY_MS);
       },
     );
     return null;
@@ -387,7 +387,6 @@ export class DemLoader {
 
 async function fetchTerrarium(x: number, y: number, signal: AbortSignal): Promise<Float32Array> {
   const response = await fetch(`${DEM_URL}/${DEM_ZOOM}/${x}/${y}.png`, { signal: 'any' in AbortSignal ? AbortSignal.any([signal, AbortSignal.timeout(GIVE_UP_MS)]) : signal });
-  if (response.status === 403 || response.status === 404) return new Float32Array(DEM_TILE_PX ** 2);
   if (!response.ok) throw new Error(`HTTP ${response.status} for terrain ${x}/${y}`);
   const image = await createImageBitmap(await response.blob(), { colorSpaceConversion: 'none', premultiplyAlpha: 'none' });
   const ctx = new OffscreenCanvas(DEM_TILE_PX, DEM_TILE_PX).getContext('2d', { willReadFrequently: true });
