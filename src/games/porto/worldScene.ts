@@ -123,7 +123,7 @@ export class WorldScene implements CitySink {
   private readonly sea: THREE.Mesh;
   private readonly composer: EffectComposer | null;
   private readonly chunks = new Map<string, Piece & { cell: readonly [number, number]; lamps: LampHeads }>();
-  private readonly blocks = new Map<string, Piece>();
+  private readonly blocks = new Map<string, Piece & { extent: THREE.Box3 }>();
   private readonly vehicles = new Map<number, VehicleMesh>();
   /** Drivers running from their cars: how far each has run, and the strides that took. */
   private readonly fleers = new Map<number, { stride: number; ranM: number }>();
@@ -243,15 +243,31 @@ export class WorldScene implements CitySink {
 
   addBlock: CitySink['addBlock'] = (key, origin, block) => {
     const piece = assembleBlock(block, this.materials);
-    this.blocks.set(key, { origin, piece });
+    const extent = new THREE.Box3();
+    if (block.terrain) extent.setFromArray(block.terrain.position);
+    this.blocks.set(key, { origin, piece, extent });
     this.stand(piece.group, origin);
     this.scene.add(piece.group);
+    this.footings();
   };
 
   removeBlock: CitySink['removeBlock'] = (key) => {
     this.blocks.get(key)?.piece.dispose();
     this.blocks.delete(key);
+    this.footings();
   };
+
+  /** A landmark is only there once the city around it is: on its own it hangs in the sky. */
+  private footings(): void {
+    for (const landmark of this.landmarks) {
+      const [lng, lat] = landmark.at;
+      landmark.grounded = [...this.blocks.values()].some(({ origin, extent: { min, max } }) => {
+        const x = (lng - origin[0]) * METERS_PER_DEG_LNG;
+        const z = (origin[1] - lat) * METERS_PER_DEG_LAT;
+        return x >= min.x && x <= max.x && z >= min.z && z <= max.z;
+      });
+    }
+  }
 
   // --------------------------------------------------------------------- coordinates
 
@@ -372,7 +388,7 @@ export class WorldScene implements CitySink {
     this.effects.update(dt);
     for (const landmark of this.landmarks) {
       const ground = groundAt(landmark.at);
-      landmark.group.visible = ground !== null || landmark.group.position.y > 0;
+      landmark.group.visible = landmark.grounded && (ground !== null || landmark.group.position.y > 0);
       if (ground !== null && Math.abs(ground - landmark.group.position.y) > 0.05) this.stand(landmark.group, landmark.at, ground);
     }
   }

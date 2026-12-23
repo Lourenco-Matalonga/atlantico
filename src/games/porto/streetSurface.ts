@@ -13,6 +13,7 @@ import { PATH_LIFT_M, ROAD_LIFT_M, SIDEWALK_LIFT_M, type SurfaceGrid } from './s
 /** Above the asphalt. */
 const PAINT_LIFT_M = 0.014;
 const FAR = 99;
+const clamp = (value: number, low: number, high: number): number => Math.min(high, Math.max(low, value));
 /** How far from a wall its shadowed corner reaches. */
 const CORNER_M = 3;
 
@@ -107,6 +108,12 @@ export function* walkLine(points: readonly Point[], everyM: number, startM = 0):
   }
 }
 
+/** Pavement between two carriageways narrower than this is no pavement. */
+const SLIVER_M = 3;
+/** Setts give way to asphalt over this many grid cells either side of the seam; the shader draws a sharper one inside it. */
+const BLEND_CELLS = 1.5;
+const KERB_CLEAR_CELLS = 1.5;
+
 /** Signed distances around a chunk, sampled on its grid. */
 export class StreetField {
   /** To the kerb: negative on the carriageway. */
@@ -117,11 +124,18 @@ export class StreetField {
   readonly path: Float32Array;
   /** Metres from the centre line of the street underfoot, signed. */
   readonly lateral: Float32Array;
-  readonly cobbled: Uint8Array;
+  /** 1 on setts, 0 on asphalt, and in between within `BLEND_CELLS` of where one meets the other. */
+  readonly cobbled: Float32Array;
   /** To the nearest wall, up to `CORNER_M`. */
   readonly wall: Float32Array;
   readonly indoors: Uint8Array;
   private readonly owner: Int16Array;
+  /** To the kerb of the nearest asphalt street, and of the nearest cobbled one. */
+  private readonly tarred: Float32Array;
+  private readonly setted: Float32Array;
+  /** Which way the nearest street lies, and the kerb distance left once slivers between it and another street are closed. */
+  private readonly toward: Float32Array;
+  private readonly gap: Float32Array;
   readonly stepX: number;
   readonly stepZ: number;
 
@@ -135,7 +149,11 @@ export class StreetField {
     this.path = new Float32Array(count).fill(FAR);
     this.lateral = new Float32Array(count);
     this.wall = new Float32Array(count).fill(CORNER_M);
-    this.cobbled = new Uint8Array(count);
+    this.cobbled = new Float32Array(count);
+    this.tarred = new Float32Array(count).fill(FAR);
+    this.setted = new Float32Array(count).fill(FAR);
+    this.toward = new Float32Array(count * 2);
+    this.gap = new Float32Array(count).fill(FAR);
     this.indoors = new Uint8Array(count);
     this.owner = new Int16Array(count).fill(-1);
     this.stepX = (rect.x1 - rect.x0) / cells;
@@ -143,7 +161,7 @@ export class StreetField {
   }
 
   /** Visit grid points within `reach` of a segment, with their distance and side. */
-  private stamp([ax, az]: Point, [bx, bz]: Point, reach: number, visit: (node: number, distance: number, side: number) => void): void {
+  private stamp([ax, az]: Point, [bx, bz]: Point, reach: number, visit: (node: number, distance: number, side: number, east: number, south: number) => void): void {
     const { rect, stepX, stepZ, cells } = this;
     const i0 = Math.max(0, Math.ceil((Math.min(ax, bx) - reach - rect.x0) / stepX));
     const i1 = Math.min(cells, Math.floor((Math.max(ax, bx) + reach - rect.x0) / stepX));
@@ -160,7 +178,7 @@ export class StreetField {
         const x = rect.x0 + i * stepX - ax;
         const t = Math.min(1, Math.max(0, (x * dx + z * dz) / lengthSq));
         const distance = Math.hypot(x - dx * t, z - dz * t);
-        if (distance <= reach) visit(j * (cells + 1) + i, distance, (z * dx - x * dz) / length);
+        if (distance <= reach) visit(j * (cells + 1) + i, distance, (z * dx - x * dz) / length, dx * t - x, dz * t - z);
       }
     }
   }
@@ -169,14 +187,43 @@ export class StreetField {
     const { points, halfM, sidewalkM, cobbled } = street;
     const reach = halfM + sidewalkM + 2.5 * Math.max(this.stepX, this.stepZ);
     for (let i = 1; i < points.length; i += 1) {
-      this.stamp(points[i - 1]!, points[i]!, reach, (node, distance, side) => {
-        this.walk[node] = Math.min(this.walk[node]!, distance - halfM - sidewalkM);
-        if (distance - halfM >= this.road[node]!) return;
-        this.road[node] = distance - halfM;
-        this.lateral[node] = side;
-        this.cobbled[node] = cobbled ? 1 : 0;
-        this.owner[node] = id;
+      this.stamp(points[i - 1]!, points[i]!, reach, (node, distance, side, east, south) => {
+        const kerb = distance - halfM;
+        this.walk[node] = Math.min(this.walk[node]!, kerb - sidewalkM);
+        const same = cobbled ? this.setted : this.tarred;
+        const nearest = kerb < same[node]!;
+        if (nearest) same[node] = kerb;
+        const known = this.road[node]!;
+        const [dx, dz] = [this.toward[node * 2]!, this.toward[node * 2 + 1]!];
+        if (known > 0 && kerb > 0) {
+          // Fully closed between streets that face each other, only rounded off at a corner, and left alone along one street.
+          const facing = clamp(0.5 - (dx * east + dz * south) / Math.max(1e-6, Math.hypot(dx, dz) * distance), 0, 1);
+          this.gap[node] = Math.min(this.gap[node]!, known + kerb - SLIVER_M * facing);
+        }
+        if (kerb < known) {
+          this.road[node] = kerb;
+          this.toward[node * 2] = east;
+          this.toward[node * 2 + 1] = south;
+        }
+        // Where a cobbled lane runs into an asphalt street, the asphalt carries on through.
+        if (cobbled ? kerb < known && this.tarred[node]! >= 0 : nearest && (kerb < 0 || kerb < known)) {
+          this.lateral[node] = side;
+          this.owner[node] = id;
+        }
       });
+    }
+  }
+
+  /**
+   * Call once every street is in. Closes slivers of pavement between two carriageways, and says what
+   * each point is paved with: an even slope across the seam, so that it is cut clean and not in steps.
+   */
+  pave(): void {
+    const blend = 2 * BLEND_CELLS * Math.max(this.stepX, this.stepZ);
+    for (let node = 0; node < this.cobbled.length; node += 1) {
+      this.road[node] = Math.min(this.road[node]!, this.gap[node]!);
+      const setted = this.setted[node]!;
+      if (setted < FAR) this.cobbled[node] = clamp(0.5 + (this.tarred[node]! - Math.max(0, setted)) / blend, 0, 1);
     }
   }
 
@@ -185,7 +232,8 @@ export class StreetField {
       this.stamp(points[i - 1]!, points[i]!, halfM + 2.5 * this.stepX, (node, distance) => {
         if (distance - halfM >= this.path[node]!) return;
         this.path[node] = distance - halfM;
-        if (old && this.road[node]! > 0) this.cobbled[node] = 1;
+        // Clear of the kerb, or its setts would be drawn out over the asphalt as far as the next grid point.
+        if (old && this.road[node]! > KERB_CLEAR_CELLS * this.stepX) this.cobbled[node] = 1;
       });
     }
   }
@@ -245,6 +293,7 @@ export function fieldFor(tile: LocalTile, rect: Rect, cells: number): StreetFiel
   tile.streets.forEach((street, id) => {
     if (overlaps(boundsOf(street.points), rect, 16)) field.addStreet(street, id);
   });
+  field.pave();
   for (const { points, halfM, old } of tile.paths) if (overlaps(boundsOf(points), rect, 6)) field.addPath(points, halfM, old);
   for (const { rings, source } of tile.houses) if (source.minHeightM < 2.4 && overlaps(boundsOf(rings[0]!), rect, CORNER_M)) field.addWalls(rings);
   return field;
@@ -402,11 +451,12 @@ export function buildSurface(field: StreetField, ground: GradedGround): MeshSink
     let near = false;
     let asphalt = true;
     const owner = field.ownerOf(j * side + i);
+    const paved = field.cobbled[j * side + i];
     for (let b = 0; b <= size; b += 1) {
       for (let a = 0; a <= size; a += 1) {
         const node = (j + b) * side + i + a;
         if (field.road[node]! < 1 || field.walk[node]! < 1 || field.path[node]! < 1) near = true;
-        if (field.road[node]! > -0.05 || field.ownerOf(node) !== owner) asphalt = false;
+        if (field.road[node]! > -0.05 || field.ownerOf(node) !== owner || field.cobbled[node] !== paved) asphalt = false;
       }
     }
     if (!near) return 'skip';

@@ -12,6 +12,8 @@ export interface PlacedLandmark {
   /** Metres around the foot of the building; +z faces its front. */
   group: THREE.Group;
   at: LngLat;
+  /** Is the city it stands in there yet? */
+  grounded: boolean;
 }
 
 export function buildLandmarks(stone: THREE.Material): PlacedLandmark[] {
@@ -28,7 +30,7 @@ export function buildLandmarks(stone: THREE.Material): PlacedLandmark[] {
       node.receiveShadow = true;
     });
     group.rotation.y = Math.PI - (bearingDeg * Math.PI) / 180;
-    return { group, at };
+    return { group, at, grounded: false };
   };
   return [place(clerigos(), [-8.614557, 41.145475], 249), place(cathedralCrown(), [-8.61156, 41.14272], 262), place(cathedralCrown(), [-8.61154, 41.14287], 262)];
 }
