@@ -72,8 +72,9 @@ export interface NazareEngineOptions {
 
 export const CAMERA_ORDER: readonly SurfCameraMode[] = ['chase', 'barrel', 'heli'];
 
-const RIDER_SCALE = 1.45;
-const TOW_LINE = 12;
+/** Realistic 1:1 adult human scale (~1.80m tall against 15-30m North Atlantic walls). */
+const RIDER_SCALE = 1.0;
+const TOW_LINE = 11.5;
 const HUD_INTERVAL = 0.08;
 /** Seconds a new wave carries its name. */
 const NAME_SECONDS = 3.2;
@@ -81,16 +82,16 @@ const NAME_SECONDS = 3.2;
 const ARM_REACH = 0.68 * RIDER_SCALE;
 const MAX_FRAME = 0.05;
 const ALONG = Math.PI / 2;
-/** Metres of open face shown on the pocket bar outside the whitewater. */
+/** Metres of open face shown on the pocket cue outside the whitewater. */
 const BAR_REACH = 85;
 
 /**
- * Where the headland stands for a surfer at `x`. It waits off the left shoulder, sits
- * dead ahead down a left and looms at the end of it, and slides slowly astern on a right.
+ * Fixed world x-coordinate of the Sítio headland & Forte de São Miguel Arcanjo.
+ * Physically anchored in the world: looms dramatically closer as you charge a Left,
+ * and recedes cleanly behind you on a Right (zero artificial sideways sliding!).
  */
-function headlandX(x: number): number {
-  if (x > 0) return 0.62 * x - 270;
-  return x - 270 - 130 * smoothstep(0, 260, -x) + 190 * smoothstep(330, 760, -x);
+function headlandX(_preset: SwellPreset): number {
+  return -195;
 }
 
 /** One camera set-up: a view bearing and offsets in the frame of that bearing. */
@@ -207,6 +208,7 @@ export class NazareEngine {
   /** Metres the chase camera is raised to see over the water in between. */
   private lift = 0;
   private slowFrames = 0;
+  private fastFrames = 0;
   private resolutionScale = 1;
   private cutCamera = true;
 
@@ -488,7 +490,7 @@ export class NazareEngine {
     this.meshLead = damp(this.meshLead, ride.phase === 'tow' ? 0 : 12 * ride.direction, 2, dt);
     this.ocean.follow(ride.x + this.meshLead, this.rider, ride.phase === 'wipeout' ? 0 : 1);
     if (dt > 0) {
-      this.coast.update(headlandX(ride.x), this.clock, this.weather === 'glassy' ? 0.1 : this.weather === 'storm' ? 1 : 0.5);
+      this.coast.update(headlandX(this.swell), this.clock, this.weather === 'glassy' ? 0.1 : this.weather === 'storm' ? 1 : 0.5);
     }
     // The murk belongs to the lens: the moment it goes below the surface there is no more sky to see.
     const { position: lens } = this.camera;
@@ -499,12 +501,19 @@ export class NazareEngine {
 
     this.renderer.render(this.scene, this.camera);
 
+    const rescueActive =
+      !this.paused &&
+      this.ski.group.visible &&
+      ((ride.phase === 'wipeout' && ride.phaseTime > 1.3) || (ride.phase === 'complete' && ride.phaseTime > 1));
+    const skiDist = rescueActive ? Math.hypot(this.skiAt.x - ride.x, this.skiAt.z - ride.z) : 100;
     soundEngine.updateNazareAudio({
       speedKmh: this.paused ? 0 : ride.speedKmh,
       carveIntensity: this.paused ? 0 : ride.carveIntensity,
       lipProximity: this.paused ? 0.1 : ride.lipProximity,
       barrelDepth: ride.inBarrel ? ride.wave.barrelDepth : 0,
       towActive: ride.phase === 'tow' && !this.paused,
+      rescueActive,
+      skiProximity: rescueActive ? clamp(1 - skiDist / 75, 0.15, 1) : 0,
       underwater: ride.underwater,
     });
 
@@ -548,22 +557,26 @@ export class NazareEngine {
           this.mist = 1;
           break;
         case 'snap':
+          soundEngine.playRailCarve(0.95);
           this.railBurst(1.15);
           this.punch = Math.max(this.punch, 3);
           this.shake = Math.max(this.shake, 0.35);
           break;
         case 'carve':
+          soundEngine.playRailCarve(0.85);
           this.railBurst(1);
           break;
         case 'bottomTurn':
-          this.railBurst(0.8);
-          this.punch = Math.max(this.punch, 5);
+          soundEngine.playRailCarve(0.75);
+          this.railBurst(0.85);
+          this.punch = Math.max(this.punch, 4.5);
           break;
         case 'cutback':
+          soundEngine.playRailCarve(0.85);
           this.railBurst(0.95);
           break;
         case 'roundhouse':
-          // Straight off the foam: it kicks up as hard as the lip does.
+          soundEngine.playRailCarve(1);
           this.railBurst(1.25);
           this.foamBurst(40);
           this.punch = Math.max(this.punch, 5);
@@ -571,6 +584,7 @@ export class NazareEngine {
           break;
         case 'floater':
         case 'air':
+          soundEngine.playBoardSlap(event.type === 'air' ? 0.95 : 0.78);
           this.foamBurst(event.type === 'floater' ? 46 : 28);
           this.punch = Math.max(this.punch, 4);
           this.shake = Math.max(this.shake, 0.45);
@@ -627,11 +641,13 @@ export class NazareEngine {
     // Held down first, then floating high in the vest.
     if (drowned) this.surfer.group.position.y -= mix(1.7, 0, afloat) * smoothstep(0, 0.35, ride.phaseTime);
     this.orient(this.surfer.group, ride.x, ride.z, ride.heading, drowned ? mix(0.4, 0.85, afloat) : 0.3, this.cutCamera ? 1000 : 13, dt, this.aloft);
-    // Through the surfer's eyes there is no head to see, only the arms out in front of it.
+    // Barrel POV: hide torso, head, legs, and front arm completely (ZERO floating shoulder stubs!).
+    // Only show the dark neoprene-gloved trailing arm when actively wall-dragging or grabbing rail.
     const inside = this.cameraMode === 'barrel' && !drowned && ride.phase !== 'complete';
-    this.surfer.showBody(inside ? 'arms' : 'all');
     this.shade = damp(this.shade, ride.inBarrel ? 0.75 * ride.wave.barrelDepth : 0, 4, dt);
     this.reachForWall(dt);
+    const showWallArm = this.drag > 0.28 || (ride.inBarrel && this.controls.pump);
+    this.surfer.showBody(inside ? 'pov' : 'all', showWallArm);
     this.gaze = gazeOf(ride);
     const downhill = ride.lean * ride.direction < 0 ? smoothstep(0.5, 1.6, Math.hypot(ride.wave.gradX, ride.wave.gradZ)) : 0;
     this.surfer.update({
@@ -883,18 +899,18 @@ export class NazareEngine {
       );
     }
 
-    // The lip detonating on the lower face.
-    for (let n = this.quota(keys.impact, 300 * near, dt); n > 0; n -= 1) {
-      const q = mix(-34, 0.48 * maxHollow, Math.sqrt(Math.random()));
+    // The lip detonating violently on the lower face, wrapping the impact seam in boiling whitewater.
+    for (let n = this.quota(keys.impact, 390 * near, dt); n > 0; n -= 1) {
+      const q = mix(-34, 0.56 * maxHollow, Math.sqrt(Math.random()));
       if (q < unbroken) continue;
       const x = waveLineX(wave, dir, q);
-      if (q > 0.48 * waveHollow(wave, x)) continue;
+      if (q > 0.56 * waveHollow(wave, x)) continue;
       const tip = sampleLip(wave, x, 1);
-      const burst = 0.6 + Math.random() * 0.8;
+      const burst = 0.65 + Math.random() * 0.85;
       this.puff(
-        x, tip.y + 0.4, tip.z - Math.random() * 3,
-        spread(2.5) - 2 * dir, (4 + 7 * Math.random()) * burst * big, -(2 + 6 * Math.random()),
-        0.8 + Math.random() * 0.9, (2 + Math.random() * 3.4) * big, 1.5, 0.62, Math.random() < 0.3 ? 0.9 : 0.12, 9, 0.7,
+        x, tip.y + 0.35, tip.z - Math.random() * 3.2,
+        spread(2.6) - 2 * dir, (4.2 + 7.5 * Math.random()) * burst * big, -(2 + 6 * Math.random()),
+        0.85 + Math.random() * 0.95, (2.2 + Math.random() * 3.6) * big, 1.55, 0.64, Math.random() < 0.32 ? 0.9 : 0.12, 9, 0.68,
       );
     }
 
@@ -1053,75 +1069,94 @@ export class NazareEngine {
     const narrow = clamp(1.25 - this.camera.aspect, 0, 0.8);
 
     if (ride.phase === 'wipeout') {
-      const surfacing = smoothstep(1.3, 3, ride.phaseTime);
-      setShot(aim, dir * 1.35, mix(6.5, 11, surfacing), dir * mix(-2, 5, surfacing), mix(1.2, 5.2, surfacing));
-      setLook(aim, 2, 0, mix(0.2, 1.4, surfacing), 66);
+      const surfacing = smoothstep(1.2, 2.9, ride.phaseTime);
+      // Stay cleanly elevated above the wave back so the surfacing surfer & approaching rescue ski stay in frame.
+      setShot(aim, dir * 1.15, mix(5.8, 10.5, surfacing), dir * mix(-1.8, 5.2, surfacing), mix(1.4, 5.8, surfacing));
+      setLook(aim, 2.5, dir * mix(0, 1.6, surfacing), mix(0.2, 1.0, surfacing), 64);
       return;
     }
     if (ride.phase === 'complete') {
       const orbit = Math.min(ride.phaseTime * 0.1, 0.5);
-      // Kick out facing the beach: headland, cliffs and the wave rolling away.
-      setShot(aim, dir * mix(1.2, 0.75, orbit * 2), 12, dir * 4, 3.4 + orbit * 3);
-      setLook(aim, 10, 0, 3.4, 64);
+      setShot(aim, dir * mix(1.15, 0.72, orbit * 2), 9.5, dir * 3.4, 2.8 + orbit * 2.6);
+      setLook(aim, 8.5, 0, 2.4, 62);
       return;
     }
     const heli = this.cameraMode === 'heli';
     if (ride.phase === 'tow') {
-      // Crane up behind the crest as the peak jacks, until both walls lie open below.
-      const reveal = smoothstep(1.5, 5, ride.t);
-      const pan = 0.2 * ride.lean - 0.24 * (1 - narrow);
+      const reveal = smoothstep(1.2, 5, ride.t);
+      const pan = 0.2 * ride.lean - 0.22 * (1 - narrow);
       if (heli) {
-        setShot(aim, pan, 30, 0, mix(20, 30, reveal) * (swell.faceHeight / 22) ** 0.5);
-        // Tilted just far enough up to hold the headland and the lighthouse over the peak.
-        setLook(aim, 48, 0, 0, 60);
+        // Position ahead over the seaward channel looking diagonally back into the towering canyon peak
+        // toward the tow team and swell wall (never staring behind at flat water!).
+        const sideAim = ride.towAim < -0.25 ? -1 : 1;
+        setShot(aim, sideAim * mix(2.22, 2.04, reveal), 24 + swell.faceHeight * 0.44, sideAim * 4.5, mix(10.5, 14.5, reveal) * (swell.faceHeight / 22) ** 0.5);
+        setLook(aim, 3, -sideAim * 3.5, swell.faceHeight * 0.1, 50);
         return;
       }
-      setShot(aim, pan, mix(12.5, 10, reveal), 0, mix(4.8, 7.4, reveal));
-      setLook(aim, 13, 0, mix(2.4, 1.2, reveal) - 4 * narrow, 66);
+      setShot(aim, pan, mix(9.6, 8.2, reveal), 0, mix(3.6, 5.4, reveal));
+      setLook(aim, 12, 0, mix(1.6, 0.8, reveal) - 3.2 * narrow, 64);
       return;
     }
-    // From looking over the ledge to looking down the line, as the board comes round.
     const turned = ride.direction === 0 ? 0 : mix(0.45, 0.9, smoothstep(0, 0.6, u));
     this.lineUp = ride.phase === 'riding' ? damp(this.lineUp, 1, 2.5, this.frameTime) : Math.max(turned, this.lineUp);
     const line = this.lineUp;
     if (heli) {
       const arc = 0.5 + 0.5 * Math.sin(this.clock * 0.16 - 0.9);
-      const far = 20 + swell.faceHeight * 1.05;
-      // Swing round ahead over the open shoulder, where no lip can come between, and look back at
-      // the surfer with the whole peak behind; when the lip closes over, film straight into the tube.
-      const orbit = mix(mix(0.35, mix(-2.1, -2.45, arc), line), -1.98, smoothstep(0.35, 0.8, barrelDepth));
-      setShot(aim, dir * orbit, far * mix(1, 0.62, barrelDepth), 0, swell.faceHeight * mix(mix(0.85, 0.62, arc), 0.2, barrelDepth));
-      setLook(aim, swell.faceHeight * 0.55 * (1 - barrelDepth), 0, swell.faceHeight * 0.1, 52);
+      const far = 20 + swell.faceHeight * 1.0;
+      const orbit = mix(mix(0.35, mix(-2.1, -2.42, arc), line), -1.96, smoothstep(0.35, 0.8, barrelDepth));
+      setShot(aim, dir * orbit, far * mix(1, 0.64, barrelDepth), 0, swell.faceHeight * mix(mix(0.82, 0.58, arc), 0.22, barrelDepth));
+      setLook(aim, swell.faceHeight * 0.5 * (1 - barrelDepth), 0, swell.faceHeight * 0.08, 50);
       return;
     }
-    // Chase: behind the surfer on the open side, always leaving room for the wall and the lip.
+    // Chase cam: monumental 1.0-scale framing + breathing room inside barrels (surfer on one third, bright barrel exit ahead).
     const low = smoothstep(0.15, 0.85, u);
-    const back = mix(7.2, 7.9, low) - 1.4 * barrelDepth;
-    // Less to the side the narrower the screen, or the surfer rides out of it.
-    const open = mix(2.6, 4.1, low) * (1 - 0.8 * barrelDepth) * (1 - 0.85 * narrow);
-    // Off the lip the lens goes over the back of the wave with the surfer.
+    const back = mix(6.5, 6.8, low) - 0.55 * barrelDepth;
+    const open = mix(2.1, 3.4, low) * (1 - 0.65 * barrelDepth) * (1 - 0.82 * narrow);
     const roof = Math.max(this.perch, 0.7 * this.aloft);
-    setShot(aim, dir * mix(0.3, ALONG, line), back + 2 * roof, dir * (4.5 * roof - open * (1 - roof)) * line, mix(mix(mix(mix(8.5, 4.4, line), 4.4, smoothstep(0, 0.3, u)), 2.6, low), 1.8, barrelDepth) - 1.2 * roof);
+    setShot(
+      aim,
+      dir * mix(0.3, ALONG, line),
+      back + 1.8 * roof,
+      dir * (3.8 * roof - open * (1 - roof)) * line,
+      mix(mix(mix(mix(4.2, 3.1, line), 3.1, smoothstep(0, 0.3, u)), 2.1, low), 1.65, barrelDepth) - 0.95 * roof,
+    );
     setLook(
       aim,
-      9,
-      dir * line * (mix(-0.4, 3, low) - 1.9 * barrelDepth - 3.4 * narrow * low * (1 - barrelDepth)),
-      // Upright, the thumbs own the bottom third: tip down until the surfer rides above it.
-      mix(-3.4 * (1 - line) - 0.4, 3.4, low) * (1 - 0.4 * barrelDepth) + 0.8 * barrelDepth - 4 * narrow,
-      58 + 15 * smoothstep(0.7, 1.45, pace) + 4 * ride.rhythm * ride.pumpDrive + 9 * barrelDepth,
+      10.2,
+      dir * line * (mix(-0.2, 2.5, low) - 0.85 * barrelDepth - 2.6 * narrow * low * (1 - barrelDepth)),
+      mix(-0.7 * (1 - line) + 0.1, 2.4, low) * (1 - 0.45 * barrelDepth) + 0.35 * barrelDepth - 2.8 * narrow,
+      58 + 14 * smoothstep(0.7, 1.45, pace) + 4 * ride.rhythm * ride.pumpDrive + 7 * barrelDepth,
     );
   }
 
-  /** First person: low over the nose, straight down the tube, whichever way it runs. */
+  /**
+   * Authentic chest/mouth-mount GoPro Barrel POV:
+   * Shows crisp tow-board nose slicing the water and looks cleanly OUT through the bright
+   * sunlit barrel mouth (zero upward ceiling stare, zero chopped-off arms!).
+   */
   private rideOnBoard(): void {
     const { ride, camera } = this;
+    const dir = ride.direction || this.facingGoal;
     this.forward.set(1, 0, 0).applyQuaternion(this.surfer.group.quaternion);
     this.up.set(0, 1, 0).applyQuaternion(this.surfer.group.quaternion);
-    camera.position.copy(this.rider).addScaledVector(this.forward, 0.1).addScaledVector(this.up, 1.75 - 0.35 * ride.crouch);
-    camera.position.y = Math.max(camera.position.y, waveHeight(this.wave, camera.position.x, camera.position.z) + 0.75);
-    this.lookAt.copy(this.rider).addScaledVector(this.forward, 7).addScaledVector(this.up, 1.1);
-    if (ride.phase !== 'tow') this.lookAt.x += 6 * Math.sin(ride.heading);
-    this.lookAt.y += 1.2 + 1.4 * ride.wave.barrelDepth;
+
+    const mountHeight = 1.24 - 0.42 * ride.crouch;
+    camera.position.copy(this.rider).addScaledVector(this.forward, 0.14).addScaledVector(this.up, mountHeight);
+    camera.position.y = Math.max(camera.position.y, waveHeight(this.wave, camera.position.x, camera.position.z) + 0.58);
+
+    // Compute down-the-line tangent pointing straight out the sunlit barrel exit.
+    const dCrest = (waveCrestZ(ride.x + dir) - waveCrestZ(ride.x - dir)) * 0.5;
+    const lineLen = Math.hypot(dir, dCrest) || 1;
+    const exitX = dir / lineLen;
+    const exitZ = dCrest / lineLen;
+
+    const inTube = ride.phase !== 'tow' ? smoothstep(0.08, 0.55, ride.wave.barrelDepth) : 0;
+    const fx = mix(this.forward.x, exitX, 0.72 * inTube);
+    const fz = mix(this.forward.z, exitZ, 0.72 * inTube);
+    const fLen = Math.hypot(fx, fz) || 1;
+    const lookDist = 14;
+    const lookY = mix(camera.position.y - 0.18 + this.forward.y * 5.0, this.rider.y + 0.92 - 0.2 * ride.crouch, 0.75 * inTube);
+    this.lookAt.set(camera.position.x + (fx / fLen) * lookDist, lookY, camera.position.z + (fz / fLen) * lookDist);
   }
 
   private placeCamera(dt: number): void {
@@ -1194,22 +1229,23 @@ export class NazareEngine {
     }
   }
 
-  /** Rises just far enough to see the surfer over whatever water stands in between. */
+  /** Rises just far enough to see the surfer (and arriving rescue ski) over any wave swell in between. */
   private keepInSight(cut: boolean, dt: number): void {
     const { camera, wave, ride } = this;
     const at = camera.position;
     let need = 0;
-    // Under the lip there is no up to go to, and the tube is open along its length anyway.
-    if (ride.wave.barrelDepth < 0.15 && ride.phase !== 'wipeout') {
-      const eyes = this.rider.y + 1.5;
+    // Active on the open face AND during wipeout surfacing so the surfer & rescue ski are never hidden behind the wave.
+    const active = ride.wave.barrelDepth < 0.15 && (!ride.underwater || ride.phase !== 'wipeout');
+    if (active) {
+      const eyes = this.rider.y + (ride.phase === 'wipeout' ? 0.9 : 1.35);
       for (let i = 0; i <= 8; i += 1) {
         const f = i / 9.5;
         const x = mix(at.x, this.rider.x, f);
         const z = mix(at.z, this.rider.z, f);
-        need = Math.max(need, (waveHeight(wave, x, z) + 0.5 - mix(at.y, eyes, f)) / (1 - f));
+        need = Math.max(need, (waveHeight(wave, x, z) + 0.55 - mix(at.y, eyes, f)) / (1 - f));
       }
     }
-    need = Math.min(need, 14);
+    need = Math.min(need, 16);
     this.lift = cut ? need : damp(this.lift, need, need > this.lift ? 7 : 1.8, dt);
     at.y += this.lift;
   }
@@ -1225,9 +1261,12 @@ export class NazareEngine {
       const limit = waveLineX(wave, dir, Math.min(ride.wave.pocket - mix(1, 5, down), mix(1.2 * wave.hollow, 1.5, ride.phase === 'drop' ? down : 1)));
       const behind = Math.max((limit - at.x) * dir, 0);
       at.x += dir * behind * smoothstep(0.35, 0.85, alongLine);
-      // Over the ledge with the surfer: from behind the crest there is nothing to see but its back.
-      const over = smoothstep(0, 0.14, ride.wave.faceU);
-      at.z = Math.min(at.z, waveCrestZ(at.x) + mix(9, -0.05 * wave.width, over));
+      // Once the surfer drops over the ledge, follow them over the crest rather than jumping ahead while still behind it.
+      const over = smoothstep(0.02, 0.24, ride.wave.faceU);
+      if (over > 0) {
+        const crestPull = waveCrestZ(at.x) - 0.05 * wave.width;
+        at.z = mix(at.z, Math.min(at.z, crestPull), over);
+      }
     }
     const tip = sampleLip(wave, at.x, 1);
     const crest = waveCrestZ(at.x);
@@ -1301,9 +1340,10 @@ export class NazareEngine {
       towSweetSpot: ride.towSweetSpot,
       bar: this.barView(),
       inBarrel: ride.inBarrel,
+      grabbing: ride.inBarrel && this.controls.pump,
       barrelDepth: ride.inBarrel ? ride.wave.barrelDepth : 0,
       barrelRun: ride.barrelRun,
-      danger: live && (ride.foamExposure > 0.05 || ride.wave.pocket < 1.5),
+      danger: live && (ride.foamExposure > 0.05 || ride.lipExposure > 0.05 || ride.pearlExposure > 0.12 || ride.wave.pocket < 1.5),
       drive: live ? ride.rhythm : 0,
       mist: this.mist,
       waveName: ride.t < NAME_SECONDS ? describeWave(ride.waveSeed) : null,
@@ -1327,13 +1367,30 @@ export class NazareEngine {
     this.spray.setLens(pixels / (2 * Math.tan((this.camera.fov * Math.PI) / 360)), pixels * (this.quality.tier === 'low' ? 0.24 : 0.38));
   }
 
-  /** If the device cannot hold the frame rate, trade pixels for smoothness. */
+  /** Dynamic resolution scaler with warmup grace & hysteresis recovery so desktop never stays blurry. */
   private watchFrameRate(elapsed: number): void {
-    if (this.paused || elapsed > 0.25 || this.resolutionScale <= 0.6) return;
-    this.slowFrames = Math.max(this.slowFrames + (elapsed > 1 / 26 ? 1 : -1.5), 0);
-    if (this.slowFrames < 75) return;
-    this.slowFrames = 0;
-    this.resolutionScale *= 0.84;
-    this.resize();
+    // Ignore paused ticks, initial shader-compilation frames, or backgrounded-tab resume spikes.
+    if (this.paused || this.clock < 2.5 || elapsed > 1.0) return;
+    if (elapsed > 1 / 25) {
+      this.slowFrames += elapsed > 0.25 ? 2 : 1;
+      this.fastFrames = 0;
+      if (this.slowFrames >= 75 && this.resolutionScale > 0.68) {
+        this.slowFrames = 0;
+        this.resolutionScale = Math.max(0.68, this.resolutionScale * 0.86);
+        this.resize();
+      }
+    } else {
+      this.slowFrames = Math.max(this.slowFrames - 1.5, 0);
+      if (this.resolutionScale < 1 && elapsed < 1 / 46) {
+        this.fastFrames += 1;
+        if (this.fastFrames >= 120) {
+          this.fastFrames = 0;
+          this.resolutionScale = Math.min(1, this.resolutionScale / 0.86);
+          this.resize();
+        }
+      } else {
+        this.fastFrames = Math.max(this.fastFrames - 1, 0);
+      }
+    }
   }
 }

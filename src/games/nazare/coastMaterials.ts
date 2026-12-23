@@ -78,76 +78,78 @@ normal = safeUnit(mix(normal, nonPerturbedNormal, coastSoft));`,
   };
 }
 
-/** Layered sea cliff: black wave-cut shelves, ochre and pale sandstone, scrub on top, sand below. */
+/** Dramatic wet Atlantic basalt cliff base + weathered cool limestone strata + muted Atlantic scrub + breaking shorebreak. */
 const ROCK_COLOR = /* glsl */ `
   float metres = vPlace.y * uUnit;
   vec2 ground = vPlace.xz * uUnit;
   vec4 broad = texture2D(uNoise, ground * 0.0021 + metres * 0.0013);
   vec4 local = texture2D(uNoise, vMapUv * 0.37 + 0.21);
-  // The same rock again at another scale, so the tile never shows.
   vec3 far = texture2D(map, vMapUv * 0.231 + 0.37).rgb;
-  vec3 rock = diffuseColor.rgb * (0.55 + 2.5 * dot(far, vec3(0.333)));
+  vec3 rock = diffuseColor.rgb * (0.58 + 2.15 * dot(far, vec3(0.333)));
 
-  // Strata: colour runs along the beds, which dip and wander with the coast.
+  // Fractured limestone & basalt strata: dramatic cool charcoal-slate and salt-weathered stone (no flat tan clay).
   float bed = metres + 13.0 * (broad.r - 0.5) + 2.4 * (local.r - 0.5);
   float layer = texture2D(uNoise, vec2(0.137, bed * 0.0093)).r;
   float leaf = texture2D(uNoise, vec2(0.613, bed * 0.047)).r;
-  vec3 tint = mix(vec3(0.86, 0.73, 0.6), vec3(1.42, 1.32, 1.14), smoothstep(0.46, 0.68, layer));
-  tint = mix(tint, vec3(0.88, 0.6, 0.42), smoothstep(0.52, 0.72, leaf) * 0.5);
-  tint = mix(tint, vec3(0.46, 0.44, 0.43), (1.0 - smoothstep(0.36, 0.54, layer)) * 0.62 * smoothstep(0.35, 0.6, leaf));
+  vec3 tint = mix(vec3(0.56, 0.54, 0.51), vec3(0.92, 0.86, 0.76), smoothstep(0.46, 0.72, layer));
+  tint = mix(tint, vec3(0.66, 0.54, 0.44), smoothstep(0.56, 0.78, leaf) * 0.34);
+  tint = mix(tint, vec3(0.32, 0.34, 0.37), (1.0 - smoothstep(0.34, 0.56, layer)) * 0.72 * smoothstep(0.32, 0.62, leaf));
 #ifdef SHORE
-  tint = mix(tint, vec3(1.02, 0.84, 0.62), 0.4);
-  float black = 0.0;
+  tint = mix(tint, vec3(0.72, 0.64, 0.53), 0.26);
+  float black = 1.0 - smoothstep(10.0, 28.0, bed + 7.0 * (local.r - 0.5));
 #else
-  float black = 1.0 - smoothstep(17.0, 38.0, bed + 9.0 * (local.r - 0.5));
+  float black = 1.0 - smoothstep(20.0, 46.0, bed + 10.0 * (local.r - 0.5));
 #endif
-  tint = mix(tint, vec3(0.27, 0.275, 0.29), black * 0.9);
+  // Dark wet North Atlantic charcoal basalt across the lower cliff & surge zone.
+  tint = mix(tint, vec3(0.16, 0.175, 0.2), black * 0.92);
   rock *= tint;
-  // Rain and rust draw dark curtains down from the ledges.
+  // Rain, salt, and iron seepage draw deep dark vertical curtains down the strata.
   float curtain = texture2D(uNoise, vec2(vMapUv.x * 0.83, vMapUv.y * 0.05)).r;
-  rock *= 1.0 - 0.38 * smoothstep(0.52, 0.74, curtain);
+  rock *= 1.0 - 0.44 * smoothstep(0.48, 0.74, curtain);
 
-  // Plants hold on wherever it is flat enough, and own the plateau.
+  // Muted dark North Atlantic coastal heather & scrub on upper slopes and headland plateau.
   float flat_ = safeUnit(vUpright).y;
   float bushy = texture2D(uNoise, ground * 0.031).r;
   float fine = texture2D(uNoise, ground * 0.19).r;
   float room = smoothstep(0.42, 0.72, flat_ + 0.5 * (bushy - 0.5)) * smoothstep(0.1, 0.5, vShade.y);
-  float ledge = smoothstep(0.45, 0.8, flat_) * smoothstep(0.5, 0.66, bushy) * smoothstep(22.0, 40.0, metres) * 0.8;
+  float ledge = smoothstep(0.45, 0.8, flat_) * smoothstep(0.5, 0.66, bushy) * smoothstep(24.0, 44.0, metres) * 0.75;
   float green = clamp(max(room, ledge), 0.0, 1.0);
-  vec3 grass = mix(vec3(0.16, 0.17, 0.06), vec3(0.34, 0.27, 0.12), smoothstep(0.35, 0.68, broad.r + 0.5 * (fine - 0.5)));
-  grass = mix(grass, vec3(0.07, 0.095, 0.036), smoothstep(0.42, 0.72, bushy + 0.3 * (fine - 0.5)) * 0.85);
-  grass *= 0.65 + 0.7 * fine;
-  // Footpaths worn down to the sandy soil.
-  grass = mix(grass, vec3(0.44, 0.33, 0.2), (1.0 - smoothstep(0.012, 0.035, abs(broad.r - 0.52))) * 0.7);
+  vec3 grass = mix(vec3(0.1, 0.125, 0.068), vec3(0.22, 0.195, 0.115), smoothstep(0.35, 0.68, broad.r + 0.5 * (fine - 0.5)));
+  grass = mix(grass, vec3(0.055, 0.08, 0.042), smoothstep(0.42, 0.72, bushy + 0.3 * (fine - 0.5)) * 0.85);
+  grass *= 0.65 + 0.65 * fine;
+  grass = mix(grass, vec3(0.3, 0.25, 0.18), (1.0 - smoothstep(0.012, 0.035, abs(broad.r - 0.52))) * 0.55);
   rock = mix(rock, grass, green);
   coastSoft = green * 0.7;
 
-  // Sand: wind-combed and pale above the tide, dark and mirror-wet where the swash has been.
+  // Praia do Norte beach sand & breaking white shorebreak swash lines.
   float sandy = smoothstep(0.3, 0.75, vShade.z + 0.5 * (bushy - 0.5) + 0.25 * (local.r - 0.5)) * step(0.004, vShade.z);
   if (sandy > 0.001) {
     float comb = texture2D(uNoise, ground * vec2(0.045, 0.21)).r;
-    vec3 sand = mix(vec3(0.68, 0.5, 0.31), vec3(0.8, 0.64, 0.43), comb) * (0.86 + 0.24 * fine);
-    float reach = 1.1 + 1.0 * sin(uClock * 0.32 + broad.r * 21.0) + 1.5 * (bushy - 0.5);
-    float damp_ = 1.0 - smoothstep(1.7, 4.4, metres + 2.4 * (bushy - 0.5));
-    sand = mix(sand, sand * vec3(0.42, 0.38, 0.36), damp_);
-    float wash = texture2D(uNoise, ground * 0.043 + vec2(0.0, uClock * 0.01)).a;
-    float lip = (1.0 - smoothstep(reach - 0.1, reach + 0.25, metres)) * smoothstep(0.25, 0.7, wash + smoothstep(reach - 0.9, reach, metres) * 0.5);
-    sand = mix(sand, vec3(0.86, 0.88, 0.88), lip * 0.9);
+    vec3 sand = mix(vec3(0.46, 0.39, 0.31), vec3(0.58, 0.5, 0.39), comb) * (0.86 + 0.24 * fine);
+    float reach = 1.2 + 1.15 * sin(uClock * 0.38 + broad.r * 21.0) + 1.5 * (bushy - 0.5);
+    float damp_ = 1.0 - smoothstep(1.8, 5.2, metres + 2.4 * (bushy - 0.5));
+    sand = mix(sand, sand * vec3(0.38, 0.36, 0.35), damp_);
+    float wash = texture2D(uNoise, ground * 0.043 + vec2(0.0, uClock * 0.014)).a;
+    // Primary swash tongue + secondary rolling shorebreak foam line.
+    float lip = (1.0 - smoothstep(reach - 0.12, reach + 0.28, metres)) * smoothstep(0.24, 0.68, wash + smoothstep(reach - 1.0, reach, metres) * 0.55);
+    float breaker = (1.0 - smoothstep(0.2, 2.4, abs(metres - (0.35 + 0.5 * sin(uClock * 0.6 + ground.x * 0.008 + broad.r * 6.0))))) * smoothstep(0.35, 0.78, wash);
+    float surfFoam = clamp(max(lip * 0.9, breaker * 0.85), 0.0, 1.0);
+    sand = mix(sand, vec3(0.84, 0.87, 0.88), surfFoam);
     rock = mix(rock, sand, sandy);
-    coastWet = damp_ * (1.0 - lip) * sandy * 0.9;
+    coastWet = damp_ * (1.0 - surfFoam) * sandy * 0.92;
     coastSoft = max(coastSoft, sandy * 0.95);
   }
 #ifndef SHORE
-  // Every set throws water up the shelves; it runs back off in white threads.
+  // Atlantic surf surge soaking the dark basalt shelves and draining back in white lace threads.
   float surge = 0.5 + 0.5 * sin(uClock * 0.55 + broad.g * 30.0 + local.r * 4.0);
-  float soaked = 1.0 - smoothstep(5.0, 15.0, metres + 9.0 * (local.r - 0.5));
-  rock *= 1.0 - 0.5 * soaked;
-  coastWet = max(coastWet, soaked * 0.85);
+  float soaked = 1.0 - smoothstep(6.0, 19.0, metres + 9.0 * (local.r - 0.5));
+  rock *= 1.0 - 0.54 * soaked;
+  coastWet = max(coastWet, soaked * 0.92);
   float thread = texture2D(uNoise, vec2(vMapUv.x * 0.9, vMapUv.y * 0.45 + uClock * 0.05)).r;
   float lace = texture2D(uNoise, vMapUv * 0.9 + vec2(0.0, uClock * 0.05)).a;
-  float climb = 2.5 + 6.5 * surge;
+  float climb = 2.6 + 6.8 * surge;
   float white = (1.0 - smoothstep(climb * 0.25, climb, metres)) * smoothstep(0.5, 0.86, 0.5 * thread + 0.55 * lace + 0.3 * (1.0 - smoothstep(0.0, climb, metres)));
-  rock = mix(rock, vec3(0.8, 0.84, 0.85), white * 0.92);
+  rock = mix(rock, vec3(0.76, 0.81, 0.83), white * 0.85);
   coastWet *= 1.0 - white;
 #endif
   diffuseColor.rgb = rock * vShade.x;
@@ -233,25 +235,28 @@ varying vec2 vEdge;
 varying vec3 vWorld;
 varying float vSurge;
 void main() {
-  vec2 at = vec2(vEdge.y, vEdge.x * 62.0);
-  vec2 roll = vec2(0.0, -uClock * 0.9);
-  vec4 big = texture2D(uNoise, (at + roll) * 0.0125);
-  vec4 mid = texture2D(uNoise, (at + roll * 1.6) * vec2(0.037, 0.045) + big.gb * 0.08);
-  vec4 tiny = texture2D(uNoise, (at + roll * 0.6) * 0.13 + mid.gb * 0.05);
-  float web = 0.55 * mid.a + 0.45 * tiny.a;
-  float reach = 0.1 + 0.62 * big.r + 0.16 * vSurge;
-  float boil = 1.0 - smoothstep(reach * 0.18, reach, vEdge.x + 0.22 * (mid.r - 0.5));
-  float veil = (1.0 - smoothstep(0.25, 1.0, vEdge.x)) * smoothstep(0.42, 0.78, web + 0.7 * (big.r - 0.5));
-  float a = clamp(max(boil * smoothstep(0.22, 0.62, web + boil * 0.4), veil * 0.8), 0.0, 1.0);
-  a *= 1.0 - smoothstep(0.8, 1.0, vEdge.x);
-  // Heaped water: the relief of the foam catches the low sun.
-  vec2 slope = (mid.gb - 0.5) * 1.5 + (tiny.gb - 0.5) * 1.1;
+  // Organic, softly feathered surf-surge foam around cliffs & sea stacks (zero hard polygonal skirts).
+  vec2 at = vec2(vEdge.y, vEdge.x * 58.0);
+  vec2 roll = vec2(0.0, -uClock * 0.95);
+  vec4 big = texture2D(uNoise, (at + roll) * 0.014);
+  vec4 mid = texture2D(uNoise, (at + roll * 1.6) * vec2(0.042, 0.052) + big.gb * 0.14);
+  vec4 tiny = texture2D(uNoise, (at + roll * 0.7) * 0.15 + mid.gb * 0.09);
+  float web = 0.52 * mid.a + 0.48 * tiny.a;
+  float reach = 0.14 + 0.46 * big.r + 0.18 * vSurge;
+  float warped = vEdge.x + 0.3 * (mid.r - 0.5) + 0.18 * (big.g - 0.5);
+  float boil = (1.0 - smoothstep(reach * 0.15, reach, warped)) * smoothstep(0.28, 0.66, web + 0.25 * vSurge);
+  float veil = (1.0 - smoothstep(0.22, 0.92, warped)) * smoothstep(0.46, 0.82, web + 0.65 * (big.r - 0.5));
+  float innerSoft = smoothstep(0.0, 0.12, vEdge.x);
+  float outerSoft = 1.0 - smoothstep(0.55, 0.98, vEdge.x + 0.22 * (big.r - 0.5));
+  float a = clamp(max(boil * 0.82, veil * 0.55) * innerSoft * outerSoft, 0.0, 0.84);
+  if (a < 0.015) discard;
+  vec2 slope = (mid.gb - 0.5) * 1.3 + (tiny.gb - 0.5) * 0.9;
   vec3 n = safeUnit(vec3(slope.x, 1.0, slope.y));
-  float sun = clamp(dot(n, uSunDir) * 0.8 + 0.25, 0.0, 1.0);
-  vec3 sunTint = mix(vec3(dot(uSunColor, vec3(0.3, 0.55, 0.15))), uSunColor, 0.5);
-  vec3 color = mix(uZenith, uHorizon, 0.5) * 0.46 + 0.17 + sunTint * 0.3 * sun;
-  color *= 0.45 + 0.62 * smoothstep(0.25, 0.75, 0.5 * mid.r + 0.4 * tiny.r + 0.15 * boil);
-  color = mix(uMid * 0.9 + uGlow * 0.22, color, smoothstep(0.1, 0.65, a));
+  float sun = clamp(dot(n, uSunDir) * 0.75 + 0.25, 0.0, 1.0);
+  vec3 sunTint = mix(vec3(dot(uSunColor, vec3(0.3, 0.55, 0.15))), uSunColor, 0.45);
+  vec3 color = mix(uZenith, uHorizon, 0.5) * 0.42 + 0.15 + sunTint * 0.24 * sun;
+  color *= 0.48 + 0.58 * smoothstep(0.25, 0.75, 0.5 * mid.r + 0.4 * tiny.r + 0.15 * boil);
+  color = mix(uMid * 0.85 + uGlow * 0.18, color, smoothstep(0.08, 0.58, a));
   gl_FragColor = vec4(applyHaze(color, vWorld - cameraPosition), a);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>

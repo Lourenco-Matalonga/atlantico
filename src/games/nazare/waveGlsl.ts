@@ -104,7 +104,7 @@ float waveHeight(float x, float z) {
   float e = d + 0.46 * (q - 30.0);
   h += size * 0.24 * bell(e / (0.62 * uWidth)) * (1.0 - smoothstep(-46.0, -9.0, d)) * bell((q - 30.0) / 190.0);
   h += uAmp * 0.4 * bell((d + 235.0) / 40.0);
-  h += uAmp * 0.045 * sin(0.043 * d) * (1.0 - smoothstep(-320.0, -90.0, d));
+  h += uAmp * (0.022 * sin(0.031 * d + 0.014 * x) + 0.018 * sin(0.023 * d - 0.019 * x + 1.4)) * (1.0 - smoothstep(-360.0, -90.0, d)) * smoothstep(-1350.0, -350.0, d);
   float zg = z - uFlow;
   float near = bell((q - 30.0) / 190.0);
   h += near * uWind * (0.1 * sin(0.52 * x + 0.33 * zg) + 0.08 * sin(0.87 * zg - 0.24 * x + 1.7) + 0.05 * sin(1.13 * x - 0.71 * zg + 0.6));

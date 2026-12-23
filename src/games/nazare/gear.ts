@@ -1,4 +1,4 @@
-/** Painted kit: wetsuit and vest panels, the art on the board, and the sky they shine with. */
+/** Painted kit: matte 5/4mm winter wetsuit, stealth inflation vest, pro carbon/bone tow board, sky IBL. */
 import * as THREE from 'three';
 import { createRandom } from './noiseTexture';
 
@@ -23,11 +23,15 @@ function paintedCanvas(width: number, height: number, paint: (c: CanvasRendering
   return texture;
 }
 
-const NEOPRENE = '#1a1e27';
-const PANEL = '#24304a';
-const COBALT = '#1d4fae';
+const NEOPRENE = '#12161c';
+const PANEL = '#191f28';
+const SLATE = '#222a35';
+const SEAM = 'rgba(58, 70, 86, 0.55)';
 
-/** One tile per garment. The middle of a tile is the front of the body, its two edges meet at the back. */
+/**
+ * Authentic North Atlantic 5/4mm matte-charcoal winter wetsuit & low-profile stealth inflation vest.
+ * Middle of each tile is the front; edges meet cleanly down the back centerline.
+ */
 export function createKitTexture(anisotropy: number): THREE.CanvasTexture {
   const size = 1024;
   const half = size / 2;
@@ -35,7 +39,7 @@ export function createKitTexture(anisotropy: number): THREE.CanvasTexture {
     size,
     size,
     (c) => {
-      const seam = (points: readonly (readonly [number, number])[], color = 'rgba(150,170,205,0.5)', width = 2.5): void => {
+      const seam = (points: readonly (readonly [number, number])[], color = SEAM, width = 2.2): void => {
         c.strokeStyle = color;
         c.lineWidth = width;
         c.beginPath();
@@ -51,107 +55,123 @@ export function createKitTexture(anisotropy: number): THREE.CanvasTexture {
         paint();
         c.restore();
       };
-      // Canvas y runs down, and garments run from the hip or shoulder (bottom) to the cuff (top).
+
+      // Leg tile: matte charcoal neoprene, subtle ergonomic dark-slate side panel, ribbed knee pad.
       inTile(0, 0, () => {
         c.fillStyle = NEOPRENE;
         c.fillRect(0, 0, half, half);
         for (const x of [half * 0.25, half * 0.75]) {
-          c.fillStyle = COBALT;
+          c.fillStyle = PANEL;
           c.beginPath();
-          c.moveTo(x - 26, half);
-          c.bezierCurveTo(x - 34, half * 0.7, x - 14, half * 0.5, x - 18, half * 0.12);
-          c.lineTo(x + 18, half * 0.12);
-          c.bezierCurveTo(x + 14, half * 0.5, x + 34, half * 0.7, x + 26, half);
+          c.moveTo(x - 22, half);
+          c.bezierCurveTo(x - 28, half * 0.7, x - 14, half * 0.5, x - 16, half * 0.12);
+          c.lineTo(x + 16, half * 0.12);
+          c.bezierCurveTo(x + 14, half * 0.5, x + 28, half * 0.7, x + 22, half);
           c.fill();
-          for (const s of [-1, 1]) seam([[x + s * 26, half], [x + s * 27, half * 0.76], [x + s * 18, half * 0.5], [x + s * 18, half * 0.12]]);
+          for (const s of [-1, 1]) {
+            seam([[x + s * 22, half], [x + s * 23, half * 0.74], [x + s * 16, half * 0.48], [x + s * 16, half * 0.12]]);
+          }
         }
-        // Ribbed knee pad.
-        c.fillStyle = '#0d1016';
+        // Dark matte textured Supratex knee pad.
+        c.fillStyle = '#0b0e13';
         c.beginPath();
-        c.ellipse(half / 2, half * 0.505, 62, 58, 0, 0, Math.PI * 2);
+        c.ellipse(half / 2, half * 0.505, 58, 54, 0, 0, Math.PI * 2);
         c.fill();
-        for (let k = -4; k <= 4; k += 1) seam([[half / 2 - 50, half * 0.505 + k * 11], [half / 2 + 50, half * 0.505 + k * 11]], 'rgba(120,135,165,0.45)', 3);
-        c.fillStyle = '#0d1016';
-        c.fillRect(0, half * 0.05, half, 10);
+        for (let k = -4; k <= 4; k += 1) {
+          seam([[half / 2 - 44, half * 0.505 + k * 11], [half / 2 + 44, half * 0.505 + k * 11]], 'rgba(42, 50, 62, 0.6)', 2.5);
+        }
+        // Glued ankle cuff seal.
+        c.fillStyle = '#0a0d12';
+        c.fillRect(0, half * 0.04, half, 12);
       });
+
+      // Arm tile: matte charcoal neoprene with subtle shoulder/forearm thermal panel + sealed wrist cuff.
       inTile(half, 0, () => {
         c.fillStyle = NEOPRENE;
         c.fillRect(0, 0, half, half);
-        c.fillStyle = COBALT;
+        c.fillStyle = PANEL;
         c.beginPath();
         c.moveTo(0, half);
-        c.lineTo(0, half * 0.58);
-        c.quadraticCurveTo(half / 2, half * 0.44, half, half * 0.58);
+        c.lineTo(0, half * 0.6);
+        c.quadraticCurveTo(half / 2, half * 0.48, half, half * 0.6);
         c.lineTo(half, half);
         c.fill();
-        seam([[0, half * 0.58], [half * 0.25, half * 0.52], [half * 0.5, half * 0.507], [half * 0.75, half * 0.52], [half, half * 0.58]]);
-        for (const x of [half * 0.24, half * 0.76]) seam([[x, half * 0.5], [x - 8, half * 0.04]]);
-        c.fillStyle = '#eef2f4';
-        c.fillRect(0, half * 0.79, half, 9);
-        c.fillStyle = '#0d1016';
-        c.fillRect(0, half * 0.03, half, 12);
+        seam([[0, half * 0.6], [half * 0.25, half * 0.54], [half * 0.5, half * 0.525], [half * 0.75, half * 0.54], [half, half * 0.6]]);
+        for (const x of [half * 0.24, half * 0.76]) seam([[x, half * 0.52], [x - 6, half * 0.06]]);
+        // Subtle dark-slate liquid-seam band at upper forearm.
+        c.fillStyle = SLATE;
+        c.fillRect(0, half * 0.76, half, 6);
+        c.fillStyle = '#0a0d12';
+        c.fillRect(0, half * 0.03, half, 14);
       });
+
+      // Trunk tile: seamless charcoal neoprene with dark-slate side gussets.
       inTile(0, half, () => {
         c.fillStyle = NEOPRENE;
         c.fillRect(0, 0, half, half);
         c.fillStyle = PANEL;
-        for (const x of [half * 0.25, half * 0.75]) c.fillRect(x - 34, 0, 68, half);
-        for (const x of [half * 0.25, half * 0.75]) for (const s of [-34, 34]) seam([[x + s, 0], [x + s, half]]);
-        c.fillStyle = COBALT;
-        c.fillRect(0, 0, half, half * 0.26);
-        seam([[0, half * 0.26], [half, half * 0.26]]);
+        for (const x of [half * 0.25, half * 0.75]) c.fillRect(x - 30, 0, 60, half);
+        for (const x of [half * 0.25, half * 0.75]) for (const s of [-30, 30]) seam([[x + s, 0], [x + s, half]]);
+        c.fillStyle = SLATE;
+        c.fillRect(0, 0, half, half * 0.2);
+        seam([[0, half * 0.2], [half, half * 0.2]]);
       });
+
+      // Stealth big-wave inflation vest: matte charcoal/dark-slate segmented foam & CO2 harness.
       inTile(half, half, () => {
-        const glow = c.createLinearGradient(0, 0, 0, half);
-        glow.addColorStop(0, '#ff7a1f');
-        glow.addColorStop(1, '#f4460f');
-        c.fillStyle = glow;
+        const grad = c.createLinearGradient(0, 0, 0, half);
+        grad.addColorStop(0, '#1c222c');
+        grad.addColorStop(1, '#12161d');
+        c.fillStyle = grad;
         c.fillRect(0, 0, half, half);
-        // Foam ribs: a dark groove and a lit lip for each.
-        for (let k = 1; k < 9; k += 1) {
-          const y = (half * k) / 9;
-          c.fillStyle = 'rgba(90,20,0,0.55)';
+        // Low-profile segmented impact/CO2 baffles.
+        for (let k = 1; k < 8; k += 1) {
+          const y = (half * k) / 8;
+          c.fillStyle = 'rgba(6, 9, 13, 0.75)';
           c.fillRect(0, y, half, 5);
-          c.fillStyle = 'rgba(255,205,150,0.4)';
-          c.fillRect(0, y + 5, half, 3);
+          c.fillStyle = 'rgba(72, 86, 106, 0.25)';
+          c.fillRect(0, y + 5, half, 2);
         }
+        // Matte black side compression straps.
         for (const x of [half * 0.25, half * 0.75]) {
-          c.fillStyle = '#171a21';
-          c.fillRect(x - 24, 0, 48, half);
-          for (const y of [half * 0.35, half * 0.6, half * 0.84]) {
-            c.fillStyle = '#ffd21c';
-            c.fillRect(x - 28, y, 56, 13);
+          c.fillStyle = '#0d1015';
+          c.fillRect(x - 20, 0, 40, half);
+          for (const y of [half * 0.34, half * 0.62, half * 0.84]) {
+            c.fillStyle = '#2b3340';
+            c.fillRect(x - 22, y, 44, 10);
           }
         }
-        for (const y of [half * 0.27, half * 0.66]) {
-          c.fillStyle = '#f2f6ee';
-          c.fillRect(0, y, half, 26);
-          c.fillStyle = 'rgba(120,130,135,0.55)';
-          for (let x = 0; x < half; x += 10) c.fillRect(x, y, 2, 26);
-        }
-        // Zip down the chest; spine panel over the join at the back.
-        c.fillStyle = '#12151a';
-        c.fillRect(half / 2 - 8, 0, 16, half);
-        c.fillStyle = '#c8ced2';
-        for (let y = 0; y < half; y += 9) c.fillRect(half / 2 - 3, y, 6, 4);
-        c.fillStyle = '#171a21';
-        c.fillRect(0, half * 0.08, 22, half * 0.84);
-        c.fillRect(half - 22, half * 0.08, 22, half * 0.84);
+        // Center chest zip & subtle steel-grey teeth.
+        c.fillStyle = '#0b0e12';
+        c.fillRect(half / 2 - 7, 0, 14, half);
+        c.fillStyle = '#4e5866';
+        for (let y = 0; y < half; y += 10) c.fillRect(half / 2 - 2.5, y, 5, 3.5);
+        // Small understated dark-crimson CO2 cartridge pull-tab on lower front right.
+        c.fillStyle = '#7e2226';
+        c.fillRect(half * 0.37, half * 0.68, 22, 10);
+        // Clean collar & waist binding + back spine reinforcement.
+        c.fillStyle = '#0c0f14';
+        c.fillRect(0, half * 0.08, 18, half * 0.84);
+        c.fillRect(half - 18, half * 0.08, 18, half * 0.84);
         c.fillRect(0, 0, half, 12);
         c.fillRect(0, half - 14, half, 14);
       });
-      // Jersey weave, so wet neoprene is never one flat colour.
+
+      // Fine matte neoprene jersey micro-grain.
       const random = createRandom(303);
-      for (let k = 0; k < 26000; k += 1) {
-        c.fillStyle = random() < 0.5 ? 'rgba(255,255,255,0.035)' : 'rgba(0,0,0,0.07)';
-        c.fillRect(random() * size, random() * size, 1 + random() * 5, 1.5);
+      for (let k = 0; k < 28000; k += 1) {
+        c.fillStyle = random() < 0.5 ? 'rgba(255,255,255,0.028)' : 'rgba(0,0,0,0.08)';
+        c.fillRect(random() * size, random() * size, 1 + random() * 4.5, 1.5);
       }
     },
     anisotropy,
   );
 }
 
-/** Deck on the upper half, hull on the lower; tail to nose runs left to right. */
+/**
+ * Authentic Nazaré pro tow-in board finish: matte bone off-white fiberglass + dark carbon-graphite
+ * stringer, rail reinforcement patches, and subtle wax grain. No neon paint or billboard text.
+ */
 export function createBoardTexture(anisotropy: number): THREE.CanvasTexture {
   const w = 1024;
   const h = 512;
@@ -159,20 +179,12 @@ export function createBoardTexture(anisotropy: number): THREE.CanvasTexture {
     w,
     h,
     (c) => {
-      const yellow = '#ffc200';
-      const orange = '#ff4e0a';
-      const ink = '#13161c';
-      const chevron = (x: number, y: number, tall: number, deep: number, thick: number, color: string): void => {
-        c.fillStyle = color;
-        c.beginPath();
-        c.moveTo(x, y);
-        c.lineTo(x + deep, y + tall / 2);
-        c.lineTo(x, y + tall);
-        c.lineTo(x + thick, y + tall);
-        c.lineTo(x + deep + thick, y + tall / 2);
-        c.lineTo(x + thick, y);
-        c.fill();
-      };
+      const bone = '#e6e4de';
+      const hullWhite = '#dce0e5';
+      const carbon = '#191d24';
+      const graphite = '#2a303a';
+      const random = createRandom(709);
+
       for (const deck of [true, false]) {
         const y = deck ? 0 : h / 2;
         const tall = h / 2;
@@ -180,31 +192,50 @@ export function createBoardTexture(anisotropy: number): THREE.CanvasTexture {
         c.beginPath();
         c.rect(0, y, w, tall);
         c.clip();
-        c.fillStyle = deck ? yellow : '#fdfbf2';
+
+        c.fillStyle = deck ? bone : hullWhite;
         c.fillRect(0, y, w, tall);
-        // Flame orange nose and tail, with ink pinstripes between the colours.
-        c.fillStyle = orange;
-        c.fillRect(w * 0.87, y, w * 0.13, tall);
-        c.fillRect(0, y, w * 0.11, tall);
-        chevron(w * 0.8, y, tall, 74, 46, orange);
-        chevron(w * 0.775, y, tall, 74, 12, ink);
-        chevron(w * 0.86, y, tall, 74, 12, ink);
-        chevron(w * 0.1, y, tall, 40, 10, ink);
-        chevron(w * 0.14, y, tall, 40, 26, orange);
-        c.fillStyle = 'rgba(90,60,20,0.55)';
-        c.fillRect(0, y + tall / 2 - 1.5, w, 3);
-        c.textAlign = 'center';
-        c.textBaseline = 'middle';
-        c.fillStyle = ink;
-        c.font = '900 italic 64px "Arial Black", Arial, sans-serif';
+
+        // Dark carbon-graphite tail reinforcement patch (authentic heavy leaded tow board).
+        c.fillStyle = carbon;
+        c.fillRect(0, y, w * 0.18, tall);
+        // Subtle carbon-weave diagonal crosshatch on the tail & rails.
+        c.strokeStyle = 'rgba(255, 255, 255, 0.06)';
+        c.lineWidth = 2;
+        for (let k = -tall; k < w * 0.22; k += 8) {
+          c.beginPath();
+          c.moveTo(k, y);
+          c.lineTo(k + tall, y + tall);
+          c.stroke();
+        }
+
+        // Sleek carbon rail trim bands along outer edges of the board.
+        c.fillStyle = graphite;
+        c.fillRect(0, y, w, 16);
+        c.fillRect(0, y + tall - 16, w, 16);
+
+        // Subtle dark carbon nose tip reinforcement.
+        c.fillStyle = carbon;
+        c.fillRect(w * 0.93, y, w * 0.07, tall);
+
+        // Crisp hairline carbon centerline stringer.
+        c.fillStyle = 'rgba(26, 31, 38, 0.85)';
+        c.fillRect(0, y + tall / 2 - 2, w, 4);
+
+        // Minimalist pro shaper graphite stripe near upper third.
+        c.fillStyle = 'rgba(34, 40, 48, 0.28)';
+        c.fillRect(w * 0.72, y + 18, 6, tall - 36);
+        c.fillStyle = 'rgba(130, 32, 36, 0.55)';
+        c.fillRect(w * 0.732, y + 18, 2.5, tall - 36);
+
+        // Subtle matte deck wax texture over the standing area.
         if (deck) {
-          // The deck is unwrapped from below, so its lettering is painted flipped to read right.
-          c.translate(0, y + tall / 2);
-          c.scale(1, -1);
-          c.fillText('NAZARÉ', w * 0.728, 3, 170);
-        } else {
-          c.font = '900 italic 120px "Arial Black", Arial, sans-serif';
-          c.fillText('NAZARÉ', w * 0.45, y + tall / 2 + 6, 420);
+          for (let i = 0; i < 4200; i += 1) {
+            const wx = w * (0.18 + random() * 0.62);
+            const wy = y + 24 + random() * (tall - 48);
+            c.fillStyle = random() < 0.55 ? 'rgba(255,255,255,0.08)' : 'rgba(160,165,172,0.07)';
+            c.fillRect(wx, wy, 2 + random() * 5, 2 + random() * 3);
+          }
         }
         c.restore();
       }
@@ -240,7 +271,6 @@ export function createSkyPanorama(look: SkyLook): THREE.DataTexture {
       if (up < 0) color.copy(look.sea).lerp(look.horizon, 0.35 * (1 + up) ** 6);
       else {
         color.copy(look.horizon).lerp(look.zenith, up ** 0.52);
-        // Broad soft banks of cloud give the clearcoat something to slide over.
         const bank = THREE.MathUtils.smoothstep(Math.sin(a * 3 + up * 5) * Math.sin(a * 7 + 1.7) + 0.5 * Math.sin(up * 21 + a * 2), 0.1, 0.9);
         color.lerp(color.clone().setScalar(0.85), bank * (0.35 + 0.4 * look.cloud));
         const sun = Math.max(dir.dot(look.sun), 0);

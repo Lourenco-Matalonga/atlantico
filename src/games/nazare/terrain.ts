@@ -276,18 +276,19 @@ function buildStack(stack: Stack, seed: number, detail: Detail): { geometry: THR
   return { geometry: surface.build(), feet };
 }
 
-/** Foam aprons hug the rock: from just inside it to `reach` units out to sea. */
+/** Soft organic surf-surge foam aprons hugging sea level around rocks & stacks. */
 function buildApron(feet: readonly Foot[], reach: number, every: number, inner: (foot: Foot) => number): THREE.BufferGeometry {
-  const rows = [0, 0.1, 0.24, 0.45, 0.7, 1];
+  const rows = [0, 0.12, 0.28, 0.48, 0.72, 1];
   const picked = feet.filter((_, i) => i % every === 0 || i === feet.length - 1);
   const positions: number[] = [];
   const edges: number[] = [];
   const index: number[] = [];
   picked.forEach((foot, i) => {
-    const from = inner(foot) - 3;
+    const from = inner(foot) - 2.2;
+    const organicReach = reach * (0.72 + 0.56 * (0.5 + 0.5 * fbm3(foot.x * 0.06, foot.z * 0.06, 2.3, 2)));
     for (const edge of rows) {
-      const push = from + (reach + 3) * edge;
-      positions.push(foot.x + foot.nx * push, 1.5 - 0.95 * edge, foot.z + foot.nz * push);
+      const push = from + (organicReach + 2.2) * edge;
+      positions.push(foot.x + foot.nx * push, 0.45 - 0.38 * edge, foot.z + foot.nz * push);
       edges.push(edge, foot.along * 1.55);
     }
     if (i === picked.length - 1) return;
@@ -335,7 +336,7 @@ export function buildRockwork(tier: ResolvedQuality['tier']): Rockwork {
   STACKS.forEach((stack, k) => {
     const built = buildStack(stack, k + 1, detail);
     rocks.push(built.geometry);
-    aprons.push(buildApron(built.feet, 15, 2, () => 1.5));
+    aprons.push(buildApron(built.feet, 13, 1, () => 1.0));
     impacts.push(...built.feet.filter((foot) => foot.nz > 0.2));
   });
   return { rock: merge(rocks), apron: merge(aprons), impacts };
@@ -413,7 +414,7 @@ export function buildShore(tier: ResolvedQuality['tier'], shoreZ: number): THREE
       const held = 0.4 + noise3(x * 0.018, y * 0.05, 2);
       const rough = 9 * fbm3(x * 0.024, y * 0.02, 6, 4) + 2.4 * fbm3(x * 0.1, y * 0.12, 3, 2);
       const push = gully + face * beds * held + rough * (0.35 + 0.65 * face) - 6 * smooth(0.92, 1, f) ** 2;
-      const talus = 1 - smooth(0.1, 0.34, f + 0.2 * (noise3(x * 0.02, 4.4) - 0.5));
+      const talus = 0.65 * (1 - smooth(0.02, 0.14, f + 0.14 * (noise3(x * 0.02, 4.4) - 0.5)));
       put(foot - back + push, y, push, Math.max(smooth(0.93, 1, f), 0.42 * talus), talus);
     }
     const rim = { z: lastZ, y: lastY };

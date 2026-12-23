@@ -122,8 +122,9 @@ void main() {
 
   // Coordinates that ride with the water, not with the wave.
   vec2 g = vec2(vWorld.x, vWorld.z - uFlow);
-  // The same water at an odd angle: mixing both keeps the noise tile from showing across the bay.
+  // Three non-aligned rotated frames eliminate corduroy stripes & repeating tiles across the whole bay.
   vec2 skew = mat2(0.82, 0.57, -0.57, 0.82) * g;
+  vec2 skew2 = mat2(0.54, -0.84, 0.84, 0.54) * g;
   float q = wavePocket(vWorld.x);
   float d = waveCrestZ(vWorld.x) - vWorld.z;
   float width = waveWidth(q);
@@ -135,17 +136,23 @@ void main() {
   float steep = clamp(1.0 - ng.y, 0.0, 1.0);
   float onFace = smoothstep(-0.05, 0.12, u) * (1.0 - smoothstep(0.8, 1.25, u));
 
-  // ---- ripples: long chop, short chop, then capillaries that only resolve up close
+  // ---- multi-directional North Atlantic chop & domain-warped FBM swells (zero concentric striping)
   float fine = 1.0 / (1.0 + dist * 0.012);
-  vec4 s1 = texture2D(uNoise, g * 0.0127 + vec2(0.006, 0.004) * uTime);
-  vec4 s2 = texture2D(uNoise, g.yx * 0.047 - vec2(0.011, 0.007) * uTime);
-  vec4 s3 = texture2D(uNoise, g * vec2(0.19, 0.13) + vec2(0.021, 0.013) * uTime);
-  vec2 bump = (s1.gb - 0.5) * 0.5 + (s2.gb - 0.5) * 0.5 + (s3.gb - 0.5) * 0.55 * fine;
+  float farSoft = 1.0 / (1.0 + dist * 0.0028);
+  vec4 warpFar = texture2D(uNoise, skew2 * 0.0037 + vec2(0.002, -0.0015) * uTime);
+  vec4 s0 = texture2D(uNoise, skew * 0.0068 + (warpFar.gb - 0.5) * 0.18 + vec2(-0.003, 0.0025) * uTime);
+  vec4 s1 = texture2D(uNoise, g * 0.0137 + (warpFar.gb - 0.5) * 0.12 + vec2(0.006, 0.004) * uTime);
+  vec4 s2 = texture2D(uNoise, skew2 * 0.041 - vec2(0.011, 0.007) * uTime);
+  vec4 s3 = texture2D(uNoise, skew * vec2(0.17, 0.13) + vec2(0.021, 0.013) * uTime);
+  // Subtle crossed Gerstner-like swell normal blend in the open ocean so Heli view stays rich and organic.
+  float swellA = sin(dot(g, vec2(0.038, 0.052)) + uTime * 0.65 + warpFar.r * 5.0);
+  float swellB = sin(dot(g, vec2(-0.047, 0.031)) + uTime * 0.52 + s0.r * 4.5);
+  vec2 openSwell = (vec2(0.038, 0.052) * swellA + vec2(-0.047, 0.031) * swellB) * 1.15 * farSoft * (1.0 - onFace * 0.75);
+  vec2 bump = openSwell + (s0.gb - 0.5) * 0.36 * farSoft + (s1.gb - 0.5) * 0.42 * farSoft + (s2.gb - 0.5) * 0.46 * farSoft + (s3.gb - 0.5) * 0.52 * fine;
 #ifdef RICH_WATER
   float close = 1.0 / (1.0 + dist * dist * 0.0011);
   vec4 s4 = texture2D(uNoise, g.yx * vec2(0.52, 0.43) - vec2(0.045, 0.03) * uTime);
   vec4 s5 = texture2D(uNoise, g * vec2(1.13, 0.94) + vec2(0.08, -0.06) * uTime + s3.rg * 0.05);
-  // Capillaries: a crisp skin of tiny wind ripples, alive in gusts and slick in between.
   vec4 s6 = texture2D(uNoise, g.yx * vec2(2.9, 2.3) + vec2(0.16, 0.11) * uTime + s4.rg * 0.06);
   float gust = 0.35 + 1.1 * smoothstep(0.32, 0.68, s2.r);
   bump += ((s4.gb - 0.5) * 0.7 + (s5.gb - 0.5) * 0.62 * gust) * close;
@@ -154,56 +161,50 @@ void main() {
   vec4 s4 = s3;
 #endif
   bump *= uRipple * mix(1.0, 0.62, onFace);
-  // Gravity ribs: the wind sea wraps up the wall as long ridges lying along the wave.
-  float ribAt = g.y * 1.05 + (s1.r - 0.5) * 16.0 + (s2.r - 0.5) * 5.0;
-  float ribFade = onFace * smoothstep(0.08, 0.35, steep) * (1.0 - smoothstep(30.0, 230.0, dist)) * (0.35 + 0.65 * uRipple);
-  bump.y += (cos(ribAt) * 0.6 + cos(ribAt * 2.3 + s1.r * 9.0) * 0.4) * 0.23 * ribFade * smoothstep(0.2, 0.75, s2.a + s1.r * 0.6);
+  // Subtle wind-drawn gravity ribs up the steep face only.
+  float ribAt = g.y * 0.92 + (s1.r - 0.5) * 18.0 + (s2.r - 0.5) * 6.0;
+  float ribFade = onFace * smoothstep(0.12, 0.4, steep) * (1.0 - smoothstep(28.0, 190.0, dist)) * (0.32 + 0.68 * uRipple);
+  bump.y += (cos(ribAt) * 0.58 + cos(ribAt * 2.3 + s1.r * 9.0) * 0.42) * 0.2 * ribFade * smoothstep(0.22, 0.75, s2.a + s1.r * 0.6);
   vec3 tz = safeUnit(vec3(0.0, -ng.z, ng.y));
   vec3 n = safeUnit(ng + vec3(1.0, 0.0, 0.0) * bump.x + tz * bump.y);
-  // Never let a ripple face away from the eye: it would sparkle black.
   n = safeUnit(n + v * max(0.0, 0.06 - dot(n, v)));
 
-  // ---- the body of water
+  // ---- cold winter North Atlantic water body
   float facing = clamp(dot(n, v), 0.0, 1.0);
   float fresnel = 0.02 + 0.98 * grazing(n, v, 5.0);
-  // A wind-roughened sea never becomes a mirror, however low you look across it.
-  fresnel = min(fresnel, 0.52) * mix(1.0, 0.58, onFace * smoothstep(0.1, 0.5, steep));
+  fresnel = min(fresnel, 0.56) * mix(1.0, 0.6, onFace * smoothstep(0.1, 0.5, steep));
   vec3 r = reflect(-v, n);
-  r.y = abs(r.y) + 0.15 + 0.08 * uRipple;
-  vec3 sky = skyMirror(safeUnit(r)) * 0.9;
-  // What a ruffled sea mirrors is mostly the high sky, not the glow on the horizon.
-  sky = mix(sky, uZenith * 1.05, 0.42);
-  // Light that has bounced off the sea comes back a little greener than the sky that sent it.
-  sky *= vec3(0.74, 0.94, 0.98);
-  // Under the lip there is no sky, only light that has already come through the water overhead.
+  r.y = abs(r.y) + 0.14 + 0.08 * uRipple;
+  vec3 sky = skyMirror(safeUnit(r)) * 0.86;
+  sky = mix(sky, uZenith * 0.96, 0.44);
+  // Cold Atlantic reflection tint (muted slate-blue/grey-green, never tropical cyan).
+  sky *= vec3(0.78, 0.89, 0.94);
+  // Under the lip there is no sky, only filtered cold sea-glass light coming through the arch.
   float hit = lipThrow(vWorld.x);
   float ceiling = lipLanding() * hit;
   float roofed = smoothstep(0.3, 0.85, hit) * smoothstep(0.0, 0.1, u) * (1.0 - smoothstep(ceiling - 0.14, ceiling + 0.03, u)) * smoothstep(-16.0, -4.0, q);
   float deepIn = 1.0 - smoothstep(-6.0, 0.75 * hollow, q);
-  sky = mix(sky, (uGlow * uGlowPower * 0.5 + uMid * 0.7) * mix(1.0, 0.55, deepIn), roofed * 0.85);
+  sky = mix(sky, (uGlow * uGlowPower * 0.46 + uMid * 0.72) * mix(1.0, 0.5, deepIn), roofed * 0.86);
 
-  // Cobalt in the flats, indigo where the trough drops away over the canyon.
+  // Deep slate-indigo in the open Atlantic and canyon trough; cold gunmetal-teal climbing the wall.
   float front = smoothstep(-7.0, 3.0, d);
   float trough = smoothstep(0.5, 0.95, u) * (1.0 - smoothstep(1.5, 3.2, u)) * smoothstep(0.35, 0.8, size);
-  vec3 abyss = mix(uDeep * vec3(0.9, 0.95, 1.22), uDeep * vec3(0.72, 0.5, 1.02), trough);
-  vec3 body = mix(abyss, uMid, smoothstep(0.02, 0.62, h01) * mix(0.42, 0.88, front) + 0.16 * s1.r);
-  // Water drawn up the face: long vertical filaments of light and shade.
+  vec3 abyss = mix(uDeep * vec3(0.92, 0.96, 1.12), uDeep * vec3(0.72, 0.76, 1.04), trough);
+  vec3 body = mix(abyss, uMid, smoothstep(0.02, 0.65, h01) * mix(0.38, 0.86, front) + 0.14 * s0.r);
   float streak = texture2D(uNoise, vec2(g.x * 0.055, g.y * 0.0085)).r * 0.6 + texture2D(uNoise, vec2(g.x * 0.17 + 0.3, g.y * 0.021)).r * 0.4;
-  body *= mix(1.0, 0.62 + 0.8 * streak, onFace);
+  body *= mix(1.0, 0.62 + 0.78 * streak, onFace);
 
-  // Sun coming through the thin upper wall.
+  // Cold sea-glass olive-jade crest translucency backlit by the low winter sun.
   float fvLen = length(v.xz);
   vec2 flatView = fvLen > 0.001 ? -v.xz / fvLen : vec2(0.0, 1.0);
   float through = max(dot(flatView, safeUnit(uSunDir.xz)), 0.0);
-  float thin = smoothstep(0.36, 1.0, h01);
-  float lens = thin * smoothstep(0.08, 0.42, steep) * step(-2.0, d) * smoothstep(0.35, 0.8, size);
-  // Each ripple is a little lens: the light in the wall is broken up, never a smooth gradient.
+  float thin = smoothstep(0.4, 1.0, h01);
+  float lens = thin * smoothstep(0.1, 0.44, steep) * step(-2.0, d) * smoothstep(0.35, 0.8, size);
   float ripple = clamp(0.5 + 0.9 * bump.y + 0.7 * bump.x, 0.0, 1.0);
-  float scatter = lens * (0.36 + 0.85 * through * through) * (0.2 + 0.95 * streak + 0.35 * s4.r) * (0.45 + 1.1 * ripple);
+  float scatter = lens * (0.3 + 0.88 * through * through) * (0.2 + 0.95 * streak + 0.32 * s4.r) * (0.45 + 1.05 * ripple);
   vec3 glow = uGlow * uGlowPower * scatter;
-  // The last metre under the crest goes warm, almost yellow-green.
-  glow += (uGlow * 0.5 + uSunColor * vec3(0.05, 0.075, 0.02)) * smoothstep(0.84, 1.0, h01) * lens * through;
-  glow += uGlow * 0.1 * onFace * h01 * (0.4 + facing);
+  glow += (uGlow * 0.45 + uSunColor * vec3(0.055, 0.072, 0.024)) * smoothstep(0.84, 1.0, h01) * lens * through;
+  glow += uGlow * 0.08 * onFace * h01 * (0.4 + facing);
 
   vec3 color = body * (0.55 + 0.5 * max(dot(n, uSunDir), 0.0) * (1.0 - 0.8 * roofed)) + glow * (1.0 - 0.6 * fresnel) * mix(1.0, 0.8, roofed);
   color = mix(color, sky, fresnel);
@@ -234,8 +235,12 @@ void main() {
   float dregs = onFace * (0.26 + 0.4 * exp(-max(q, 0.0) / 45.0)) * smoothstep(0.3, 0.7, size);
   // The feathering edge about to throw.
   float feather = smoothstep(-7.0, -1.0, d) * (1.0 - smoothstep(0.02, 0.16, u)) * (1.0 - smoothstep(15.0, 110.0, q)) * smoothstep(0.55, 0.8, size);
-  float caps = uWhitecaps * smoothstep(0.66, 0.82, s1.r) * (1.0 - onFace) * 0.75;
-  float surf = (1.0 - smoothstep(uShoreZ + 20.0, uShoreZ + 150.0, vWorld.z)) * smoothstep(0.35, 0.8, sin(vWorld.z * 0.13 + uTime * 0.5 + s1.r * 5.0));
+  float caps = uWhitecaps * smoothstep(0.64, 0.82, s0.r * 0.45 + s1.r * 0.55) * (1.0 - onFace) * 0.72;
+  // Multi-band organic breaking shorebreak lines along Praia do Norte beach.
+  float shoreBand = 1.0 - smoothstep(uShoreZ + 12.0, uShoreZ + 185.0, vWorld.z);
+  float sbWaveA = smoothstep(0.42, 0.85, sin(vWorld.z * 0.11 + uTime * 0.55 + s0.r * 7.5 + sin(vWorld.x * 0.009) * 2.2));
+  float sbWaveB = smoothstep(0.55, 0.9, sin(vWorld.z * 0.18 + uTime * 0.78 + s1.r * 6.0));
+  float surf = shoreBand * clamp(sbWaveA * 0.85 + sbWaveB * 0.55, 0.0, 1.0);
 
   float solid = smoothstep(1.02 - cover * 1.22, 1.3 - cover * 1.1, 0.62 * churn + 0.5 * web + cover * 0.22);
   solid *= smoothstep(0.03, 0.2, cover);
@@ -276,11 +281,11 @@ void main() {
 }
 `;
 
-/** Offsets that are uniform across the wave face, then grow out to the horizon. */
+/** Offsets that are uniform across the wave face, then grow gently out to the horizon (no banding). */
 function rowOffsets(count: number): number[] {
-  const near = Math.round(count * 0.58);
-  const lo = -13;
-  const hi = 46;
+  const near = Math.round(count * 0.54);
+  const lo = -16;
+  const hi = 50;
   const step = (hi - lo) / near;
   const out: number[] = [];
   for (let i = 0; i <= near; i += 1) out.push(lo + step * i);

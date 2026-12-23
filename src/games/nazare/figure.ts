@@ -1,7 +1,7 @@
 /**
- * Bodies made of soft tubes. A `SoftTube` is a sleeve of skin round a bent bone: give it
- * three joints and it rebuilds itself with a rounded knee or elbow, so nothing on the
- * surfer is a stack of cylinders. Also the parts that never bend: heads, hands and feet.
+ * Bodies made of soft tubes. A `SoftTube` is a sleeve of skin round a bent bone using
+ * parallel-transport framing so seams NEVER twist or corkscrew across the torso or limbs.
+ * Also the parts that never bend: neoprene-hooded head, gloved hand and surf boot.
  */
 import * as THREE from 'three';
 import { fuse, painted, type Place } from './meshKit';
@@ -22,8 +22,8 @@ function ringAt(rings: readonly Ring[], f: number, out: [number, number, number]
 }
 
 /**
- * Skin over two bones. `front` says which way the kneecap (or the inside of the elbow) looks,
- * at either end, so forearms and torsos can twist.
+ * Skin over two bones using parallel-transport framing so UV seams stay cleanly aligned
+ * along the spine/limb without corkscrewing across the torso or vest.
  */
 export class SoftTube {
   readonly mesh: THREE.Mesh<THREE.BufferGeometry, THREE.Material>;
@@ -31,16 +31,31 @@ export class SoftTube {
   private readonly normal: THREE.BufferAttribute;
   private readonly rows: number;
   private readonly shape: Float32Array;
+  private readonly spinePts: Float32Array;
+  private readonly tangents: Float32Array;
+  private readonly transported: Float32Array;
   private readonly point = new THREE.Vector3();
   private readonly ahead = new THREE.Vector3();
   private readonly tangent = new THREE.Vector3();
+  private readonly prevTan = new THREE.Vector3();
   private readonly side = new THREE.Vector3();
   private readonly face = new THREE.Vector3();
+  private readonly endTarget = new THREE.Vector3();
+  private readonly rot = new THREE.Quaternion();
 
   /** `bend` = share of the length the joint spreads over; `atlas` = [u0, v0, u1, v1] on the kit map. */
-  constructor(rings: readonly Ring[], rows: number, atlas: readonly [number, number, number, number], material: THREE.Material, private readonly bend = 0.16) {
+  constructor(
+    rings: readonly Ring[],
+    rows: number,
+    atlas: readonly [number, number, number, number],
+    material: THREE.Material,
+    private readonly bend = 0.16,
+  ) {
     this.rows = rows;
     this.shape = new Float32Array((rows + 1) * 3);
+    this.spinePts = new Float32Array((rows + 1) * 3);
+    this.tangents = new Float32Array((rows + 1) * 3);
+    this.transported = new Float32Array((rows + 1) * 3);
     const stride = AROUND + 1;
     const count = (rows + 1) * stride;
     const uv = new Float32Array(count * 2);
@@ -67,7 +82,6 @@ export class SoftTube {
     this.mesh = new THREE.Mesh(geometry, material);
     this.mesh.castShadow = true;
     this.mesh.receiveShadow = true;
-    // The surfer is always in frame, and the sleeve moves under its bounds.
     this.mesh.frustumCulled = false;
   }
 
@@ -78,7 +92,6 @@ export class SoftTube {
     if (f <= lo) out.lerpVectors(a, b, f / corner);
     else if (f >= hi) out.lerpVectors(b, c, (f - corner) / (1 - corner));
     else {
-      // Quadratic Bézier from one straight to the other, pulled back out toward the joint.
       const t = (f - lo) / (hi - lo);
       const ka = lo / corner;
       const kc = (hi - corner) / (1 - corner);
@@ -94,31 +107,86 @@ export class SoftTube {
   }
 
   set(a: THREE.Vector3, b: THREE.Vector3, c: THREE.Vector3, frontA: THREE.Vector3, frontC: THREE.Vector3): void {
-    const { point, ahead, tangent, side, face, shape, rows } = this;
+    const { point, ahead, tangent, prevTan, side, face, endTarget, rot, shape, spinePts, tangents, transported, rows } = this;
     const upper = a.distanceTo(b);
-    const corner = THREE.MathUtils.clamp(upper / Math.max(upper + b.distanceTo(c), 1e-5), 0.2, 0.8);
-    const position = this.position.array as Float32Array;
-    const normal = this.normal.array as Float32Array;
-    let k = 0;
+    const totalLen = Math.max(upper + b.distanceTo(c), 1e-5);
+    const corner = THREE.MathUtils.clamp(upper / totalLen, 0.2, 0.8);
+
+    // Pass 1: evaluate spine points, tangents, and rotation-minimizing parallel-transport frame.
     for (let j = 0; j <= rows; j += 1) {
       const f = j / rows;
       this.spine(a, b, c, corner, f, point);
       this.spine(a, b, c, corner, Math.min(f + 0.02, 1), ahead);
       this.spine(a, b, c, corner, Math.max(f - 0.02, 0), tangent);
-      tangent.subVectors(ahead, tangent).normalize();
-      face.lerpVectors(frontA, frontC, THREE.MathUtils.smoothstep(f, 0.1, 0.9));
-      face.addScaledVector(tangent, -face.dot(tangent));
-      if (face.lengthSq() < 1e-8) face.set(0, 0, 1).addScaledVector(tangent, -tangent.z);
-      face.normalize();
+      tangent.subVectors(ahead, tangent);
+      if (tangent.lengthSq() < 1e-10) tangent.set(0, 1, 0);
+      else tangent.normalize();
+      spinePts[j * 3] = point.x;
+      spinePts[j * 3 + 1] = point.y;
+      spinePts[j * 3 + 2] = point.z;
+      tangents[j * 3] = tangent.x;
+      tangents[j * 3 + 1] = tangent.y;
+      tangents[j * 3 + 2] = tangent.z;
+
+      if (j === 0) {
+        face.copy(frontA).addScaledVector(tangent, -frontA.dot(tangent));
+        if (face.lengthSq() < 1e-8) {
+          face.set(0, 0, 1).addScaledVector(tangent, -tangent.z);
+          if (face.lengthSq() < 1e-8) face.set(1, 0, 0).addScaledVector(tangent, -tangent.x);
+        }
+        face.normalize();
+      } else {
+        rot.setFromUnitVectors(prevTan, tangent);
+        face.applyQuaternion(rot);
+        face.addScaledVector(tangent, -face.dot(tangent));
+        if (face.lengthSq() > 1e-10) face.normalize();
+      }
+      prevTan.copy(tangent);
+      transported[j * 3] = face.x;
+      transported[j * 3 + 1] = face.y;
+      transported[j * 3 + 2] = face.z;
+    }
+
+    // Compute smooth, bounded twist from transported end frame to frontC (prevents corkscrew seams).
+    endTarget.copy(frontC).addScaledVector(prevTan, -frontC.dot(prevTan));
+    let twistAngle = 0;
+    if (endTarget.lengthSq() > 1e-8) {
+      endTarget.normalize();
+      side.crossVectors(prevTan, face);
+      const cosA = THREE.MathUtils.clamp(face.dot(endTarget), -1, 1);
+      const sinA = side.dot(endTarget);
+      twistAngle = THREE.MathUtils.clamp(Math.atan2(sinA, cosA), -0.62, 0.62);
+    }
+
+    // Pass 2: build rings around the parallel-transported + smoothly twisted frame.
+    const position = this.position.array as Float32Array;
+    const normal = this.normal.array as Float32Array;
+    let k = 0;
+    for (let j = 0; j <= rows; j += 1) {
+      const f = j / rows;
+      point.set(spinePts[j * 3]!, spinePts[j * 3 + 1]!, spinePts[j * 3 + 2]!);
+      tangent.set(tangents[j * 3]!, tangents[j * 3 + 1]!, tangents[j * 3 + 2]!);
+      face.set(transported[j * 3]!, transported[j * 3 + 1]!, transported[j * 3 + 2]!);
       side.crossVectors(tangent, face);
+      if (Math.abs(twistAngle) > 1e-4) {
+        const theta = twistAngle * THREE.MathUtils.smoothstep(f, 0.08, 0.92);
+        const ct = Math.cos(theta);
+        const st = Math.sin(theta);
+        const fx = face.x * ct + side.x * st;
+        const fy = face.y * ct + side.y * st;
+        const fz = face.z * ct + side.z * st;
+        face.set(fx, fy, fz).normalize();
+        side.crossVectors(tangent, face);
+      }
+
       const wide = shape[j * 3]!;
       const fore = shape[j * 3 + 1]!;
       const aft = shape[j * 3 + 2]!;
       const lower = Math.max(j - 1, 0);
       const upperRow = Math.min(j + 1, rows);
-      const grow = ((shape[upperRow * 3]! - shape[lower * 3]!) * rows) / Math.max((upperRow - lower) * (upper + b.distanceTo(c)), 1e-5);
+      const grow = ((shape[upperRow * 3]! - shape[lower * 3]!) * rows) / Math.max((upperRow - lower) * totalLen, 1e-5);
       for (let i = 0; i <= AROUND; i += 1) {
-        // The seam of the sleeve runs down the back.
+        // The seam runs cleanly straight down the spine/back centerline.
         const angle = (i / AROUND) * Math.PI * 2 + Math.PI;
         const s = Math.sin(angle);
         const o = Math.cos(angle);
@@ -146,69 +214,68 @@ export class SoftTube {
 
 // -------------------------------------------------------------------- anatomy
 
-/** Hip to ankle: glute, quad, the knee, a calf that sits high and behind. */
+/** Hip to ankle: athletic winter wetsuit legs. */
 export const LEG: readonly Ring[] = [
   [0, 0.02, 0.02, 0.02],
-  [0.03, 0.082, 0.078, 0.108],
-  [0.09, 0.1, 0.098, 0.138],
-  [0.17, 0.101, 0.108, 0.116],
-  [0.28, 0.091, 0.104, 0.086],
-  [0.41, 0.071, 0.08, 0.064],
-  [0.47, 0.063, 0.076, 0.056],
-  [0.53, 0.061, 0.066, 0.058],
-  [0.6, 0.063, 0.056, 0.079],
-  [0.69, 0.066, 0.055, 0.09],
-  [0.79, 0.055, 0.05, 0.068],
-  [0.9, 0.042, 0.043, 0.047],
-  [1, 0.043, 0.046, 0.05],
+  [0.03, 0.08, 0.076, 0.104],
+  [0.09, 0.096, 0.094, 0.132],
+  [0.17, 0.098, 0.104, 0.112],
+  [0.28, 0.088, 0.1, 0.084],
+  [0.41, 0.068, 0.077, 0.062],
+  [0.47, 0.061, 0.073, 0.055],
+  [0.53, 0.059, 0.064, 0.056],
+  [0.6, 0.061, 0.055, 0.076],
+  [0.69, 0.064, 0.054, 0.086],
+  [0.79, 0.053, 0.049, 0.066],
+  [0.9, 0.041, 0.042, 0.046],
+  [1, 0.042, 0.045, 0.049],
 ];
 
-/** Shoulder to wrist: deltoid, biceps and triceps, forearm. */
+/** Shoulder to wrist: deltoid, biceps/triceps, streamlined forearm in 5/4mm neoprene. */
 export const ARM: readonly Ring[] = [
   [0, 0.02, 0.02, 0.02],
-  [0.04, 0.054, 0.056, 0.056],
-  [0.12, 0.071, 0.069, 0.068],
-  [0.26, 0.056, 0.065, 0.062],
-  [0.42, 0.045, 0.047, 0.052],
-  [0.5, 0.044, 0.042, 0.048],
-  [0.59, 0.052, 0.048, 0.047],
-  [0.76, 0.039, 0.038, 0.037],
-  [0.93, 0.029, 0.024, 0.024],
-  [1, 0.031, 0.024, 0.024],
+  [0.04, 0.053, 0.054, 0.054],
+  [0.12, 0.069, 0.067, 0.066],
+  [0.26, 0.055, 0.063, 0.06],
+  [0.42, 0.044, 0.046, 0.05],
+  [0.5, 0.043, 0.041, 0.046],
+  [0.59, 0.05, 0.046, 0.045],
+  [0.76, 0.038, 0.036, 0.035],
+  [0.93, 0.028, 0.023, 0.023],
+  [1, 0.03, 0.023, 0.023],
 ];
 
 /** Crotch to the base of the neck. */
 export const TRUNK: readonly Ring[] = [
   [0, 0.02, 0.02, 0.02],
-  [0.04, 0.098, 0.083, 0.082],
-  [0.11, 0.148, 0.106, 0.112],
-  [0.22, 0.158, 0.106, 0.116],
-  [0.4, 0.138, 0.1, 0.1],
-  [0.58, 0.158, 0.118, 0.11],
-  [0.74, 0.185, 0.13, 0.122],
-  [0.86, 0.178, 0.108, 0.112],
-  [0.94, 0.108, 0.076, 0.082],
+  [0.04, 0.096, 0.082, 0.08],
+  [0.11, 0.146, 0.105, 0.11],
+  [0.22, 0.155, 0.105, 0.114],
+  [0.4, 0.136, 0.099, 0.099],
+  [0.58, 0.156, 0.116, 0.108],
+  [0.74, 0.184, 0.128, 0.12],
+  [0.86, 0.176, 0.106, 0.11],
+  [0.94, 0.106, 0.075, 0.08],
   [1, 0.062, 0.062, 0.062],
 ];
 
-/** Impact vest: foam panels over the ribs, open at the neck and the waist. */
+/** Low-profile stealth CO2 inflation vest: fitted snug over the ribs. */
 export const VEST: readonly Ring[] = [
-  [0, 0.15, 0.114, 0.12],
-  [0.05, 0.173, 0.138, 0.142],
-  [0.3, 0.171, 0.142, 0.14],
-  [0.6, 0.2, 0.158, 0.152],
-  [0.82, 0.203, 0.15, 0.15],
-  [0.93, 0.178, 0.12, 0.132],
-  [1, 0.12, 0.088, 0.1],
+  [0, 0.146, 0.11, 0.114],
+  [0.08, 0.162, 0.124, 0.126],
+  [0.32, 0.16, 0.126, 0.125],
+  [0.62, 0.186, 0.139, 0.135],
+  [0.84, 0.188, 0.132, 0.132],
+  [0.94, 0.156, 0.106, 0.114],
+  [1, 0.114, 0.084, 0.094],
 ];
 
-/** Vertex-coloured loft for parts that never bend. `centre` drifts the rings off the axis. */
+/** Vertex-coloured loft for parts that never bend. */
 export function loft(sections: readonly { at: readonly [number, number, number]; wide: number; tall: number; color: string; square?: number }[], around: number): THREE.BufferGeometry {
   const positions: number[] = [];
   const colors: number[] = [];
   const index: number[] = [];
   const tint = new THREE.Color();
-  // Sections are ellipses (or squircles) across +x.
   for (const { at, wide, tall, color, square = 1 } of sections) {
     tint.set(color);
     for (let i = 0; i < around; i += 1) {
@@ -247,7 +314,6 @@ export function loft(sections: readonly { at: readonly [number, number, number];
   geometry.computeVertexNormals();
   const solid = geometry.toNonIndexed();
   geometry.dispose();
-  // Paint stops at a line instead of bleeding into the next section.
   const paint = solid.getAttribute('color');
   for (let i = 0; i < last * around * 6; i += 1) {
     tint.set(sections[Math.floor(i / (around * 6))]!.color);
@@ -266,78 +332,122 @@ export function moved(geometry: THREE.BufferGeometry, place: Place): THREE.Buffe
   return geometry.applyMatrix4(m);
 }
 
-const SKIN = '#c48a63';
-const HAIR = '#2b1d13';
+const SKIN = '#ba8562';
+const BROW = '#2a1d14';
 
-/** Origin at the base of the skull, +y up, +z out of the face. */
-export function headGeometry(helmet: string, trim: string): THREE.BufferGeometry {
-  const skull = new THREE.SphereGeometry(1, 28, 22);
+/**
+ * Authentic 5/4mm winter neoprene wetsuit hood (or matte marine helmet for the jet-ski driver).
+ * Origin at the base of the skull, +y up, +z out of the face.
+ */
+export function headGeometry(hood: string, seamTrim: string): THREE.BufferGeometry {
+  const skull = new THREE.SphereGeometry(1, 24, 20);
   const pos = skull.getAttribute('position');
   for (let i = 0; i < pos.count; i += 1) {
     const x = pos.getX(i);
     const y = pos.getY(i);
     const z = pos.getZ(i);
-    // Narrow the jaw, flatten the face, push out chin and brow.
     const jaw = 1 - 0.3 * Math.max(-y, 0) ** 1.4;
-    const front = z > 0 ? 0.9 + 0.1 * Math.max(-y, 0) : 1.06 - 0.2 * Math.max(-y, 0);
-    const chin = z > 0 ? 0.13 * Math.exp(-(((y + 0.82) / 0.2) ** 2)) : 0;
-    const brow = z > 0.4 ? 0.05 * Math.exp(-(((y - 0.18) / 0.12) ** 2)) : 0;
-    const socket = z > 0.4 ? -0.1 * Math.exp(-(((Math.abs(x) - 0.34) / 0.16) ** 2) - ((y - 0.02) / 0.12) ** 2) : 0;
-    pos.setXYZ(i, x * 0.094 * jaw, y * 0.128, (z * front + chin + brow + socket) * 0.108);
+    const front = z > 0 ? 0.9 + 0.09 * Math.max(-y, 0) : 1.04 - 0.18 * Math.max(-y, 0);
+    const chin = z > 0 ? 0.12 * Math.exp(-(((y + 0.82) / 0.2) ** 2)) : 0;
+    const brow = z > 0.4 ? 0.045 * Math.exp(-(((y - 0.18) / 0.12) ** 2)) : 0;
+    const socket = z > 0.4 ? -0.09 * Math.exp(-(((Math.abs(x) - 0.34) / 0.16) ** 2) - ((y - 0.02) / 0.12) ** 2) : 0;
+    pos.setXYZ(i, x * 0.092 * jaw, y * 0.124, (z * front + chin + brow + socket) * 0.106);
   }
   skull.computeVertexNormals();
-  const shell = new THREE.SphereGeometry(0.128, 28, 16, 0, Math.PI * 2, 0, Math.PI * 0.56);
+
+  // Snug-fitting neoprene hood wrapping cranium, ears, nape, and jawline with a clean face opening.
+  const hoodShell = new THREE.SphereGeometry(1, 26, 20);
+  const hPos = hoodShell.getAttribute('position');
+  for (let i = 0; i < hPos.count; i += 1) {
+    const x = hPos.getX(i);
+    const y = hPos.getY(i);
+    const z = hPos.getZ(i);
+    // Pull the front opening back slightly so the face sits crisply inside the neoprene seal.
+    const faceOpening = z > 0.52 && y > -0.45 && y < 0.56 && Math.abs(x) < 0.62 ? 0.72 : 1.0;
+    const nape = z < -0.2 ? 1.06 : 1.0;
+    const sx = x * 0.104 * (1 - 0.16 * Math.max(-y, 0));
+    const sy = y * 0.135;
+    const sz = z * 0.118 * nape * faceOpening;
+    hPos.setXYZ(i, sx, sy, sz);
+  }
+  hoodShell.computeVertexNormals();
+
   return fuse([
-    painted(skull, SKIN, { at: [0, 0.11, 0.012] }),
-    // Nose, lips, ears, eyes: small, but they turn a ball into somebody.
-    painted(new THREE.ConeGeometry(0.017, 0.05, 8), SKIN, { at: [0, 0.103, 0.118], turn: [-0.35, 0, 0], scale: [0.85, 1, 1] }),
-    painted(new THREE.SphereGeometry(0.02, 10, 8), '#a8604e', { at: [0, 0.056, 0.106], scale: [1.25, 0.42, 0.5] }),
+    painted(skull, SKIN, { at: [0, 0.11, 0.014] }),
+    // Facial features inside the hood opening.
+    painted(new THREE.ConeGeometry(0.015, 0.044, 8), SKIN, { at: [0, 0.103, 0.117], turn: [-0.35, 0, 0], scale: [0.85, 1, 1] }),
+    painted(new THREE.SphereGeometry(0.018, 10, 8), '#9b5c4c', { at: [0, 0.058, 0.106], scale: [1.2, 0.38, 0.45] }),
     ...[-1, 1].flatMap((s) => [
-      painted(new THREE.SphereGeometry(0.0125, 10, 8), '#f4efe8', { at: [s * 0.033, 0.114, 0.1] }),
-      painted(new THREE.SphereGeometry(0.0072, 8, 6), '#22170f', { at: [s * 0.033, 0.114, 0.109] }),
-      painted(new THREE.CapsuleGeometry(0.005, 0.03, 3, 6), HAIR, { at: [s * 0.034, 0.135, 0.108], turn: [0, 0, Math.PI / 2 - s * 0.12] }),
+      painted(new THREE.SphereGeometry(0.011, 10, 8), '#ebe6de', { at: [s * 0.032, 0.114, 0.099] }),
+      painted(new THREE.SphereGeometry(0.0068, 8, 6), '#1b140f', { at: [s * 0.032, 0.114, 0.107] }),
+      painted(new THREE.CapsuleGeometry(0.0046, 0.028, 3, 6), BROW, { at: [s * 0.033, 0.133, 0.106], turn: [0, 0, Math.PI / 2 - s * 0.12] }),
     ]),
-    // Hair wet against the neck.
-    painted(new THREE.SphereGeometry(0.1, 16, 12), HAIR, { at: [0, 0.07, -0.035], scale: [0.94, 1.05, 0.86] }),
-    // Helmet: shell, rolled rim, ear guards, vents, chin strap.
-    painted(shell, helmet, { at: [0, 0.128, 0.0], turn: [-0.2, 0, 0], scale: [0.93, 1.02, 1.08] }),
-    painted(new THREE.TorusGeometry(0.1235, 0.0085, 8, 36), trim, { at: [0, 0.107, -0.002], turn: [Math.PI / 2 - 0.2, 0, 0], scale: [0.945, 1.085, 1] }),
-    ...[-1, 1].flatMap((s) => [
-      painted(new THREE.SphereGeometry(0.05, 14, 10), helmet, { at: [s * 0.1, 0.075, -0.012], scale: [0.42, 1.12, 0.95] }),
-      painted(new THREE.CapsuleGeometry(0.0055, 0.07, 3, 6), '#15181d', { at: [s * 0.071, 0.034, 0.03], turn: [0.7, 0, s * 0.5] }),
-      painted(new THREE.CapsuleGeometry(0.007, 0.055, 3, 6), '#101216', { at: [s * 0.036, 0.246, 0.012], turn: [Math.PI / 2 - 0.15, 0, 0] }),
-    ]),
-    painted(new THREE.SphereGeometry(0.128, 24, 4, Math.PI * 1.5 - 0.17, 0.34, 0.12, 1.3), trim, { at: [0, 0.1295, 0], turn: [-0.2, 0, 0], scale: [0.94, 1.03, 1.09] }),
-    painted(new THREE.CylinderGeometry(0.05, 0.062, 0.12, 14), '#14171d', { at: [0, -0.02, -0.008] }),
+    // Neoprene hood body + subtle visor brow + sealed face gasket + chin/neck gusset.
+    painted(hoodShell, hood, { at: [0, 0.116, -0.004] }),
+    // Soft neoprene face-seal ring framing the face.
+    painted(new THREE.TorusGeometry(0.078, 0.011, 8, 28), seamTrim, { at: [0, 0.104, 0.072], scale: [0.92, 1.15, 0.7] }),
+    // Subtle small water-shedding neoprene brow lip (not a bicycle helmet visor).
+    painted(new THREE.SphereGeometry(0.098, 18, 8, Math.PI * 0.15, Math.PI * 0.7, 0.9, 0.55), hood, { at: [0, 0.145, 0.03], turn: [0.22, 0, 0], scale: [0.96, 0.52, 1.05] }),
+    // Chin strap / thick neoprene neck gasket merging into collar.
+    painted(new THREE.CylinderGeometry(0.068, 0.078, 0.135, 18), hood, { at: [0, -0.01, -0.008] }),
+    painted(new THREE.TorusGeometry(0.072, 0.012, 8, 22), seamTrim, { at: [0, 0.038, 0.016], turn: [Math.PI / 2 - 0.18, 0, 0], scale: [1.0, 1.05, 0.8] }),
   ]);
 }
 
-/** Origin at the wrist, fingers along +y, palm toward +z, thumb toward +x. */
+/**
+ * Streamlined sculpted 3mm neoprene gloved hand.
+ * Origin at the wrist, fingers along +y, palm toward +z, thumb toward +x.
+ */
 export function handGeometry(color: string, curl: number): THREE.BufferGeometry {
-  const parts = [
-    painted(new THREE.SphereGeometry(0.04, 14, 10), color, { at: [0, 0.046, 0], scale: [0.98, 1.3, 0.46] }),
-    painted(new THREE.CapsuleGeometry(0.0115, 0.036, 4, 8), color, { at: [0.041, 0.05, 0.012], turn: [0.2, 0, -0.62] }),
+  const palm = loft(
+    [
+      { at: [0, 0.0, 0], wide: 0.029, tall: 0.021, color, square: 0.85 },
+      { at: [0.022, 0, 0], wide: 0.035, tall: 0.019, color, square: 0.82 },
+      { at: [0.056, 0, 0.002], wide: 0.04, tall: 0.016, color, square: 0.8 },
+      { at: [0.088, 0, 0.004], wide: 0.038, tall: 0.013, color, square: 0.82 },
+    ],
+    14,
+  );
+  // Turn loft (+x) to run along +y with flat palm toward +z.
+  const sculptedPalm = moved(palm, { turn: [0, 0, Math.PI / 2] });
+  const parts: THREE.BufferGeometry[] = [
+    sculptedPalm,
+    // Tapered thumb hugging closer to the palm.
+    painted(new THREE.CapsuleGeometry(0.009, 0.032, 4, 8), color, { at: [0.036, 0.048, 0.012], turn: [0.24, 0, -0.46], scale: [0.95, 1, 0.88] }),
+    painted(new THREE.CapsuleGeometry(0.0072, 0.02, 4, 8), color, { at: [0.051, 0.074, 0.02], turn: [0.4, 0, -0.25], scale: [0.9, 1, 0.85] }),
   ];
+  // Sleek, closely aligned fingers (no bloated splayed sausages).
   const digits = [
-    [0.027, 0.034, 0.05],
-    [0.0095, 0.04, 0.02],
-    [-0.0085, 0.037, -0.02],
-    [-0.0255, 0.028, -0.07],
+    [0.024, 0.033, 0.018],
+    [0.0085, 0.039, 0.006],
+    [-0.0075, 0.036, -0.008],
+    [-0.022, 0.027, -0.022],
   ] as const;
   for (const [x, length, splay] of digits) {
-    const first = curl * 0.55;
-    const kx = x + Math.sin(-splay) * -length * 0.4;
-    parts.push(painted(new THREE.CapsuleGeometry(0.0098, length * 0.8, 4, 8), color, { at: [kx, 0.092 + (length / 2) * Math.cos(first), (length / 2) * Math.sin(first)], turn: [first, 0, -splay] }));
-    const y = 0.094 + length * Math.cos(first);
-    const z = length * Math.sin(first);
-    parts.push(painted(new THREE.CapsuleGeometry(0.0088, length * 0.7, 4, 8), color, { at: [kx + splay * length * 0.6, y + (length / 2) * Math.cos(curl * 1.5), z + (length / 2) * Math.sin(curl * 1.5)], turn: [curl * 1.5, 0, -splay] }));
+    const first = curl * 0.52;
+    const kx = x + Math.sin(-splay) * -length * 0.25;
+    parts.push(
+      painted(new THREE.CapsuleGeometry(0.0072, length * 0.78, 4, 8), color, {
+        at: [kx, 0.088 + (length / 2) * Math.cos(first), 0.004 + (length / 2) * Math.sin(first)],
+        turn: [first, 0, -splay],
+        scale: [0.95, 1, 0.86],
+      }),
+    );
+    const y = 0.09 + length * Math.cos(first);
+    const z = 0.004 + length * Math.sin(first);
+    parts.push(
+      painted(new THREE.CapsuleGeometry(0.0058, length * 0.68, 4, 8), color, {
+        at: [kx + splay * length * 0.35, y + (length / 2) * Math.cos(curl * 1.35), z + (length / 2) * Math.sin(curl * 1.35)],
+        turn: [curl * 1.35, 0, -splay],
+        scale: [0.92, 1, 0.84],
+      }),
+    );
   }
   return fuse(parts);
 }
 
 /** Neoprene boot. Origin at the sole under the ankle, toes toward +z. */
 export function footGeometry(color: string, sole: string): THREE.BufferGeometry {
-  // Lofts run along +x: build it that way, then turn the toes to +z.
   const boot = loft(
     [
       { at: [-0.074, 0.036, 0], wide: 0.02, tall: 0.024, color },

@@ -30,69 +30,69 @@ interface MoodLook {
 
 const LOOKS: Record<WeatherMood, MoodLook> = {
   golden: {
-    sun: [0.36, 0.27, 0.86],
-    sunColor: '#ffc27a',
-    sunPower: 3.1,
-    zenith: '#1d64a6',
-    horizon: '#ffc987',
-    haze: '#e8b48a',
+    sun: [0.36, 0.25, 0.87],
+    sunColor: '#ffc27c',
+    sunPower: 3.0,
+    zenith: '#1c4469',
+    horizon: '#e8b684',
+    haze: '#cfa88c',
     hazeDensity: 0.00062,
-    cloud: 0.33,
-    cloudLight: '#ffe2b8',
-    cloudDark: '#8d97a8',
-    deep: '#04152f',
-    mid: '#084a60',
-    glow: '#1fbd8c',
-    glowPower: 1.02,
-    ripple: 0.85,
-    whitecaps: 0.25,
-    hemiSky: '#ffdcb0',
-    hemiGround: '#1c4a5c',
-    hemi: 1.25,
-    exposure: 1.02,
+    cloud: 0.36,
+    cloudLight: '#f8d8b0',
+    cloudDark: '#788392',
+    deep: '#04101c',
+    mid: '#0c333f',
+    glow: '#2d746a',
+    glowPower: 0.9,
+    ripple: 0.9,
+    whitecaps: 0.3,
+    hemiSky: '#f5cfa6',
+    hemiGround: '#14323e',
+    hemi: 1.2,
+    exposure: 1.0,
   },
   storm: {
-    sun: [0.3, 0.42, 0.85],
-    sunColor: '#c9d6dc',
-    sunPower: 1.1,
-    zenith: '#3b4a58',
-    horizon: '#a3b2b8',
-    haze: '#8c9ca4',
+    sun: [0.3, 0.4, 0.86],
+    sunColor: '#bcc9d0',
+    sunPower: 1.15,
+    zenith: '#2a3744',
+    horizon: '#8897a0',
+    haze: '#758590',
     hazeDensity: 0.00115,
     cloud: 0.98,
-    cloudLight: '#b4c0c6',
-    cloudDark: '#36424e',
-    deep: '#06172a',
-    mid: '#173f4e',
-    glow: '#2f9c84',
-    glowPower: 0.8,
-    ripple: 1.35,
+    cloudLight: '#a0adb4',
+    cloudDark: '#2b3640',
+    deep: '#050e17',
+    mid: '#112c36',
+    glow: '#265c56',
+    glowPower: 0.72,
+    ripple: 1.4,
     whitecaps: 1,
-    hemiSky: '#c3d0d8',
-    hemiGround: '#2b3f48',
-    hemi: 1.7,
-    exposure: 1.05,
+    hemiSky: '#b2c0c8',
+    hemiGround: '#1d2d35',
+    hemi: 1.65,
+    exposure: 1.02,
   },
   glassy: {
-    sun: [0.24, 0.62, 0.7],
-    sunColor: '#fff3dc',
-    sunPower: 3.2,
-    zenith: '#1a62bb',
-    horizon: '#a3d4ef',
-    haze: '#9ccae4',
-    hazeDensity: 0.0004,
-    cloud: 0.24,
-    cloudLight: '#ffffff',
-    cloudDark: '#9fb8cc',
-    deep: '#032050',
-    mid: '#066387',
-    glow: '#12c9b0',
-    glowPower: 0.9,
-    ripple: 0.5,
-    whitecaps: 0.05,
-    hemiSky: '#d8efff',
-    hemiGround: '#1f5d74',
-    hemi: 1.5,
+    sun: [0.24, 0.58, 0.74],
+    sunColor: '#fff0d8',
+    sunPower: 3.05,
+    zenith: '#1a4c7a',
+    horizon: '#a3c6dc',
+    haze: '#91b4ca',
+    hazeDensity: 0.00042,
+    cloud: 0.26,
+    cloudLight: '#f2f6f9',
+    cloudDark: '#8ba2b4',
+    deep: '#041222',
+    mid: '#0b3847',
+    glow: '#2a7a72',
+    glowPower: 0.84,
+    ripple: 0.52,
+    whitecaps: 0.08,
+    hemiSky: '#cce3f2',
+    hemiGround: '#153b4a',
+    hemi: 1.42,
     exposure: 0.98,
   },
 };
@@ -175,13 +175,27 @@ vec3 applyHaze(vec3 color, vec3 toPoint) {
   vec3 hazeColor = skyGradient(horiz);
   color = mix(color, hazeColor, 1.0 - exp(-k * k * 1.6 - k * 0.12));
   if (uUnder < 0.001) return color;
-  // Below the surface: bottle green overhead, falling away to the dark of the canyon.
-  vec3 murk = mix(vec3(0.0, 0.075, 0.115), uGlow * 0.6, smoothstep(-0.75, 0.75, dir.y));
-  // Daylight finds its way down through broken water in slow shafts, all leaning out from overhead.
-  float turn = (abs(dir.x) + abs(dir.z) > 0.0001 ? atan(dir.z, dir.x) : 0.0) * 0.31831;
-  float shaft = textureLod(uNoise, vec2(turn, 0.1 * dir.y + 0.021 * uClock), 2.0).r * textureLod(uNoise, vec2(2.0 * turn + 0.4, 0.3 - 0.034 * uClock), 2.0).r;
-  murk += uGlow * 0.4 * smoothstep(0.14, 0.46, shaft) * smoothstep(-0.5, 0.5, dir.y) * (1.0 - smoothstep(0.8, 1.0, abs(dir.y)));
-  return mix(color, murk, uUnder * (1.0 - exp(-dist * 0.13)));
+  // Seamless chaotic North Atlantic underwater turbulence wash (zero atan seam!).
+  vec3 abyss = vec3(0.012, 0.042, 0.062);
+  vec3 surfaceLit = mix(uMid * 0.7, uGlow * 0.52, 0.45);
+  vec3 murk = mix(abyss, surfaceLit, smoothstep(-0.65, 0.8, dir.y));
+  // Chaotic multi-plane swirling bubble clouds & aerated hold-down turbulence.
+  vec2 swirlA = dir.xy * 1.15 + vec2(0.24 * uClock, -0.31 * uClock);
+  vec2 swirlB = dir.zy * 1.45 + vec2(-0.29 * uClock, 0.22 * uClock);
+  vec4 turbA = texture2D(uNoise, swirlA);
+  vec4 turbB = texture2D(uNoise, swirlB + turbA.gb * 0.16);
+  float churn = clamp(0.55 * turbA.r + 0.45 * turbB.r, 0.0, 1.0);
+  float bubbles = smoothstep(0.46, 0.86, 0.52 * turbA.a + 0.48 * turbB.a + 0.24 * (churn - 0.5));
+  // Seamless overhead broken-surface caustic light shafts.
+  vec2 skyProj = dir.xz / (max(dir.y, 0.0) + 0.34);
+  float shaft = texture2D(uNoise, skyProj * 0.28 + vec2(0.08, -0.11) * uClock).r * texture2D(uNoise, skyProj * 0.62 - vec2(0.14, 0.09) * uClock).r;
+  float overhead = smoothstep(0.0, 0.72, dir.y);
+  murk += uGlow * 0.34 * smoothstep(0.16, 0.52, shaft) * overhead;
+  // Aerated turbulent whitewater froth swirling violently past the lens.
+  vec3 washTint = mix(vec3(0.16, 0.28, 0.29), vec3(0.48, 0.58, 0.59), overhead * 0.6 + churn * 0.4);
+  murk = mix(murk, washTint, bubbles * (0.28 + 0.44 * smoothstep(-0.3, 0.6, dir.y)));
+  murk *= 0.72 + 0.45 * churn;
+  return mix(color, murk, uUnder * (1.0 - exp(-dist * 0.22)));
 }
 `;
 
@@ -273,7 +287,7 @@ export function moodPanorama(mood: WeatherMood): THREE.DataTexture {
   });
 }
 
-const MURK = new THREE.Color('#0d6470');
+const MURK = new THREE.Color('#062028');
 
 export class Atmosphere {
   readonly uniforms: EnvUniforms;
@@ -326,7 +340,7 @@ export class Atmosphere {
 
   /** Ease toward a mood; `amount` 1 snaps. `under` is 0 in air, 1 below the surface. */
   update(mood: WeatherMood, focus: THREE.Vector3, under: number, clock: number, dt: number): void {
-    this.blend(mood, 1 - Math.exp(-2.4 * dt));
+    this.blend(mood, 1 - Math.exp(-5.0 * dt));
     this.uniforms.uClock.value = clock;
     this.uniforms.uUnder.value = under;
     this.fog.color.copy(this.hazeBase).lerp(MURK, under);

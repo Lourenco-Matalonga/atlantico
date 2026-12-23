@@ -18,9 +18,7 @@ export const SWELL_CONFIGS: Record<SwellPreset, SwellConfig> = {
     waveSpeed: 11,
     hollow: 21,
     rideLength: 470,
-    push: 0.0375,
-    grip: 0.2,
-    restLine: 0.48,
+    push: 0.0365,
     scoreScale: 1,
   },
   nazare22: {
@@ -33,9 +31,7 @@ export const SWELL_CONFIGS: Record<SwellPreset, SwellConfig> = {
     waveSpeed: 13.5,
     hollow: 24,
     rideLength: 610,
-    push: 0.0355,
-    grip: 0.17,
-    restLine: 0.56,
+    push: 0.0342,
     scoreScale: 1.5,
   },
   giant30: {
@@ -48,9 +44,7 @@ export const SWELL_CONFIGS: Record<SwellPreset, SwellConfig> = {
     waveSpeed: 16,
     hollow: 30,
     rideLength: 730,
-    push: 0.0345,
-    grip: 0.15,
-    restLine: 0.6,
+    push: 0.0325,
     scoreScale: 2.2,
   },
 };
@@ -250,9 +244,13 @@ export function waveHeight(p: WaveParams, x: number, z: number): number {
     (1 - smoothstep(-46, -9, d)) *
     bell((q - 30) / 190);
 
-  // The next waves of the set, further out.
+  // The next waves of the set, further out (crossed Atlantic swells, faded past Nyquist reach).
   h += p.amp * 0.4 * bell((d + 235) / 40);
-  h += p.amp * 0.045 * Math.sin(0.043 * d) * (1 - smoothstep(-320, -90, d));
+  h +=
+    p.amp *
+    (0.022 * Math.sin(0.031 * d + 0.014 * x) + 0.018 * Math.sin(0.023 * d - 0.019 * x + 1.4)) *
+    (1 - smoothstep(-360, -90, d)) *
+    smoothstep(-1350, -350, d);
 
   // Atlantic wind chop and the churn of the foam ball, fixed to the water.
   const zg = z - p.flow;

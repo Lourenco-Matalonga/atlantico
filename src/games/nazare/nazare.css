@@ -1,215 +1,327 @@
-/* Surf Nazaré — HUD widgets on top of the shared kit (global.css §5–7). */
+/* Surf Nazaré — minimal, mature North Atlantic broadcast HUD (>85% clear ocean). */
 
 .nz-view {
   position: absolute;
   inset: 0;
 }
 
+.game-stage.nz {
+  --hud-edge: 12px;
+}
+
 .game-stage.nz:has(.tc-layer) {
-  --hud-lift: 208px;
+  --hud-lift: 176px;
 }
 
-/* ---------------------------------------------------------------- telemetry */
+/* Keep the shell bar ultra-compact in Nazaré so it never steals vertical ocean space. */
+.nz .shell-bar {
+  padding-top: calc(var(--safe-t) + 8px);
+}
 
-.nz-strip {
+.nz .shell-bar__group {
+  height: 42px;
+  padding: 3px;
+  background: rgb(6 16 26 / 0.56);
+  border-color: rgb(235 240 245 / 0.14);
+}
+
+.nz .shell-bar__slot {
+  min-height: 42px;
+  gap: 5px;
+}
+
+.nz .shell-bar__slot .hud-pill {
+  height: 34px;
+  padding: 0 11px;
+  gap: 6px;
+  background: rgb(6 16 26 / 0.56);
+  border-color: rgb(235 240 245 / 0.14);
+}
+
+.nz .shell-bar__slot .hud-pill__value {
+  font-size: 0.78rem;
+  color: rgb(238 242 245 / 0.92);
+}
+
+/* Compact / mobile mode: never let the shell bar wrap onto a second top row. */
+.nz.is-compact {
+  --hud-top: calc(var(--safe-t) + 54px);
+}
+
+.nz.is-compact .shell-bar__slot {
+  display: none;
+}
+
+/* ------------------------------------------------------ corner telemetry */
+
+.nz-telemetry {
+  position: absolute;
+  z-index: 20;
+  top: calc(var(--hud-top) + 6px);
+  left: calc(var(--safe-l) + var(--hud-edge));
   display: flex;
-  flex-direction: row;
-  align-items: center;
-  gap: clamp(10px, 2.4vw, 22px);
-  padding: 7px 16px 8px;
-  border-radius: var(--r-md);
-  background: rgb(var(--ink-rgb) / 0.5);
-  border: 1px solid var(--glass-border);
-  backdrop-filter: blur(10px) saturate(140%);
-  transition: border-color 260ms ease;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 11px;
+  border-radius: 10px;
+  background: rgb(6 16 26 / 0.44);
+  border: 1px solid rgb(235 240 245 / 0.12);
+  backdrop-filter: blur(8px);
+  pointer-events: none;
+  transition: border-color 220ms ease;
 }
 
-.nz.is-lowfx .nz-strip {
+.nz.is-lowfx .nz-telemetry {
   backdrop-filter: none;
-  background: rgb(var(--ink-rgb) / 0.68);
+  background: rgb(6 16 26 / 0.68);
 }
 
-.nz-strip[data-barrel] {
-  border-color: rgb(94 242 198 / 0.7);
+.nz-telemetry[data-barrel] {
+  border-color: rgb(232 194 122 / 0.55);
 }
 
-.nz-stat {
-  min-width: 0;
-  align-items: flex-start;
+.nz-telemetry__primary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: clamp(0.875rem, 0.82rem + 0.35vw, 1.05rem);
+  font-weight: 600;
+  line-height: 1.15;
+  color: rgb(245 246 247 / 0.96);
+  text-shadow: 0 1px 4px rgb(0 0 0 / 0.65);
 }
 
-.nz-stat .hud-stat__label {
-  color: rgb(var(--porcelain-rgb) / 0.78);
-  white-space: nowrap;
+.nz-telemetry__dot {
+  opacity: 0.45;
 }
 
-.nz-stat .hud-stat__value {
-  font-size: clamp(1.125rem, 0.95rem + 0.8vw, 1.5rem);
-  white-space: nowrap;
+.nz-telemetry__side {
+  margin-left: 2px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgb(235 240 245 / 0.14);
+  color: rgb(240 244 246 / 0.9);
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
 }
 
-/* Digits change many times a second: reserve their room so nothing jitters. */
-.nz-stat:nth-child(1) {
-  width: 5.2em;
+.nz-telemetry__score {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: rgb(215 224 232 / 0.78);
 }
 
-.nz-stat:nth-child(2) {
-  width: 5.4em;
+.nz-telemetry__mult {
+  padding: 0 5px;
+  border-radius: 999px;
+  background: rgb(232 194 122 / 0.18);
+  color: #e8c27a;
+  font-size: 0.7rem;
+  font-weight: 700;
 }
 
-.nz-stat:last-child {
-  width: 6em;
+/* ------------------------------------------- compact settings gear drawer */
+
+.nz-gear-wrap {
+  position: absolute;
+  z-index: 32;
+  top: calc(var(--hud-top) + 6px);
+  right: calc(var(--safe-r) + var(--hud-edge));
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
 }
 
-.nz-dir {
+.nz-gear-btn {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 999px;
+  background: rgb(6 16 26 / 0.58);
+  border: 1px solid rgb(235 240 245 / 0.18);
+  color: rgb(240 244 246 / 0.92);
+  backdrop-filter: blur(8px);
+}
+
+.nz-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 214px;
+  padding: 12px;
+  border-radius: 14px;
+  background: rgb(6 16 26 / 0.88);
+  border: 1px solid rgb(235 240 245 / 0.16);
+}
+
+.nz-drawer__group {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.nz-drawer__label {
+  font-family: var(--font-mono);
+  font-size: 0.625rem;
+  font-weight: 600;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: rgb(215 224 232 / 0.62);
+}
+
+.nz-drawer__row {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+}
+
+.nz-chip {
+  height: 30px;
+  border-radius: 8px;
+  border: 1px solid rgb(235 240 245 / 0.14);
+  background: rgb(235 240 245 / 0.06);
+  color: rgb(235 240 245 / 0.84);
+  font-size: 0.72rem;
+  font-weight: 600;
+}
+
+.nz-chip[data-on] {
+  background: rgb(232 194 122 / 0.22);
+  border-color: rgb(232 194 122 / 0.65);
+  color: #f6e2b8;
+}
+
+.nz-drawer__new {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 4px;
-  width: 5.75rem;
-  height: 30px;
-  border-radius: var(--r-pill);
-  background: rgb(var(--porcelain-rgb) / 0.14);
+  gap: 6px;
+  height: 34px;
+  border-radius: 9px;
+  background: rgb(235 240 245 / 0.1);
+  border: 1px solid rgb(235 240 245 / 0.16);
   color: var(--porcelain);
-  font-size: 0.8125rem;
-  font-weight: 800;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
+  font-size: 0.78rem;
+  font-weight: 600;
 }
 
-.nz-dir[data-direction='left'],
-.nz-dir[data-direction='right'] {
-  background: var(--seafoam);
-  color: var(--ink-950);
-}
-
-/* -------------------------------------------------------------- barrel timer */
+/* ----------------------------------------------------------- barrel timer */
 
 .nz-tube {
   position: absolute;
   z-index: 21;
-  top: calc(var(--hud-top) + 82px);
+  top: calc(var(--hud-top) + 12px);
   left: 50%;
   translate: -50% 0;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
   pointer-events: none;
-  animation: nz-tube-in 420ms var(--ease-out) both;
+  animation: nz-tube-in 320ms var(--ease-out) both;
 }
 
 .nz-tube__time {
-  min-width: 2.4ch;
+  min-width: 2.8ch;
   text-align: center;
-  font-size: clamp(2.5rem, 2rem + 2.4vw, 4rem);
+  font-size: clamp(1.8rem, 1.5rem + 1.6vw, 2.75rem);
   font-weight: 700;
-  line-height: 0.95;
-  letter-spacing: -0.05em;
-  background: linear-gradient(100deg, #5ef2c6 10%, var(--gold) 90%);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  filter: drop-shadow(0 2px 8px rgb(var(--ink-rgb) / 0.75));
+  line-height: 0.98;
+  letter-spacing: -0.04em;
+  color: #f4ebd8;
+  text-shadow: 0 2px 14px rgb(0 0 0 / 0.82);
 }
 
 .nz-tube__label {
-  padding: 3px 10px;
+  padding: 2px 9px;
   border-radius: var(--r-pill);
-  background: rgb(var(--ink-rgb) / 0.6);
-  color: #b9ffe6;
-  font-size: 0.75rem;
-  font-weight: 700;
-  line-height: 1.2;
+  background: rgb(6 16 26 / 0.62);
+  border: 1px solid rgb(232 194 122 / 0.32);
+  color: #e6cca0;
+  font-family: var(--font-mono);
+  font-size: 0.66rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
 }
 
 @keyframes nz-tube-in {
   from {
     opacity: 0;
-    transform: translateY(8px) scale(0.92);
+    transform: translateY(6px);
   }
 }
 
-/* ------------------------------------------------------------------- moments */
+/* ------------------------------------------------------- moments & wave tag */
 
-.nz-moment {
+.nz-moment,
+.nz-wave {
   position: absolute;
   z-index: 21;
-  top: calc(var(--hud-top) + 86px);
+  top: calc(var(--hud-top) + 16px);
   left: 50%;
   translate: -50% 0;
   display: flex;
   align-items: baseline;
-  gap: 0.625rem;
+  gap: 0.5rem;
   width: max-content;
-  max-width: 92vw;
+  max-width: 82vw;
   font-family: var(--font-display);
-  font-size: clamp(1.125rem, 0.9rem + 1.2vw, 1.625rem);
+  font-size: clamp(1rem, 0.88rem + 0.9vw, 1.35rem);
   font-weight: 600;
   line-height: 1.1;
-  color: var(--porcelain);
+  color: rgb(245 244 240 / 0.94);
   text-shadow:
-    0 1px 3px rgb(var(--ink-rgb) / 0.7),
-    0 4px 18px rgb(var(--ink-rgb) / 0.6);
+    0 1px 3px rgb(0 0 0 / 0.78),
+    0 4px 16px rgb(0 0 0 / 0.6);
   pointer-events: none;
-  animation: nz-moment 1500ms var(--ease-out) both;
-}
-
-.nz-moment__bonus {
-  font-size: 0.8em;
-  font-weight: 700;
-  color: var(--tone);
+  animation: nz-moment 1450ms var(--ease-out) both;
 }
 
 .nz-wave {
-  position: absolute;
-  z-index: 21;
-  top: calc(var(--hud-top) + 86px);
-  left: 50%;
-  translate: -50% 0;
-  width: max-content;
-  max-width: 92vw;
-  font-family: var(--font-display);
-  font-size: clamp(1.25rem, 1rem + 1.4vw, 1.875rem);
+  font-size: clamp(1.05rem, 0.92rem + 1vw, 1.45rem);
+  animation-duration: 2800ms;
+}
+
+.nz-moment__bonus {
+  font-size: 0.78em;
   font-weight: 700;
-  line-height: 1.1;
-  letter-spacing: -0.01em;
-  color: var(--porcelain);
-  text-shadow:
-    0 1px 3px rgb(var(--ink-rgb) / 0.7),
-    0 4px 18px rgb(var(--ink-rgb) / 0.6);
-  pointer-events: none;
-  animation: nz-moment 3000ms var(--ease-out) both;
+  color: #e6c486;
 }
 
 @keyframes nz-moment {
   0% {
     opacity: 0;
-    transform: translateY(14px) scale(0.94);
+    transform: translateY(10px);
   }
-  14%,
+  15%,
   72% {
     opacity: 1;
     transform: none;
   }
   100% {
     opacity: 0;
-    transform: translateY(-10px);
+    transform: translateY(-8px);
   }
 }
 
-/* ------------------------------------------------- drop-in prompt + peak bar */
+/* ------------------------------------ calm tow-in release & whisper pocket cue */
 
 .nz-deck {
-  width: min(26rem, calc(100% - 2 * var(--hud-edge)));
-  gap: 14px;
+  width: min(22rem, calc(100% - 2 * var(--hud-edge)));
 }
 
 .nz-drop {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
+  gap: 6px;
   width: 100%;
   pointer-events: auto;
 }
@@ -219,80 +331,85 @@
   align-items: center;
   justify-content: center;
   gap: 6px;
-  min-height: 48px;
+  min-height: 38px;
   border-radius: var(--r-pill);
-  border: 1.5px solid rgb(var(--porcelain-rgb) / 0.42);
-  background: rgb(var(--ink-rgb) / 0.66);
-  color: var(--porcelain);
-  font-size: 0.9375rem;
-  font-weight: 700;
+  border: 1px solid rgb(235 240 245 / 0.22);
+  background: rgb(6 16 26 / 0.64);
+  backdrop-filter: blur(10px);
+  color: rgb(242 244 246 / 0.92);
+  font-size: 0.84rem;
+  font-weight: 600;
   white-space: nowrap;
   touch-action: manipulation;
   transition:
-    background-color 160ms ease,
-    border-color 160ms ease,
-    color 160ms ease;
+    background-color 180ms ease,
+    border-color 180ms ease,
+    color 180ms ease;
 }
 
 .nz-drop__side {
-  flex: 0 1 7rem;
-  padding: 0 1rem;
+  flex: 0 1 5.6rem;
+  padding: 0 0.75rem;
 }
 
 .nz-drop .nz-drop__side:hover {
-  border-color: var(--porcelain);
+  border-color: rgb(235 240 245 / 0.45);
 }
 
 .nz-drop .nz-drop__side[data-on] {
-  background: var(--seafoam);
-  border-color: var(--seafoam);
-  color: var(--ink-950);
+  background: rgb(232 194 122 / 0.2);
+  border-color: rgb(232 194 122 / 0.68);
+  color: #f6e4be;
 }
 
 .nz-drop .nz-drop__go {
   flex: 1 1 auto;
-  gap: 10px;
-  min-height: 56px;
-  padding: 0 1.25rem;
-  border-color: rgb(var(--porcelain-rgb) / 0.7);
-  font-size: 1.125rem;
-  font-weight: 800;
+  gap: 8px;
+  min-height: 40px;
+  padding: 0 1rem;
+  font-size: 0.88rem;
+  font-weight: 700;
 }
 
-.nz-drop[data-hot] .nz-drop__go,
-.nz-drop[data-hot] .nz-drop__side[data-on] {
-  background: linear-gradient(100deg, #5ef2c6, var(--gold));
-  border-color: #fff3d6;
-  color: var(--ink-950);
-  animation: nz-hot 520ms ease-in-out infinite alternate;
+.nz-drop[data-hot] .nz-drop__go {
+  background: rgb(232 194 122 / 0.24);
+  border-color: rgb(232 194 122 / 0.78);
+  color: #fff3da;
 }
 
-.nz-drop[data-hot] .nz-drop__go .kbd {
-  border-color: rgb(var(--ink-rgb) / 0.5);
-  background: rgb(var(--ink-rgb) / 0.14);
-  color: var(--ink-950);
+.nz-cue-wrap {
+  width: min(17rem, calc(100% - 2 * var(--hud-edge)));
 }
 
-.nz-drop__or {
-  color: rgb(var(--porcelain-rgb) / 0.86);
-  font-size: 0.875rem;
+.nz-cue {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  opacity: 0.86;
+}
+
+.nz-cue__labels {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.58rem;
   font-weight: 600;
-  text-shadow: 0 1px 6px rgb(var(--ink-rgb) / 0.9);
+  letter-spacing: 0.12em;
+  color: rgb(230 236 242 / 0.7);
+  text-shadow: 0 1px 3px rgb(0 0 0 / 0.8);
 }
 
-@keyframes nz-hot {
-  to {
-    transform: scale(1.03);
-  }
+.nz-cue[data-danger] .nz-cue__labels {
+  color: #f09778;
 }
 
 .nz-peak {
   position: relative;
   width: 100%;
-  height: 12px;
+  height: 6px;
   border-radius: var(--r-pill);
-  background: rgb(6 44 66 / 0.82);
-  border: 1px solid rgb(var(--porcelain-rgb) / 0.32);
+  background: rgb(6 16 26 / 0.64);
+  border: 1px solid rgb(235 240 245 / 0.2);
 }
 
 .nz-peak > span {
@@ -302,28 +419,28 @@
 }
 
 .nz-peak__pocket {
-  opacity: 0.8;
+  opacity: 0.65;
 }
 
 .nz-peak__pocket[data-side='left'] {
-  background: linear-gradient(90deg, rgb(94 242 198 / 0.1), #5ef2c6 60%, var(--gold));
+  background: linear-gradient(90deg, rgb(92 164 152 / 0.1), rgb(118 196 182 / 0.75) 65%, rgb(232 194 122 / 0.85));
 }
 
 .nz-peak__pocket[data-side='right'] {
-  background: linear-gradient(270deg, rgb(94 242 198 / 0.1), #5ef2c6 60%, var(--gold));
+  background: linear-gradient(270deg, rgb(92 164 152 / 0.1), rgb(118 196 182 / 0.75) 65%, rgb(232 194 122 / 0.85));
 }
 
-.nz-peak[data-in] .nz-peak__pocket {
-  opacity: 1;
+.nz-cue[data-in] .nz-peak__pocket {
+  opacity: 0.95;
 }
 
 .nz-peak__foam {
-  border-radius: 6px;
-  background: #fff;
+  border-radius: 4px;
+  background: rgb(242 246 248 / 0.86);
 }
 
 .nz-peak .nz-peak__rail {
-  inset: 0 8px;
+  inset: 0 4px;
   transform: translateX(calc(var(--at) * 100%));
   transition: transform 90ms linear;
 }
@@ -332,39 +449,35 @@
   position: absolute;
   top: 50%;
   left: 0;
-  width: 11px;
-  height: 24px;
-  margin: -12px 0 0 -5.5px;
-  border-radius: 5px;
-  background: #ff5f1f;
-  border: 2px solid #fff;
-  box-shadow: 0 1px 5px rgb(var(--ink-rgb) / 0.7);
+  width: 7px;
+  height: 14px;
+  margin: -7px 0 0 -3.5px;
+  border-radius: 3px;
+  background: #e8c27a;
+  border: 1.5px solid #09131d;
+  box-shadow: 0 1px 4px rgb(0 0 0 / 0.75);
 }
 
-/* Pump rhythm: a hair under the bar, so it never costs the layout a pixel. */
-.nz-peak .nz-peak__drive {
-  top: auto;
-  bottom: -8px;
-  left: 0;
-  right: 0;
-  height: 4px;
+.nz-cue[data-danger] .nz-peak {
+  border-color: rgb(240 138 95 / 0.72);
+}
+
+.nz-cue__pump {
+  position: relative;
+  height: 3px;
   border-radius: var(--r-pill);
-  background: linear-gradient(90deg, #5ef2c6, var(--gold));
-  box-shadow: 0 0 10px rgb(94 242 198 / 0.5);
-  opacity: 0;
+  background: rgb(6 16 26 / 0.45);
+  overflow: hidden;
+}
+
+.nz-cue__pump-fill {
+  display: block;
+  width: 100%;
+  height: 100%;
+  background: linear-gradient(90deg, #5ba89c, #e8c27a);
+  transform-origin: left center;
   transform: scaleX(var(--drive));
-  transition:
-    transform 120ms linear,
-    opacity 260ms ease;
-}
-
-.nz-peak .nz-peak__drive[data-on] {
-  opacity: 1;
-}
-
-.nz-peak[data-danger] {
-  border-color: #ff8d66;
-  box-shadow: 0 0 0 4px rgb(var(--terracotta-rgb) / 0.7);
+  transition: transform 110ms linear;
 }
 
 /* ---------------------------------------------------------------- wet lens */
@@ -376,26 +489,23 @@
   pointer-events: none;
   transition: opacity 420ms ease;
   background:
-    radial-gradient(ellipse 9px 12px at 9% 24%, rgb(255 255 255 / 0.32), rgb(255 255 255 / 0.05) 62%, transparent 70%),
-    radial-gradient(ellipse 15px 19px at 91% 33%, rgb(255 255 255 / 0.26), rgb(255 255 255 / 0.04) 62%, transparent 70%),
-    radial-gradient(ellipse 7px 9px at 83% 71%, rgb(255 255 255 / 0.36), rgb(255 255 255 / 0.05) 62%, transparent 70%),
-    radial-gradient(ellipse 12px 15px at 17% 66%, rgb(255 255 255 / 0.28), rgb(255 255 255 / 0.04) 62%, transparent 70%),
-    radial-gradient(ellipse 6px 8px at 28% 13%, rgb(255 255 255 / 0.34), rgb(255 255 255 / 0.05) 62%, transparent 70%),
-    radial-gradient(ellipse 8px 11px at 71% 17%, rgb(255 255 255 / 0.3), rgb(255 255 255 / 0.05) 62%, transparent 70%),
-    radial-gradient(ellipse 5px 7px at 95% 58%, rgb(255 255 255 / 0.4), rgb(255 255 255 / 0.06) 62%, transparent 70%),
-    radial-gradient(ellipse 5px 7px at 5% 47%, rgb(255 255 255 / 0.38), rgb(255 255 255 / 0.06) 62%, transparent 70%),
-    radial-gradient(115% 100% at 50% 48%, transparent 58%, rgb(4 60 62 / 0.38) 86%, rgb(3 28 40 / 0.7) 100%);
+    radial-gradient(ellipse 8px 11px at 9% 24%, rgb(235 245 246 / 0.28), rgb(235 245 246 / 0.04) 62%, transparent 70%),
+    radial-gradient(ellipse 14px 18px at 91% 33%, rgb(235 245 246 / 0.22), rgb(235 245 246 / 0.04) 62%, transparent 70%),
+    radial-gradient(ellipse 7px 9px at 83% 71%, rgb(235 245 246 / 0.3), rgb(235 245 246 / 0.04) 62%, transparent 70%),
+    radial-gradient(ellipse 11px 14px at 17% 66%, rgb(235 245 246 / 0.24), rgb(235 245 246 / 0.04) 62%, transparent 70%),
+    radial-gradient(ellipse 6px 8px at 28% 13%, rgb(235 245 246 / 0.28), rgb(235 245 246 / 0.04) 62%, transparent 70%),
+    radial-gradient(ellipse 8px 11px at 71% 17%, rgb(235 245 246 / 0.26), rgb(235 245 246 / 0.04) 62%, transparent 70%),
+    radial-gradient(115% 100% at 50% 48%, transparent 60%, rgb(6 32 40 / 0.36) 86%, rgb(3 18 28 / 0.68) 100%);
 }
 
-/* The tube spitting: a breath of white that clears from the middle out. */
 .nz-mist {
   position: absolute;
   inset: 0;
   z-index: 6;
   pointer-events: none;
   background:
-    radial-gradient(ellipse 60% 55% at 50% 50%, rgb(255 255 255 / 0.05), transparent 70%),
-    radial-gradient(130% 120% at 50% 52%, rgb(236 250 248 / 0.08) 22%, rgb(236 250 248 / 0.42) 68%, rgb(236 250 248 / 0.68) 100%);
+    radial-gradient(ellipse 60% 55% at 50% 50%, rgb(240 248 248 / 0.04), transparent 70%),
+    radial-gradient(130% 120% at 50% 52%, rgb(224 236 238 / 0.08) 22%, rgb(224 236 238 / 0.36) 68%, rgb(224 236 238 / 0.6) 100%);
   transition: opacity 110ms linear;
 }
 
@@ -417,17 +527,17 @@
   left: 50%;
   bottom: calc(var(--safe-b) + clamp(16px, 7vh, 72px));
   translate: -50% 0;
-  width: min(26rem, calc(100% - 24px));
+  width: min(25rem, calc(100% - 24px));
   padding: 18px 20px 20px;
   border-radius: var(--r-xl);
-  background: rgb(var(--ink-rgb) / 0.86);
-  animation: nz-card-in 420ms var(--ease-out) both;
+  background: rgb(6 16 26 / 0.88);
+  animation: nz-card-in 380ms var(--ease-out) both;
 }
 
 @keyframes nz-card-in {
   from {
     opacity: 0;
-    transform: translateY(22px);
+    transform: translateY(18px);
   }
 }
 
@@ -439,13 +549,13 @@
 }
 
 .nz-card[data-outcome='wipeout'] .eyebrow {
-  color: #f08a5f;
+  color: #e6825b;
 }
 
 .nz-card__title {
-  margin-top: 5px;
+  margin-top: 4px;
   font-family: var(--font-display);
-  font-size: 1.375rem;
+  font-size: 1.32rem;
   font-weight: 700;
   line-height: 1.12;
   letter-spacing: -0.01em;
@@ -456,11 +566,11 @@
   align-items: center;
   gap: 5px;
   flex-shrink: 0;
-  padding: 6px 10px;
+  padding: 5px 10px;
   border-radius: var(--r-pill);
-  background: var(--gold);
+  background: #e2b86b;
   color: var(--ink-950);
-  font-size: 0.75rem;
+  font-size: 0.72rem;
   font-weight: 800;
   line-height: 1;
 }
@@ -471,7 +581,7 @@
   gap: 0.5rem;
   margin-top: 12px;
   font-family: var(--font-mono);
-  font-size: 2.5rem;
+  font-size: 2.35rem;
   font-weight: 700;
   line-height: 1;
   letter-spacing: -0.04em;
@@ -479,12 +589,12 @@
 }
 
 .nz-card__score[data-best] {
-  color: var(--gold);
+  color: #e8c27a;
 }
 
 .nz-card__score span {
   font-family: var(--font-ui);
-  font-size: 0.875rem;
+  font-size: 0.85rem;
   font-weight: 600;
   letter-spacing: 0;
   color: var(--text-dim);
@@ -501,30 +611,38 @@
 }
 
 .nz-figure dt {
-  font-size: 0.75rem;
+  font-size: 0.72rem;
   color: var(--text-dim);
 }
 
 .nz-figure dd {
   margin-top: 2px;
-  font-size: 1.0625rem;
+  font-size: 1rem;
   font-weight: 600;
   line-height: 1.2;
 }
 
 .nz-figure small {
-  margin-left: 3px;
-  font-size: 0.75rem;
+  margin-left: 2px;
+  font-size: 0.72rem;
   color: var(--text-dim);
 }
 
 .nz-figure[data-best] dd {
-  color: var(--gold);
+  color: #e8c27a;
 }
 
 .nz-card__next {
   width: 100%;
   margin-top: 16px;
+  background: linear-gradient(180deg, #f0eae0, #dcd3c4);
+  color: #0b1118;
+  border: 1px solid rgb(255 255 255 / 0.22);
+  box-shadow: 0 6px 20px rgb(0 0 0 / 0.35);
+}
+
+.nz-card__next:hover {
+  background: linear-gradient(180deg, #faf6ef, #e8dfd1);
 }
 
 .nz-card__next .kbd {
@@ -533,7 +651,6 @@
   color: var(--ink-950);
 }
 
-/* With room to spare, step aside: the surfer, the rescue and the lighthouse stay in view. */
 @media (min-width: 1000px) {
   .nz-card {
     left: auto;
@@ -549,24 +666,22 @@
   display: flex;
   flex-direction: column;
   align-items: flex-end;
-  gap: 12px;
+  gap: 10px;
 }
 
 .nz-pad__row {
   display: flex;
-  gap: 10px;
+  gap: 8px;
 }
 
-/* Two-word labels stack, so they stay inside the round button. */
 .nz-pad .tc-btn--hold .tc-btn__label {
   max-width: 4.8em;
   line-height: 1.12;
 }
 
-/* The scorecard sits above the thumbs, never under them. */
 @media (pointer: coarse) {
   .nz-card {
-    background: rgb(var(--ink-rgb) / 0.95);
+    background: rgb(6 16 26 / 0.94);
   }
 }
 
@@ -577,60 +692,13 @@
   translate: -50% 0;
 }
 
-/* Three cyclers share one row on a phone or a small tablet: the icon already says what each one is. */
-@media (max-width: 1060px) {
-  .nz .shell-bar__slot .hud-pill__label {
-    display: none;
-  }
-}
-
-/* Between a phone and a tablet the pills share the top row with the shell: give the names room. */
-@media (min-width: 621px) and (max-width: 700px) {
-  .nz .shell-bar__slot .hud-pill {
-    gap: 5px;
-    padding-inline: 8px;
-  }
-}
-
 @media (max-width: 480px) {
-  .nz-strip {
-    justify-content: space-between;
-    gap: 6px;
-    width: calc(100% - 2 * var(--hud-edge));
-    max-width: none;
-    padding: 6px 12px 7px;
+  .nz-telemetry {
+    padding: 5px 9px;
   }
 
-  .nz-stat .hud-stat__value {
-    font-size: 1.0625rem;
-  }
-
-  .nz-stat:nth-child(1) {
-    width: 3.6em;
-  }
-
-  .nz-stat:nth-child(2) {
-    width: 4.7em;
-  }
-
-  .nz-stat:last-child {
-    width: 5em;
-  }
-
-  .nz-dir {
-    width: 4.6rem;
-    height: 26px;
-    font-size: 0.75rem;
-  }
-}
-
-@media (max-width: 400px) {
-  .nz-drop__side {
-    padding: 0 0.75rem;
-  }
-
-  .nz-drop__go kbd {
-    display: none;
+  .nz-cue-wrap {
+    width: min(12.5rem, calc(100% - 2 * var(--hud-edge)));
   }
 
   .nz-card__grid {
@@ -641,34 +709,21 @@
 @media (orientation: landscape) and (max-height: 540px) {
   .game-stage.nz:has(.tc-layer) {
     --hud-lift: 0px;
-    --hud-inset-r: 164px;
+    --hud-inset-r: 152px;
   }
 
-  .game-stage.nz:has(.tc-layer) .nz-deck {
-    width: min(20rem, calc(100vw - var(--hud-inset-l) - var(--hud-inset-r) - var(--safe-l) - var(--safe-r) - 20px));
-    gap: 10px;
-  }
-
-  .nz-drop__side {
-    padding: 0 0.625rem;
-  }
-
-  .nz-strip {
-    padding: 4px 12px 5px;
-  }
-
-  .nz-stat .hud-stat__value {
-    font-size: 1.0625rem;
+  .game-stage.nz:has(.tc-layer) .nz-cue-wrap {
+    width: min(14rem, calc(100vw - var(--hud-inset-l) - var(--hud-inset-r) - var(--safe-l) - var(--safe-r) - 24px));
   }
 
   .nz-tube,
   .nz-wave,
   .nz-moment {
-    top: calc(var(--hud-top) + 62px);
+    top: calc(var(--hud-top) + 4px);
   }
 
   .nz-tube__time {
-    font-size: 2rem;
+    font-size: 1.75rem;
   }
 
   .nz-card {
@@ -676,16 +731,15 @@
     padding: 12px 16px 14px;
   }
 
-  /* The stick is gone once the ride is over: its corner belongs to the card. */
   .game-stage.nz:has(.tc-layer) .nz-card {
     left: calc(var(--safe-l) + var(--hud-edge));
-    width: min(26rem, calc(100vw - var(--hud-inset-r) - var(--safe-l) - var(--safe-r) - 2 * var(--hud-edge)));
+    width: min(25rem, calc(100vw - var(--hud-inset-r) - var(--safe-l) - var(--safe-r) - 2 * var(--hud-edge)));
     translate: none;
   }
 
   .nz-card__score {
     margin-top: 6px;
-    font-size: 1.75rem;
+    font-size: 1.7rem;
   }
 
   .nz-card__grid,
@@ -699,7 +753,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .nz-drop[data-hot] .nz-drop__go,
   .nz-tube,
   .nz-wave,
   .nz-moment,

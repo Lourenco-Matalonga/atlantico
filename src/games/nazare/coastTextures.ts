@@ -96,11 +96,11 @@ function paintRock(size: number): Painting {
   const rough = new Float32Array(size * size);
   const albedo = new Uint8ClampedArray(size * size * 4);
   const tones: readonly Rgb[] = [
-    [186, 168, 142],
-    [160, 142, 120],
-    [204, 190, 164],
-    [138, 126, 114],
-    [174, 156, 132],
+    [114, 108, 100],
+    [92, 88, 84],
+    [128, 120, 109],
+    [72, 74, 78],
+    [102, 97, 90],
   ];
   for (let y = 0; y < size; y += 1) {
     for (let x = 0; x < size; x += 1) {
@@ -138,11 +138,11 @@ function paintMasonry(size: number): Painting {
   const rough = new Float32Array(size * size);
   const albedo = new Uint8ClampedArray(size * size * 4);
   const stones: readonly Rgb[] = [
-    [206, 192, 166],
-    [192, 174, 144],
-    [216, 204, 180],
-    [178, 162, 138],
-    [198, 178, 144],
+    [152, 144, 130],
+    [138, 130, 116],
+    [162, 154, 140],
+    [124, 118, 108],
+    [144, 135, 120],
   ];
   const joint = Array.from({ length: courses }, () => {
     const shift = random();

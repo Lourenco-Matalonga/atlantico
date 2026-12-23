@@ -150,7 +150,7 @@ export class SprayPool {
     });
     this.mesh = new THREE.Mesh(geometry, material);
     this.mesh.frustumCulled = false;
-    this.mesh.renderOrder = 5;
+    this.mesh.renderOrder = 6;
   }
 
   /** `pixels` = device pixels covered by one metre at one metre from the lens. */
@@ -333,7 +333,7 @@ export class RailFan {
       new THREE.ShaderMaterial({ vertexShader: FAN_VERTEX, fragmentShader: FAN_FRAGMENT, uniforms: { ...env }, transparent: true, depthWrite: false, side: THREE.DoubleSide }),
     );
     this.mesh.frustumCulled = false;
-    this.mesh.renderOrder = 4;
+    this.mesh.renderOrder = 5;
   }
 
   /** `from` with no power lets the fan fall without feeding it. */
@@ -419,22 +419,30 @@ varying vec3 vTrail;
 varying vec3 vWorld;
 void main() {
   float side = abs(vTrail.x);
-  // Measured in metres across as well as along, so the froth keeps its grain as the line spreads.
   float across = vTrail.x * uBeam;
-  float lace = texture2D(uNoise, vec2(across * 0.21, vTrail.z * 0.093)).a;
-  float curd = texture2D(uNoise, vec2(across * 0.57 + 0.2, vTrail.z * 0.27 + across * 0.05)).a;
-  float soft = texture2D(uNoise, vec2(vTrail.x * 0.09 + 0.4, vTrail.z * 0.05)).r;
-  float web = 0.45 * lace + 0.35 * curd + 0.2 * soft;
-  // Boiling white behind the fins, two torn seams where the rails cut, and dead water between them.
-  float fresh = smoothstep(0.02, 0.6, vTrail.y);
-  float seam = smoothstep(0.42, 0.72, side + 0.3 * (soft - 0.5)) * (1.0 - smoothstep(0.78, 1.0, side));
-  float boil = 1.0 - smoothstep(0.0, 0.75, side + 0.5 * (soft - 0.5));
-  float cover = max(boil * fresh, 0.42 * seam) * min(vTrail.y * 1.3, 1.0);
-  // As it ages it comes apart into lace instead of fading like smoke.
-  float a = 0.9 * smoothstep(0.78 - 0.75 * cover, 1.08 - 0.62 * cover, web + 0.15) * smoothstep(0.0, 0.12, cover);
-  a *= smoothstep(1.5, 5.0, length(vWorld - cameraPosition));
+  float driftWarp = (texture2D(uNoise, vec2(vTrail.x * 0.24 + 0.17, vTrail.z * 0.068)).r - 0.5) * 0.92;
+  float lace = texture2D(uNoise, vec2(across * 0.34 + driftWarp * 0.55, vTrail.z * 0.14)).a;
+  float curd = texture2D(uNoise, vec2(across * 0.82 + 0.2 - driftWarp * 0.42, vTrail.z * 0.37)).a;
+  float soft = texture2D(uNoise, vec2(vTrail.x * 0.18 + 0.4, vTrail.z * 0.085)).r;
+  float web = 0.44 * lace + 0.38 * curd + 0.18 * soft;
+
+  // Organic domain-warped aerated carve trench & jet-ski prop wash (zero straight parallel ribbon stripes!).
+  float fresh = smoothstep(0.02, 0.55, vTrail.y);
+  float warpedSide = clamp(side + driftWarp * (0.48 + 0.38 * (1.0 - fresh)), 0.0, 1.4);
+  float isWake = step(1.2, uBeam);
+  float coreBoil = (1.0 - smoothstep(0.05, 0.92, warpedSide)) * (0.45 + 0.55 * fresh);
+  // Subtle turbulent shoulder lace for narrow board carves; pure swirling prop wash for wide ski wakes.
+  float shoulder = smoothstep(0.22, 0.65, warpedSide) * (1.0 - smoothstep(0.68, 1.0, warpedSide)) * mix(0.55, 0.0, isWake);
+  float trench = (1.0 - smoothstep(0.0, 0.82, warpedSide)) * smoothstep(0.04, 0.45, vTrail.y) * 0.36;
+  float foamCover = max(coreBoil * mix(0.68, 0.84, isWake), shoulder * 0.72) * min(vTrail.y * 1.2, 1.0);
+  float foamMask = smoothstep(0.76 - 0.68 * foamCover, 1.08 - 0.54 * foamCover, web + 0.08) * smoothstep(0.0, 0.15, foamCover);
+
+  float a = clamp(max(foamMask * 0.72, trench * (0.35 + 0.65 * web)), 0.0, 0.74);
+  a *= smoothstep(1.2, 4.2, length(vWorld - cameraPosition));
   if (a < 0.01) discard;
-  vec3 color = (mix(uZenith, uHorizon, 0.6) * 0.62 + uSunColor * 0.2 + 0.16) * (0.72 + 0.5 * web);
+  vec3 aeratedWater = mix(uDeep * 0.65 + uMid * 0.65, uMid * 0.9 + uGlow * 0.2, 0.45 + 0.45 * web);
+  vec3 seaFoam = (mix(uZenith, uHorizon, 0.58) * 0.54 + uSunColor * 0.16 + 0.16) * (0.7 + 0.44 * web);
+  vec3 color = mix(aeratedWater, seaFoam, smoothstep(0.1, 0.68, foamMask));
   gl_FragColor = vec4(applyHaze(color, vWorld - cameraPosition), a);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
@@ -519,8 +527,8 @@ export class BoardTrail {
       const tx = b.x - a.x;
       const tz = b.z - a.z;
       const length = Math.hypot(tx, tz) || 1;
-      const half = this.beam * (0.32 + point.age * (0.5 + 1.1 * point.power) * (this.beam > 1 ? 0.6 : 1));
-      const alpha = Math.min(0.3 + point.power, 1) * (1 - point.age / TRAIL_SECONDS) ** 1.4 * Math.min(i / 2, (n - 1 - i) / 5, 1);
+      const half = this.beam * (0.2 + point.age * (0.38 + 0.78 * point.power) * (this.beam > 1 ? 0.6 : 1));
+      const alpha = Math.min(0.26 + point.power, 1) * (1 - point.age / TRAIL_SECONDS) ** 1.45 * Math.min(i / 3, (n - 1 - i) / 5, 1);
       for (const side of [-1, 1]) {
         const k = i * 6 + (side > 0 ? 3 : 0);
         const px = point.x - (tz / length) * half * side;

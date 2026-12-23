@@ -36,10 +36,6 @@ export interface SwellConfig {
   readonly rideLength: number;
   /** How hard the steep face drives the board. */
   readonly push: number;
-  /** How firmly the pocket holds a surfer in place: softer on the big days. */
-  readonly grip: number;
-  /** Where a hands-off surfer settles on the face (0 = crest, 1 = trough). */
-  readonly restLine: number;
   readonly scoreScale: number;
 }
 
@@ -141,7 +137,7 @@ export interface SurfInput {
   release: boolean;
 }
 
-export type WipeoutCause = 'whitewater' | 'closeout';
+export type WipeoutCause = 'whitewater' | 'closeout' | 'lip' | 'pearl' | 'landing';
 export type RideExit = 'shoulder' | 'kickout';
 
 /** Off the water: skimming along the top of a throwing section, or flying clear of it. */
@@ -203,6 +199,8 @@ export interface SurfState {
   readonly lipPlay: LipPlay;
   /** Metres between the board and the water under it. */
   readonly air: number;
+  /** Peak height reached during the current air. */
+  readonly peakAir: number;
   /** Climb rate and time aloft while `lipPlay` is on. */
   readonly airSpeed: number;
   readonly airTime: number;
@@ -214,11 +212,15 @@ export interface SurfState {
   readonly towSweetSpot: number;
   readonly releaseQuality: number;
   readonly inBarrel: boolean;
-  /** Seconds in the current barrel. */
+  /** Seconds in the current unbanked barrel run. */
   readonly barrelRun: number;
+  /** Unbanked barrel score held until a clean exit into daylight. */
+  readonly pendingBarrelScore: number;
   readonly barrelTime: number;
   readonly bestSingleBarrel: number;
   readonly foamExposure: number;
+  readonly lipExposure: number;
+  readonly pearlExposure: number;
   /** Seconds since the last bonus manoeuvre, so one turn never pays twice. */
   readonly turnCooldown: number;
   /** Deepest point of the current descent, as face position. */
@@ -275,9 +277,10 @@ export interface NazareHudSnapshot {
   towSweetSpot: number;
   bar: PocketBarView;
   inBarrel: boolean;
+  grabbing: boolean;
   barrelDepth: number;
   barrelRun: number;
-  /** The whitewater is on the surfer's tail. */
+  /** The whitewater or pitching lip is right on top of the surfer. */
   danger: boolean;
   /** 0..1: rhythm of the pumping, for the drive meter. */
   drive: number;

@@ -71,9 +71,9 @@ describe('nazaré meshes', () => {
     expect(medium!).toBeLessThan(high!);
   });
 
-  it('gives the gun a rockered deck: nose and tail sit higher than the middle', () => {
-    expect(deckY(1.2)).toBeGreaterThan(deckY(0));
-    expect(deckY(-1.2)).toBeGreaterThan(deckY(0));
+  it('gives the tow gun a rockered deck: nose and tail sit higher than the middle', () => {
+    expect(deckY(0.82)).toBeGreaterThan(deckY(0));
+    expect(deckY(-0.82)).toBeGreaterThan(deckY(0));
   });
 
   it('closes the lip section over the nose, crest to tip and back', () => {

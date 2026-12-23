@@ -1,7 +1,8 @@
 /**
- * Surfer, tow board, safety jet-ski and rope. Local axes: +x nose, +y up, +z the
- * right-hand rail. Poses are drawn for a right (wall on +z) and mirrored through
- * `facing` for a left, so the surfer always rides chest to the wall.
+ * Surfer, ~1.92m tow board, matte-black rescue jet-ski and rope.
+ * Local axes: +x nose, +y up, +z the right-hand rail. Poses are drawn for a right
+ * (wall on +z) and mirrored through `facing` for a left, so the surfer always rides
+ * chest to the wall.
  */
 import * as THREE from 'three';
 import { ARM, LEG, SoftTube, TRUNK, VEST, aim, footGeometry, handGeometry, headGeometry } from './figure';
@@ -23,69 +24,57 @@ interface Pose {
 }
 
 const POSES = {
-  // The open wall: loose knees, arms low and wide.
-  stand: { hip: [-0.08, 0.68, -0.13], chest: [0.05, 1.11, 0.03], frontHand: [0.58, 0.98, 0.26], backHand: [-0.6, 1.0, -0.06], shoulders: 0.72, hips: 0.4 },
-  // Hanging off the rope, weight on the back foot.
-  tow: { hip: [-0.22, 0.62, -0.12], chest: [-0.32, 1.08, -0.05], frontHand: [0.2, 0.98, 0.05], backHand: [0.18, 0.95, -0.05], shoulders: 1.2, hips: 0.75 },
-  // The barrel: folded over the knees, one hand on the rail, the other feeling for the exit.
-  tuck: { hip: [-0.22, 0.38, -0.2], chest: [0.12, 0.66, 0.05], frontHand: [0.62, 0.66, 0.3], backHand: [-0.12, 0.13, -0.27], shoulders: 1.0, hips: 0.5 },
-  // Bottom turn: driving through the toes, trailing hand drawing a line on the wall.
-  carveUp: { hip: [-0.14, 0.44, 0.04], chest: [0.1, 0.76, 0.36], frontHand: [0.6, 0.92, 0.6], backHand: [-0.42, 0.2, 0.88], shoulders: 1.15, hips: 0.35 },
-  // Down the face: sitting on the heels, shoulders wound ahead of the board.
-  carveDown: { hip: [-0.12, 0.46, -0.34], chest: [0.12, 0.88, -0.32], frontHand: [0.6, 1.02, -0.52], backHand: [-0.44, 0.44, -0.86], shoulders: 1.62, hips: 0.8 },
-  // Off the lip: knees up under the chin, board pulled to the feet, arms wide for balance.
-  fly: { hip: [-0.1, 0.44, -0.1], chest: [0.12, 0.82, 0.04], frontHand: [0.66, 1.06, 0.3], backHand: [-0.62, 1.22, -0.1], shoulders: 1.05, hips: 0.55 },
-  cheer: { hip: [-0.03, 0.78, -0.05], chest: [0.02, 1.26, 0.0], frontHand: [0.36, 1.84, 0.26], backHand: [-0.34, 1.86, -0.24], shoulders: 0.7, hips: 0.4 },
+  // Open wall: athletic low stance, arms balanced wide.
+  stand: { hip: [-0.06, 0.67, -0.12], chest: [0.05, 1.1, 0.03], frontHand: [0.56, 0.97, 0.27], backHand: [-0.56, 0.99, -0.14], shoulders: 0.72, hips: 0.4 },
+  // Hanging off the tow rope, weight braced on the back foot.
+  tow: { hip: [-0.18, 0.61, -0.11], chest: [-0.28, 1.07, -0.05], frontHand: [0.22, 0.98, 0.06], backHand: [0.2, 0.95, -0.06], shoulders: 1.2, hips: 0.75 },
+  // Grab-rail barrel tuck: folded compact over knees, outside hand securely on the outside rail (clear of hip/groin!).
+  tuck: { hip: [-0.18, 0.39, -0.18], chest: [0.1, 0.66, 0.04], frontHand: [0.58, 0.66, 0.28], backHand: [-0.16, 0.22, -0.31], shoulders: 1.0, hips: 0.52 },
+  // Bottom turn: driving through the toes, trailing hand skimming the glassy wall.
+  carveUp: { hip: [-0.12, 0.44, 0.04], chest: [0.09, 0.76, 0.34], frontHand: [0.58, 0.92, 0.56], backHand: [-0.42, 0.24, 0.82], shoulders: 1.15, hips: 0.38 },
+  // Down the face / cutback: sitting on heels, shoulders wound smoothly into the carve.
+  carveDown: { hip: [-0.1, 0.46, -0.32], chest: [0.1, 0.87, -0.3], frontHand: [0.56, 1.0, -0.48], backHand: [-0.46, 0.48, -0.8], shoulders: 1.48, hips: 0.82 },
+  // Off the lip: knees tucked under chest, arms wide for balance.
+  fly: { hip: [-0.08, 0.45, -0.1], chest: [0.1, 0.82, 0.04], frontHand: [0.62, 1.05, 0.3], backHand: [-0.58, 1.18, -0.16], shoulders: 1.05, hips: 0.55 },
+  cheer: { hip: [-0.03, 0.77, -0.05], chest: [0.02, 1.25, 0.0], frontHand: [0.34, 1.82, 0.26], backHand: [-0.34, 1.84, -0.24], shoulders: 0.7, hips: 0.4 },
 } satisfies Record<string, Pose>;
 
-/** Everything a pose places, blended every frame. */
 type Joint = 'hip' | 'chest' | 'frontHand' | 'backHand';
 
-const FRONT_X = 0.4;
-const BACK_X = -0.42;
+/** Stance foot positions matched to the realistic 1.92m Nazaré tow gun. */
+const FRONT_X = 0.28;
+const BACK_X = -0.34;
 const THIGH = 0.45;
 const SHIN = 0.43;
 const UPPER_ARM = 0.3;
 const FOREARM = 0.27;
-/** Hip to the base of the neck. */
 const SPINE = 0.56;
 const ANKLE = 0.1;
 
 export interface SurferMotion {
-  /** -1 = hard on the left rail, +1 = hard on the right one. */
   lean: number;
-  /** Which side the wall is on: +1 right, -1 left, and everything between while turning round. */
   facing: number;
   crouch: number;
   towing: number;
   cheering: number;
-  /** Where the eyes are going, measured from the nose, yaw + toward the wall. */
   gaze: Gaze;
-  /** How the board sits in the water. */
   rail: RailSet;
-  /** Sideways load of the turn, in g. */
   g: number;
-  /** 0..1: power in the legs, and where they are in their stroke. */
   drive: number;
   stroke: number;
-  /** 0..1: how firmly the trailing hand is on the wall, and where, in world space. */
   drag: number;
   wall: THREE.Vector3;
-  /** 0..1: in the air with the board under the feet. */
   aloft: number;
-  /** 0..1: how much of the sky the lip is hiding; what is left comes through green water. */
   shade: number;
-  /** 0 = riding, 1 = rag doll. */
   tumble: number;
-  /** 0 = held under, 1 = floating. Only matters while tumbling. */
   afloat: number;
   clock: number;
   dt: number;
 }
 
-/** Daylight after a few metres of Atlantic. */
-const TUBE_LIGHT = new THREE.Color(0.42, 0.74, 0.66);
-const GLOSS = 0.52;
+/** Cold North Atlantic light filtered through the barrel lip. */
+const TUBE_LIGHT = new THREE.Color(0.46, 0.66, 0.64);
+const GLOSS = 0.42;
 const FOOT_TURN = new THREE.Euler();
 const scratchA = new THREE.Vector3();
 const scratchB = new THREE.Vector3();
@@ -108,7 +97,7 @@ export function bend(root: THREE.Vector3, end: THREE.Vector3, upper: number, low
 const KNEE_POLE_FRONT: V3 = [0.35, 0.3, 0.88];
 const KNEE_POLE_BACK: V3 = [0.5, 0.2, 0.84];
 const ELBOW_POLE_FRONT: V3 = [-0.1, -0.85, 0.15];
-const ELBOW_POLE_BACK: V3 = [-0.3, -0.8, -0.1];
+const ELBOW_POLE_BACK: V3 = [-0.32, -0.78, -0.22];
 
 interface Arm {
   sleeve: SoftTube;
@@ -120,11 +109,8 @@ interface Leg {
 }
 
 export class SurferMesh {
-  /** Positioned and oriented by the engine: +x along the track, +y off the water. */
   readonly group = new THREE.Group();
-  /** World position of the tow handle after `update`. */
   readonly hands = new THREE.Vector3();
-  /** World positions after `update`: the fingertips of the back hand, and the shoulder it hangs from. */
   readonly fingertips = new THREE.Vector3();
   readonly backShoulder = new THREE.Vector3();
 
@@ -139,7 +125,6 @@ export class SurferMesh {
   private readonly vest: SoftTube;
   private readonly head: THREE.Mesh;
   private readonly doll = new Ragdoll();
-  /** Seconds since the surfer came off, and where the board was thrown from. */
   private fallen = 0;
   private readonly arms: Record<'front' | 'back', Arm>;
   private readonly legs: Record<'front' | 'back', Leg>;
@@ -166,19 +151,19 @@ export class SurferMesh {
   private readonly turn = new THREE.Quaternion();
   private readonly plumb = new THREE.Vector3();
   private readonly ankles = { front: new THREE.Vector3(), back: new THREE.Vector3() };
-  /** Eased gaze: heads have weight. */
   private readonly eyes = { yaw: 0, pitch: 0 };
   private held = 0;
   private facing = 1;
+  private povMode = false;
 
   constructor(scale: number, anisotropy = 4) {
     const kit = createKitTexture(anisotropy);
     const deck = createBoardTexture(anisotropy);
     this.art = [kit, deck];
-    // Polished glass over the art; wet rubber; and everything moulded or painted.
-    this.glass = new THREE.MeshPhysicalMaterial({ map: deck, roughness: 0.38, clearcoat: 1, clearcoatRoughness: 0.06, envMapIntensity: GLOSS });
-    this.suit = new THREE.MeshStandardMaterial({ map: kit, roughness: 0.42, envMapIntensity: GLOSS });
-    this.paint = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.45, envMapIntensity: GLOSS });
+    // Sanded pro tow-board finish, matte wet winter neoprene, stealth fittings.
+    this.glass = new THREE.MeshPhysicalMaterial({ map: deck, roughness: 0.42, clearcoat: 0.55, clearcoatRoughness: 0.16, envMapIntensity: GLOSS });
+    this.suit = new THREE.MeshStandardMaterial({ map: kit, roughness: 0.52, metalness: 0.04, envMapIntensity: GLOSS * 0.85 });
+    this.paint = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.48, envMapIntensity: GLOSS * 0.85 });
     const made = (geometry: THREE.BufferGeometry, material: THREE.Material = this.paint): THREE.Mesh => {
       const mesh = new THREE.Mesh(geometry, material);
       mesh.castShadow = true;
@@ -188,9 +173,11 @@ export class SurferMesh {
     this.board.add(made(boardShell(), this.glass), made(boardFittings(FRONT_X, BACK_X)));
     this.trunk = new SoftTube(TRUNK, 26, KIT.trunk, this.suit, 0.3);
     this.vest = new SoftTube(VEST, 22, KIT.vest, this.suit, 0.3);
-    this.head = made(headGeometry('#f4f1e6', '#ff4e0a'));
-    const arm = (): Arm => ({ sleeve: new SoftTube(ARM, 24, KIT.arm, this.suit, 0.13), hand: made(handGeometry('#c48a63', 0.35)) });
-    const leg = (): Leg => ({ sleeve: new SoftTube(LEG, 30, KIT.leg, this.suit, 0.12), foot: made(footGeometry('#14181f', '#39414d')) });
+    // Integrated matte-charcoal 5/4mm winter neoprene wetsuit hood.
+    this.head = made(headGeometry('#12161c', '#1e2530'));
+    // Sleek matte-charcoal 3mm neoprene winter surf gloves + boots.
+    const arm = (): Arm => ({ sleeve: new SoftTube(ARM, 24, KIT.arm, this.suit, 0.13), hand: made(handGeometry('#13171e', 0.36)) });
+    const leg = (): Leg => ({ sleeve: new SoftTube(LEG, 30, KIT.leg, this.suit, 0.12), foot: made(footGeometry('#11151b', '#262d38')) });
     this.arms = { front: arm(), back: arm() };
     this.legs = { front: leg(), back: leg() };
     this.body.add(this.trunk.mesh, this.vest.mesh, this.head);
@@ -201,15 +188,45 @@ export class SurferMesh {
     this.group.scale.setScalar(scale);
   }
 
-  /** The panorama the gloss reflects. Owned by whoever painted it. */
   setSky(sky: THREE.Texture): void {
     for (const material of [this.glass, this.suit, this.paint]) material.envMap = sky;
   }
 
-  /** First person: the lens sits where the surfer's head is, so only the limbs in front of it are drawn. */
-  showBody(shown: 'all' | 'arms'): void {
+  /**
+   * Barrel POV visibility: NEVER expose disembodied shoulder stubs!
+   * In `'pov'` mode, hides torso, head, legs, and front arm completely; ONLY shows the
+   * dark-charcoal gloved trailing arm/hand when actively skimming the wall or grabbing the rail.
+   */
+  showBody(shown: 'all' | 'pov', showWallArm = false): void {
     const whole = shown === 'all';
-    for (const part of [this.trunk.mesh, this.vest.mesh, this.head]) part.visible = whole;
+    this.povMode = !whole;
+    this.trunk.mesh.visible = whole;
+    this.vest.mesh.visible = whole;
+    this.head.visible = whole;
+    this.legs.front.sleeve.mesh.visible = whole;
+    this.legs.front.foot.visible = whole;
+    this.legs.back.sleeve.mesh.visible = whole;
+    this.legs.back.foot.visible = whole;
+    this.arms.front.sleeve.mesh.visible = whole;
+    this.arms.front.hand.visible = whole;
+    this.arms.back.sleeve.mesh.visible = whole || showWallArm;
+    this.arms.back.hand.visible = whole || showWallArm;
+  }
+
+  /** Push a hand outside a clearance capsule around the pelvis/trunk so IK never clips the hip/groin. */
+  private clearTrunk(hand: THREE.Vector3, sideSign: number): void {
+    scratchA.subVectors(this.chest, this.hip);
+    const lenSq = Math.max(scratchA.lengthSq(), 1e-6);
+    const t = THREE.MathUtils.clamp(scratchB.subVectors(hand, this.hip).dot(scratchA) / lenSq, -0.05, 1.05);
+    scratchB.copy(this.hip).addScaledVector(scratchA, t);
+    scratchA.subVectors(hand, scratchB);
+    const minRadius = 0.22;
+    const dist = scratchA.length();
+    if (dist < minRadius) {
+      if (dist < 1e-4) scratchA.set(-0.2, 0, sideSign * this.facing);
+      scratchA.normalize();
+      hand.copy(scratchB).addScaledVector(scratchA, minRadius);
+    }
   }
 
   update(m: SurferMotion): void {
@@ -228,7 +245,6 @@ export class SurferMesh {
     this.held += (m.drag - this.held) * (1 - Math.exp(-9 * m.dt));
     this.seat(m);
 
-    // Leaning toward the wall climbs it, whichever side the wall is on.
     const turned = m.lean * m.facing > 0 ? carveUp : carveDown;
     const riding = 1 - m.towing;
     const mixed = <T>(pick: (pose: Pose) => T, into: (value: T, weight: number) => void): void => {
@@ -253,33 +269,30 @@ export class SurferMesh {
     blend('frontHand', this.frontHand);
     blend('backHand', this.backHand);
 
-    // Knees soak up the chop; hands never stay still.
-    const buzz = Math.sin(m.clock * 13) * 0.01 + Math.sin(m.clock * 7.3) * 0.016;
+    const buzz = Math.sin(m.clock * 13) * 0.009 + Math.sin(m.clock * 7.3) * 0.014;
     this.hip.y += buzz;
     this.chest.y += buzz * 0.5;
-    // Arms play against each other for balance, and quieten as the body folds.
     const loose = (1 - 0.75 * m.crouch) * riding;
     const sway = Math.sin(m.clock * 2.1) * 0.6 + Math.sin(m.clock * 3.7 + 1) * 0.4;
-    this.frontHand.y += (0.06 * sway + Math.sin(m.clock * 5.1) * 0.02) * loose;
-    this.backHand.y += (-0.07 * sway + Math.sin(m.clock * 4.3 + 1) * 0.02) * loose;
-    this.backHand.x += 0.05 * sway * loose;
-    // Pumping: the arms throw the weight up as the legs unload, and the chest dives into each push.
+    this.frontHand.y += (0.055 * sway + Math.sin(m.clock * 5.1) * 0.018) * loose;
+    this.backHand.y += (-0.065 * sway + Math.sin(m.clock * 4.3 + 1) * 0.018) * loose;
+    this.backHand.x += 0.045 * sway * loose;
+
     const throwUp = Math.sin(m.stroke) * m.drive;
     this.hip.y += 0.07 * throwUp;
     this.hip.x -= 0.05 * Math.cos(m.stroke) * m.drive;
     this.chest.y += 0.09 * throwUp;
     this.chest.x += 0.08 * Math.cos(m.stroke) * m.drive;
-    this.frontHand.y += 0.24 * throwUp;
-    this.backHand.y += 0.2 * throwUp;
-    // Weight on the back foot digs the tail in.
-    this.hip.x -= 0.5 * m.rail.stomp * riding * (1 - m.crouch);
+    this.frontHand.y += 0.22 * throwUp;
+    this.backHand.y += 0.18 * throwUp;
+    this.hip.x -= 0.45 * m.rail.stomp * riding * (1 - m.crouch);
+
     if (m.cheering > 0) {
       this.frontHand.x += Math.sin(m.clock * 8) * 0.1 * m.cheering;
       this.backHand.x -= Math.sin(m.clock * 8 + 0.6) * 0.1 * m.cheering;
       this.hip.y += Math.abs(Math.sin(m.clock * 4)) * 0.03 * m.cheering;
     }
-    // Between gravity and the slope: a body stands up straighter than the board it is on,
-    // unless the turn is heavy enough to hold it out over the water.
+
     this.group.updateWorldMatrix(true, false);
     this.plumb.set(0, 1, 0).applyQuaternion(this.turn.setFromRotationMatrix(this.basis.extractRotation(this.group.matrixWorld)).invert());
     const upright = (0.55 - 0.3 * Math.min(Math.abs(m.g) / 2.5, 1)) * riding * (1 - m.aloft);
@@ -288,82 +301,81 @@ export class SurferMesh {
       joint.x += this.plumb.x * lift;
       joint.z += this.plumb.z * lift;
     }
-    // The trailing hand finds the real wall, wherever the wave has put it.
+
     if (this.held > 0.01) {
       this.roll.updateWorldMatrix(true, false);
       this.roll.worldToLocal(this.target.copy(m.wall));
       this.backHand.lerp(this.target, this.held);
       this.chest.addScaledVector(this.pole.subVectors(this.target, this.chest).setX(0), 0.08 * this.held);
     }
-    this.ankles.front.set(FRONT_X, deckY(FRONT_X) + ANKLE, -0.05 * m.facing).applyMatrix4(this.tilt);
-    this.ankles.back.set(BACK_X, deckY(BACK_X) + ANKLE, -0.05 * m.facing).applyMatrix4(this.tilt);
+
+    // Keep hands cleanly outside the hip/groin/trunk capsule (zero self-clipping!).
+    if (gone < 0.1 && m.towing < 0.5) {
+      this.clearTrunk(this.backHand, -1);
+      this.clearTrunk(this.frontHand, 1);
+    }
+
+    this.ankles.front.set(FRONT_X, deckY(FRONT_X) + ANKLE, -0.045 * m.facing).applyMatrix4(this.tilt);
+    this.ankles.back.set(BACK_X, deckY(BACK_X) + ANKLE, -0.045 * m.facing).applyMatrix4(this.tilt);
     if (gone > 0) this.fall(m);
     else this.fallen = 0;
 
-    // ---- trunk: hips and shoulders each look their own way, the spine winds between them
+    // ---- trunk & stealth vest (parallel-transported, zero diagonal corkscrew)
     const opened = (angle: number, out: THREE.Vector3): THREE.Vector3 => out.set(Math.sin(angle), 0, Math.cos(angle) * m.facing);
     const look = turnHead(Math.PI / 2 - this.eyes.yaw, wind('shoulders'), 0.42 * riding * (1 - gone));
     this.spine.subVectors(this.chest, this.hip).normalize();
-    // The hips give a little too: the whole body unwinds into the turn from the top down.
-    opened(wind('hips') + 0.3 * (look.shoulders - wind('shoulders')), this.hipFront);
+    opened(wind('hips') + 0.35 * (look.shoulders - wind('shoulders')), this.hipFront);
     opened(look.shoulders, this.shoulderFront);
     for (const front of [this.hipFront, this.shoulderFront]) {
       front.addScaledVector(this.spine, -front.dot(this.spine));
       if (front.lengthSq() < 1e-6) front.set(0, 0, 1);
       front.normalize();
     }
-    // Toward the front hand: the surfer's left on a right-hander, their right on a left-hander.
     this.shoulderSide.crossVectors(this.spine, this.shoulderFront).multiplyScalar(m.facing < 0 ? -1 : 1);
     this.hipSide.crossVectors(this.spine, this.hipFront).multiplyScalar(m.facing < 0 ? -1 : 1);
     this.neck.copy(this.hip).addScaledVector(this.spine, SPINE);
-    // The back rounds as the body folds, and arches when it opens up.
-    this.waist.lerpVectors(this.hip, this.neck, 0.5).addScaledVector(this.shoulderFront, 0.012 - 0.075 * m.crouch - 0.03 * carve);
+    this.waist.lerpVectors(this.hip, this.neck, 0.5).addScaledVector(this.shoulderFront, 0.01 - 0.07 * m.crouch - 0.025 * carve);
     this.end.copy(this.hip).addScaledVector(this.spine, -0.095);
     this.trunk.set(this.end, this.waist, this.neck, this.hipFront, this.shoulderFront);
     this.root.lerpVectors(this.hip, this.waist, 0.42);
     this.end.lerpVectors(this.waist, this.neck, 0.9);
     this.vest.set(this.root, this.waist, this.end, this.hipFront, this.shoulderFront);
 
-    this.poseArm(this.arms.front, 1, this.frontHand, ELBOW_POLE_FRONT, m);
-    this.poseArm(this.arms.back, -1, this.backHand, ELBOW_POLE_BACK, m);
+    this.poseArm(this.arms.front, 1, this.frontHand, ELBOW_POLE_FRONT, m, false);
+    this.poseArm(this.arms.back, -1, this.backHand, ELBOW_POLE_BACK, m, this.povMode);
 
-    // ---- the head goes first: eyes on the lip, the foam or the way out
+    // ---- head in winter hood
     this.head.position.copy(this.neck).addScaledVector(this.spine, 0.045);
     this.head.position.y += 0.02 * (1 - gone);
     const level = Math.cos(this.eyes.pitch);
     this.pole.set(Math.sin(look.head) * level, Math.sin(this.eyes.pitch) + 0.25 * m.cheering, Math.cos(look.head) * level * m.facing).normalize();
     this.pole.lerp(this.shoulderFront, gone * (1 - 0.6 * m.afloat)).normalize();
-    // The neck tips into the turn, and stays upright enough to keep the horizon.
     this.bone.set(0, 1, 0).lerp(this.spine, 0.35 + 0.6 * gone * (1 - m.afloat));
     this.bone.z -= Math.sin(m.rail.incline) * 0.3 * (1 - gone);
     aim(this.head, this.bone, this.pole);
 
-    this.poseLeg(this.legs.front, 'front', FRONT_X, 0.082, KNEE_POLE_FRONT, 0.42, gone);
-    this.poseLeg(this.legs.back, 'back', BACK_X, -0.082, KNEE_POLE_BACK, 0.05, gone);
+    this.poseLeg(this.legs.front, 'front', FRONT_X, 0.08, KNEE_POLE_FRONT, 0.42, gone);
+    this.poseLeg(this.legs.back, 'back', BACK_X, -0.08, KNEE_POLE_BACK, 0.05, gone);
 
     this.group.updateMatrixWorld(true);
     this.hands.addVectors(this.frontHand, this.backHand).multiplyScalar(0.5);
     this.body.localToWorld(this.hands);
-    this.arms.back.hand.localToWorld(this.fingertips.set(0, 0.15, 0));
+    this.arms.back.hand.localToWorld(this.fingertips.set(0, 0.14, 0));
     this.body.localToWorld(this.backShoulder.copy(this.hip).addScaledVector(this.spine, SPINE * 0.845).addScaledVector(this.shoulderSide, -0.172));
   }
 
-  /** Lays the board on its rail and the body over it, each at its own angle. */
   private seat(m: SurferMotion): void {
     const hold = 1 - m.tumble;
     const air = 1 - m.aloft;
     const { edge, incline, dig, stomp } = m.rail;
     this.roll.rotation.x = incline * hold;
     this.roll.position.y = -dig * hold * air;
-    // The board tips further than the body: ankles and knees make up the difference.
     this.board.rotation.set((edge - incline) * hold, 0, (stomp * air + 0.22 * m.aloft + 0.05 * Math.cos(m.stroke) * m.drive) * hold);
-    // ...pivoting over the back foot, so it is the tail and the inside rail that go in.
-    this.board.position.set(0, -Math.sin(this.board.rotation.z) * 0.3, 0);
+    this.board.position.set(0, -Math.sin(this.board.rotation.z) * 0.24, 0);
     this.board.updateMatrix();
     this.tilt.copy(this.board.matrix);
   }
 
-  /** Off the board: the body rags and then swims, the board flicks away to the end of its leash. */
   private fall(m: SurferMotion): void {
     const limbs: Record<RagJoint, THREE.Vector3> = {
       hip: this.hip,
@@ -379,11 +391,14 @@ export class SurferMesh {
     this.doll.step(m.dt, m.afloat);
     for (const [joint, at] of Object.entries(limbs)) at.lerp(this.doll.at[joint as RagJoint], THREE.MathUtils.smoothstep(m.tumble, 0, 0.35));
     const t = this.fallen;
-    // Every spin runs out on a whole turn, so the board always ends up floating deck side up.
     const spent = 1 - Math.exp(-1.15 * t);
     const bob = m.afloat;
-    this.board.position.set(-2.1 * spent, 0.9 * Math.sin(Math.PI * Math.min(t / 1.6, 1)) - 0.1 * bob + 0.05 * bob * Math.sin(1.9 * t), -1.35 * side * spent);
-    this.board.rotation.set(Math.PI * 4 * spent * side + 0.09 * bob * Math.sin(1.6 * t), (0.7 + Math.PI * 2 * spent) * side * Math.min(t, 1), -Math.PI * 2 * spent + 0.05 * bob * Math.sin(2.1 * t + 1));
+    this.board.position.set(-1.9 * spent, 0.85 * Math.sin(Math.PI * Math.min(t / 1.6, 1)) - 0.1 * bob + 0.05 * bob * Math.sin(1.9 * t), -1.25 * side * spent);
+    this.board.rotation.set(
+      Math.PI * 4 * spent * side + 0.09 * bob * Math.sin(1.6 * t),
+      (0.7 + Math.PI * 2 * spent) * side * Math.min(t, 1),
+      -Math.PI * 2 * spent + 0.05 * bob * Math.sin(2.1 * t + 1),
+    );
   }
 
   dispose(): void {
@@ -396,8 +411,13 @@ export class SurferMesh {
     return this.pole.set(x, y, z * this.facing).normalize();
   }
 
-  private poseArm({ sleeve, hand }: Arm, side: number, wrist: THREE.Vector3, pole: V3, m: SurferMotion): void {
+  private poseArm({ sleeve, hand }: Arm, side: number, wrist: THREE.Vector3, pole: V3, m: SurferMotion, anchorOffFrame: boolean): void {
     this.root.copy(this.hip).addScaledVector(this.spine, SPINE * 0.845).addScaledVector(this.shoulderSide, 0.172 * side);
+    if (anchorOffFrame) {
+      // Anchor shoulder cleanly behind & below the chest/mouth GoPro mount so no shoulder stub ever enters POV.
+      this.root.x -= 0.18;
+      this.root.y -= 0.16;
+    }
     this.end.copy(wrist);
     bend(this.root, this.end, UPPER_ARM, FOREARM, this.mirrored(pole), this.mid);
     wrist.copy(this.end);
@@ -405,10 +425,8 @@ export class SurferMesh {
     sleeve.set(this.root, this.mid, this.end, this.shoulderFront, this.target);
     this.bone.subVectors(this.end, this.mid).normalize();
     hand.position.copy(this.end);
-    // Palms ride flat over the water; on the rope and in the air they turn in.
     this.target.set(0, -1, 0).addScaledVector(this.shoulderFront, 0.9 * m.cheering + 0.2);
     aim(hand, this.bone, this.target);
-    // Thumbs point at each other.
     hand.scale.x = side * this.facing > 0 ? -1 : 1;
   }
 
@@ -416,11 +434,9 @@ export class SurferMesh {
     this.root.copy(this.hip).addScaledVector(this.hipSide, hipX).addScaledVector(this.spine, 0.035);
     this.end.copy(this.ankles[which]);
     bend(this.root, this.end, THIGH, SHIN, this.mirrored(pole), this.mid);
-    // Soles stay flat on the deck, however far over it goes.
-    foot.position.set(at, deckY(at) + 0.004, -0.055 * this.facing).applyMatrix4(this.tilt);
+    foot.position.set(at, deckY(at) + 0.004, -0.048 * this.facing).applyMatrix4(this.tilt);
     foot.quaternion.setFromEuler(FOOT_TURN.set(0, this.facing < 0 ? Math.PI - splay : splay, 0)).premultiply(this.board.quaternion);
     if (gone > 0) {
-      // Loose in the water a foot just trails off the end of its shin, toes pointed.
       this.bone.subVectors(this.mid, this.end).normalize();
       this.target.crossVectors(this.bone, this.hipSide).addScaledVector(this.bone, -1.1);
       aim(foot, this.bone, this.target);
@@ -431,7 +447,7 @@ export class SurferMesh {
   }
 }
 
-// ------------------------------------------------------------------- jet-ski
+// ------------------------------------------------------------------- rescue jet-ski
 
 const ROPE_LINKS = 18;
 
@@ -449,34 +465,38 @@ export class JetSki {
   private readonly matrix = new THREE.Matrix4();
 
   constructor(scale: number) {
-    this.paint = new THREE.MeshPhysicalMaterial({ vertexColors: true, roughness: 0.42, clearcoat: 0.7, clearcoatRoughness: 0.12, envMapIntensity: 0.7 });
+    this.paint = new THREE.MeshPhysicalMaterial({ vertexColors: true, roughness: 0.58, clearcoat: 0.16, clearcoatRoughness: 0.38, envMapIntensity: 0.48 });
     const mesh = new THREE.Mesh(skiGeometry(), this.paint);
     mesh.castShadow = true;
     mesh.receiveShadow = true;
     this.group.add(mesh);
     this.group.scale.setScalar(scale);
+    // Braided marine tow line (salt-weathered tan poly — not neon lemon).
     this.rope = new THREE.InstancedMesh(
-      new THREE.CylinderGeometry(0.02, 0.02, 1, 7),
-      new THREE.MeshStandardMaterial({ color: '#ffd84a', roughness: 0.7 }),
+      new THREE.CylinderGeometry(0.017, 0.017, 1, 7),
+      new THREE.MeshStandardMaterial({ color: '#b8a468', roughness: 0.78 }),
       ROPE_LINKS,
     );
     this.rope.frustumCulled = false;
   }
 
-  /** The panorama the paint reflects. Owned by whoever painted it. */
   setSky(sky: THREE.Texture): void {
     this.paint.envMap = sky;
   }
 
-  /** Hang the rope from the sled to `end` with `sag` metres of slack. */
+  /** Hang the tow line cleanly from the elevated stern tow pylon (clears the rescue sled completely!). */
   drawRope(end: THREE.Vector3, sag: number, whip: number, clock: number): void {
     this.group.updateMatrixWorld(true);
-    this.group.localToWorld(this.hitch.set(-1.56, 0.72, 0));
+    // Elevated brushed-steel stern pylon eye (y = 1.12 sits well above the y = 0.35 sled deck).
+    this.group.localToWorld(this.hitch.set(-1.54, 1.12, 0));
     const point = (f: number, out: THREE.Vector3): THREE.Vector3 => {
       out.lerpVectors(this.hitch, end, f);
-      out.y -= Math.sin(Math.PI * f) * sag;
+      // Keep the first ~30% elevated above the rescue sled before dipping into the natural catenary sag.
+      const clearSled = Math.exp(-(((f - 0.14) / 0.12) ** 2)) * 0.18;
+      const catenary = Math.sin(Math.PI * f) * sag * THREE.MathUtils.smoothstep(f, 0.12, 0.45);
+      out.y += clearSled - catenary;
       const snake = whip * f * Math.sin(f * 9 - clock * 15);
-      out.y += snake * 0.8;
+      out.y += snake * 0.75;
       out.z += snake;
       return out;
     };

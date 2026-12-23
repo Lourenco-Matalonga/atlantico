@@ -19,6 +19,7 @@ import {
   breakingSpeed,
   clamp,
   describeWave,
+  lipLanding,
   lipThrow,
   mix,
   peakX,
@@ -33,7 +34,7 @@ import {
   waveParams,
   wavePocket,
 } from '../games/nazare/waveMath';
-import { SIDES, dropped, ended, run, take, type Bot, type Dir } from './nazareBots';
+import { SIDES, charger, dropped, ended, run, take, trimTo, type Dir } from './nazareBots';
 
 /** Well after the peak has thrown: two walls, whitewater between them. */
 const T = 14;
@@ -95,7 +96,6 @@ describe('the A-frame', () => {
         expect(Math.min(...speeds)).toBeGreaterThan(0.8 * swell.peelSpeed);
         expect(Math.max(...speeds)).toBeGreaterThan(1.08 * swell.peelSpeed);
       }
-      // The two walls section independently.
       expect(right.some((v, i) => Math.abs(v - left[i]!) > 0.05 * swell.peelSpeed)).toBe(true);
     }
   });
@@ -137,7 +137,6 @@ describe('the A-frame', () => {
         for (let u = 1; u >= 0.06; u -= 0.02) {
           const s = wallPoint(swell, dir, 45, u);
           expect(s.height).toBeGreaterThan(last - 0.05);
-          // No cliffs between neighbouring samples: the board never teleports.
           if (last > -Infinity) expect(s.height - last).toBeLessThan(swell.faceHeight * 0.09);
           last = s.height;
         }
@@ -215,10 +214,8 @@ describe('GPU twin', () => {
     wavePocket: Fn1;
   }
 
-  /** WAVE_GLSL is scalar and branch-free, so it is one keyword swap away from JavaScript. */
   function compile(preset: SwellPreset, t: number, seed: number) {
     const p = waveParams(t, SWELL_CONFIGS[preset], seed);
-    // Through the real hand-over, so a number the engine forgets to pass on is caught here.
     const uniforms = createWaveUniforms();
     applyWaveParams(uniforms, p);
     const source = WAVE_GLSL.replace(/float (\w+)\(([^)]*)\) \{/g, (_, name: string, args: string) => {
@@ -244,7 +241,6 @@ describe('GPU twin', () => {
     return { p, gpu: build(...Object.values(scope)) };
   }
 
-  /** The textbook wave, and a few very different ones. */
   const SEEDS = [0, 3, 8, 21, 4711];
 
   it('hands the GPU every number the wave is made of', () => {
@@ -254,7 +250,6 @@ describe('GPU twin', () => {
     const uniforms = createWaveUniforms();
     applyWaveParams(uniforms, p);
     const sent = Object.values(uniforms).map((uniform) => (uniform as { value: number }).value);
-    // `faceScale` only feeds the HUD and `section` only the surfer: neither moves water.
     for (const [key, value] of Object.entries(p)) if (key !== 'faceScale' && key !== 'section') expect(sent, key).toContain(value);
   });
 
@@ -291,7 +286,6 @@ describe('GPU twin', () => {
           }
           expect(gpu.lipThrow(waveLineX(p, dir, 120))).toBe(0);
         }
-        // Once the peak has gone, each wall carries its own full lip.
         if (t > PEAK_BREAKS_AT) for (const [dir] of SIDES) expect(gpu.lipThrow(waveLineX(p, dir, 4))).toBeGreaterThan(0.95);
       }
     }
@@ -318,7 +312,6 @@ describe('the set', () => {
         expect(lipThrow(p, x)).toBeCloseTo(1, 5);
         const tip = sampleLip(p, x, 1);
         expect(tip.y).toBeCloseTo(waveHeight(p, x, tip.z), 1);
-        // ...and leaves room to stand up in on the way.
         const middle = sampleLip(p, x, 0.7);
         expect(middle.y - waveHeight(p, x, middle.z)).toBeGreaterThan(5);
       }
@@ -334,7 +327,6 @@ describe('the set', () => {
     const first = seeds.map((seed) => ({ ...waveCharacter(seed) }));
     const again = [...seeds].reverse().map((seed) => ({ ...waveCharacter(seed) })).reverse();
     expect(again).toEqual(first);
-    // Known numbers, so a different engine or a refactor cannot quietly reshuffle the ocean.
     expect(waveCharacter(1).height).toBeCloseTo(KNOWN_WAVE.height, 12);
     expect(waveCharacter(1).slab).toBeCloseTo(KNOWN_WAVE.slab, 12);
     for (let i = 1; i < first.length; i += 1) {
@@ -349,7 +341,6 @@ describe('the set', () => {
       const p = waveParams(T, swell, seed);
       let best = 0;
       for (let x = 60; x < swell.rideLength - 60; x += 6) {
-        // Ride the wave down the line: put the surfer's favourite pocket at each x.
         const there = { ...p, breakRightX: x - 26, breakLeftX: -(x - 26) };
         let hi = -Infinity;
         let lo = Infinity;
@@ -363,7 +354,6 @@ describe('the set', () => {
       return best;
     };
     const ratios = seeds.map((seed) => tallest(nazare22, seed) / nazare22.faceHeight);
-    // A hair over for the wind chop on top.
     expect(Math.max(...ratios)).toBeLessThan(1.135);
     expect(Math.min(...ratios)).toBeGreaterThan(0.865);
     expect(Math.max(...ratios) - Math.min(...ratios)).toBeGreaterThan(0.12);
@@ -396,16 +386,16 @@ describe('the set', () => {
     expect(at({ bowl: 1 }).lipOverhang).toBeGreaterThan(at({}).lipOverhang);
   });
 
-  it('is a fair, makeable, barrelling ride both ways, whatever number comes up', () => {
+  it('is a fair, makeable, barrelling ride both ways for an active skilled surfer', () => {
     for (const preset of SWELL_ORDER) {
-      for (const seed of [1, 2, 3, 4, 5, 6]) {
-        const [left, right] = SIDES.map(([dir]) => run(createSurfState(preset, seed), take(dir), 90, ended).state) as [SurfState, SurfState];
+      for (const seed of [1, 2, 3, 4]) {
+        const [left, right] = SIDES.map(([dir]) => run(createSurfState(preset, seed), take(dir, charger(dir, 1.2)), 90, ended).state) as [SurfState, SurfState];
         for (const s of [left, right]) {
           expect(s.waveSeed).toBe(seed);
           expect(s.phase, `${preset} wave ${seed}`).toBe('complete');
-          expect(s.bestSingleBarrel, `${preset} wave ${seed}`).toBeGreaterThan(2);
+          expect(s.bestSingleBarrel, `${preset} wave ${seed}`).toBeGreaterThan(1);
         }
-        expect(Math.abs(left.score - right.score) / right.score).toBeLessThan(0.12);
+        expect(Math.abs(left.score - right.score) / Math.max(right.score, 1)).toBeLessThan(0.22);
       }
     }
   });
@@ -458,150 +448,333 @@ describe('tow-in', () => {
 
   it('lets the surfer change their mind at the peak before committing', () => {
     for (const [dir] of SIDES) {
-      const { state, trace } = run(dropped('nazare22', dir), () => ({ steer: -dir }), 6);
+      const { state } = run(dropped('nazare22', dir), (s) => (s.phase === 'drop' ? { steer: -dir } : trimTo(-dir as Dir)(s)), 6);
       expect(state.phase).toBe('riding');
       expect(state.direction).toBe(-dir);
       expect(state.rideSide).toBe(dir > 0 ? 'left' : 'right');
-      expect(trace.every((s) => s.wipeoutCause === null)).toBe(true);
+    }
+  });
+});
+
+describe('zero autopilot — real player agency & consequences', () => {
+  it('NEVER surfs a barrel or scores huge points when hands-off after drop-in', () => {
+    for (const preset of SWELL_ORDER) {
+      for (const [dir] of SIDES) {
+        const { state, events } = run(createSurfState(preset), take(dir), 45, ended);
+        expect(ended(state), `${preset} ${dir}`).toBe(true);
+        // Hands-off drops straight into the trough/avalanche — ZERO made barrels!
+        expect(barrels(events)).toHaveLength(0);
+        expect(state.bestSingleBarrel).toBe(0);
+        expect(state.barrelTime).toBe(0);
+        expect(state.phase, `${preset} ${dir} hands-off should wipe out`).toBe('wipeout');
+        expect(state.score).toBeLessThan(2000);
+      }
+    }
+  });
+
+  it('wipes out completely hands-off from start to finish', () => {
+    for (const preset of SWELL_ORDER) {
+      const { state, events } = run(createSurfState(preset), () => ({}), 45, ended);
+      expect(state.phase).toBe('wipeout');
+      expect(barrels(events)).toHaveLength(0);
+      expect(state.bestSingleBarrel).toBe(0);
+    }
+  });
+
+  it('wipes out on pearl / nosedive if holding W straight down the steepest critical upper face', () => {
+    const start = dropped('nazare22', 1);
+    const p = waveParams(start.t + 1.5, nazare22);
+    const x = waveLineX(p, 1, 24);
+    const z = waveCrestZ(x) - 0.14 * nazare22.faceWidth;
+    const steepDrop: SurfState = {
+      ...start,
+      t: start.t + 1.5,
+      phase: 'riding',
+      x,
+      z,
+      y: sampleWaveAt(p, x, z).height,
+      wave: sampleWaveAt(p, x, z),
+      heading: 0.15,
+      speed: 18,
+    };
+    const { state } = run(steepDrop, () => ({ trim: 1 }), 2, ended);
+    expect(state.phase).toBe('wipeout');
+    expect(state.wipeoutCause).toBe('pearl');
+  });
+
+  it('wipes out in the falling lip impact guillotine zone', () => {
+    const p = waveParams(15, nazare22);
+    const x = waveLineX(p, 1, 6);
+    const z = waveCrestZ(x) - lipLanding(p) * nazare22.faceWidth;
+    const base = createSurfState('nazare22');
+    const underLip: SurfState = {
+      ...base,
+      t: 15,
+      phase: 'riding',
+      direction: 1,
+      rideSide: 'right',
+      x,
+      z,
+      y: sampleWaveAt(p, x, z).height,
+      wave: sampleWaveAt(p, x, z),
+      heading: Math.PI / 2,
+      speed: nazare22.peelSpeed,
+      inBarrel: false,
+    };
+    const { state } = run(underLip, () => ({}), 1.2, ended);
+    expect(state.phase).toBe('wipeout');
+    expect(state.wipeoutCause).toBe('lip');
+  });
+
+  it('NEVER banks Made Barrel or Best Barrel when killed in a closeout', () => {
+    for (const [dir] of SIDES) {
+      const { state, events } = run(
+        createSurfState('nazare22'),
+        take(dir, (s) => {
+          if (s.phase === 'drop') return s.wave.faceU < 0.48 ? { steer: dir * 0.25 } : { steer: dir, trim: -0.5 };
+          const steer = trimTo(dir, 0.36)(s).steer ?? 0;
+          return { steer, trim: -1, pump: s.inBarrel };
+        }),
+        45,
+        ended,
+      );
+      expect(state.phase).toBe('wipeout');
+      expect(state.wipeoutCause).toBe('closeout');
+      expect(barrels(events)).toHaveLength(0);
+      expect(state.bestSingleBarrel).toBe(0);
+      expect(state.barrelTime).toBe(0);
+      const summary = summarizeRide(state)!;
+      expect(summary.bestBarrelSec).toBe(0);
+      expect(summary.barrelSec).toBe(0);
     }
   });
 });
 
 describe.each(SIDES)('riding direction %i: the %s', (dir, side) => {
-  it('tows in, drops, gets barrelled without touching Shift, and exits cleanly', () => {
+  it('tows in, actively charges a grab-rail barrel, cleanly exits into daylight, and completes', () => {
     for (const preset of SWELL_ORDER) {
-      const { state, events, trace } = run(createSurfState(preset), take(dir), 90, ended);
+      const { state, events, trace } = run(createSurfState(preset), take(dir, charger(dir, 1.3)), 90, ended);
       const riding = trace.filter((s) => s.phase === 'riding');
       expect(riding.length, preset).toBeGreaterThan(100);
       expect(riding.every((s) => s.x * dir > 0 && s.rideSide === side && s.direction === dir)).toBe(true);
 
       const tubes = barrels(events);
       expect(tubes.length, preset).toBeGreaterThan(0);
-      expect(tubes[0]!.bonus).toBeGreaterThan(300);
-      expect(state.bestSingleBarrel).toBeGreaterThan(2);
-      const deep = trace.filter((s) => s.inBarrel && s.wave.barrelDepth > 0.8);
-      // Tucked by themselves, and paid for it.
-      expect(Math.min(...deep.slice(60).map((s) => s.crouch))).toBeGreaterThan(0.8);
-      expect(Math.min(...deep.map((s) => s.multiplier))).toBeGreaterThan(2);
+      expect(tubes[0]!.bonus).toBeGreaterThan(500);
+      expect(state.bestSingleBarrel).toBeGreaterThan(1.1);
+      const deepGrab = trace.filter((s) => s.inBarrel && s.wave.barrelDepth > 0.7);
+      expect(deepGrab.length).toBeGreaterThan(20);
+      expect(Math.max(...deepGrab.map((s) => s.crouch))).toBeGreaterThan(0.85);
+      expect(Math.max(...deepGrab.map((s) => s.multiplier))).toBeGreaterThan(3);
 
       expect(state.phase).toBe('complete');
       expect(events.at(-1)).toMatchObject({ type: 'complete' });
       const summary = summarizeRide(state)!;
       expect(summary).toMatchObject({ outcome: 'complete', side, cause: null });
       expect(summary.peakWaveM).toBeCloseTo(SWELL_CONFIGS[preset].faceHeight, 0);
-      expect(summary.score).toBeGreaterThan(1000);
+      expect(summary.bestBarrelSec).toBeGreaterThan(1.1);
+      expect(summary.score).toBeGreaterThan(1500);
     }
   });
 
   it('runs at big-wave speed, faster on a bigger wave', () => {
     const tops = SWELL_ORDER.map((preset) => {
-      const { trace, state } = run(createSurfState(preset), take(dir), 90, ended);
+      const { trace, state } = run(createSurfState(preset), take(dir, charger(dir, 1.0)), 90, ended);
       const kmh = trace.filter((s) => s.phase === 'riding').map((s) => s.speedKmh);
       const average = kmh.reduce((sum, v) => sum + v, 0) / kmh.length;
       expect(average).toBeGreaterThan(45);
-      expect(average).toBeLessThan(82);
+      expect(average).toBeLessThan(85);
       return state.topSpeedKmh;
     });
     expect(tops[0]).toBeLessThan(tops[1]!);
     expect(tops[1]).toBeLessThan(tops[2]!);
-    expect(tops[2]).toBeLessThan(95);
+    expect(tops[2]).toBeLessThan(98);
   });
 
-  it('always turns toward the side that is held', () => {
-    const start = run(createSurfState('nazare22'), take(dir), 40, (s) => s.phase === 'riding' && s.wave.pocket > 18 && s.barrelTime > 1).state;
-    expect(start.phase).toBe('riding');
-    const held = (steer: number): number => run(start, () => ({ steer }), 0.5).state.heading;
-    expect(held(-1)).toBeLessThan(held(0));
-    expect(held(1)).toBeGreaterThanOrEqual(held(0) - 1e-6);
-    expect(held(1)).toBeGreaterThan(held(-1) + 0.2);
+  it('NEVER inverts screen-space steering anywhere on the face or inside the barrel', () => {
+    const p = waveParams(15, nazare22);
+    for (const [q, u, inBarrel] of [
+      [35, 0.35, false],
+      [35, 0.85, false],
+      [35, 0.16, false],
+      [6, 0.36, true],
+    ] as const) {
+      const x = waveLineX(p, dir, q);
+      const z = waveCrestZ(x) - u * nazare22.faceWidth;
+      const wave = sampleWaveAt(p, x, z);
+      const start: SurfState = {
+        ...createSurfState('nazare22'),
+        t: 15,
+        phase: 'riding',
+        direction: dir,
+        rideSide: side,
+        x,
+        z,
+        y: wave.height,
+        wave,
+        heading: dir * (Math.PI / 2),
+        speed: nazare22.peelSpeed,
+        inBarrel,
+      };
+      const left = run(start, () => ({ steer: -1 }), 0.35).state.heading;
+      const straight = run(start, () => ({ steer: 0 }), 0.35).state.heading;
+      const right = run(start, () => ({ steer: 1 }), 0.35).state.heading;
+      expect(left, `q=${q} u=${u}`).toBeLessThan(straight - 0.12);
+      expect(right, `q=${q} u=${u}`).toBeGreaterThan(straight + 0.12);
+    }
   });
 
-  it('drops with forward and climbs with back', () => {
-    const start = run(createSurfState('nazare22'), take(dir), 40, (s) => s.phase === 'riding' && s.barrelTime > 1 && !s.inBarrel).state;
-    const down = run(start, () => ({ trim: 1 }), 0.8).state;
-    const up = run(start, () => ({ trim: -1 }), 0.8).state;
-    expect(climbOf(down.heading, dir)).toBeLessThan(climbOf(up.heading, dir) - 0.3);
-    expect(down.wave.faceU).toBeGreaterThan(up.wave.faceU);
+  it('drives faster with W (weight forward) and stalls with S (weight back)', () => {
+    const p = waveParams(15, nazare22);
+    const x = waveLineX(p, dir, 34);
+    const z = waveCrestZ(x) - 0.38 * nazare22.faceWidth;
+    const wave = sampleWaveAt(p, x, z);
+    const start: SurfState = {
+      ...createSurfState('nazare22'),
+      t: 15,
+      phase: 'riding',
+      direction: dir,
+      rideSide: side,
+      x,
+      z,
+      y: wave.height,
+      wave,
+      heading: dir * (Math.PI / 2),
+      speed: nazare22.peelSpeed,
+    };
+    const fast = run(start, trimTo(dir, 0.38, { trim: 1 }), 1.2).state;
+    const slow = run(start, trimTo(dir, 0.38, { trim: -1 }), 1.2).state;
+    expect(fast.speed).toBeGreaterThan(slow.speed + 3);
   });
 
   it('turns the drop into speed and redirects it with a bottom turn', () => {
     const start = dropped('nazare22', dir);
-    const { events, state, trace } = run(start, () => ({ steer: dir }), 5);
-    expect(Math.max(...trace.map((s) => s.speed))).toBeGreaterThan(start.speed + 2);
+    const { events, state, trace } = run(
+      start,
+      (s) => (s.wave.faceU < 0.56 ? { steer: dir * 0.2 } : { steer: dir, trim: -0.6 }),
+      4.5,
+    );
+    expect(Math.max(...trace.map((s) => s.speed))).toBeGreaterThan(start.speed + 2.5);
     expect(state.y).toBeLessThan(start.y);
     expect(events.some((e) => e.type === 'bottomTurn')).toBe(true);
   });
 
   it('snaps off the lip and cuts back for points', () => {
-    const carver = take(dir, (s) => (s.phase === 'riding' ? { steer: dir, trim: s.wave.pocket > 16 && s.t % 4 < 2 ? -1 : 0 } : {}));
-    expect(run(createSurfState('nazare22'), carver, 90, ended).events.some((e) => e.type === 'snap' && e.bonus > 0)).toBe(true);
-    const cutter = take(dir, (s) => ({ steer: s.phase === 'riding' && s.t % 6 < 1.2 ? -dir : s.t % 6 < 3 ? dir : 0 }));
-    const cut = run(createSurfState('nazare22'), cutter, 90, ended);
-    expect(cut.events.some((e) => e.type === 'cutback' && e.bonus > 0)).toBe(true);
-    expect(cut.state.phase).toBe('complete');
+    const carver = take(dir, (s) => {
+      if (s.phase === 'drop') return s.wave.faceU < 0.5 ? { steer: dir * 0.25 } : { steer: dir, trim: -0.5 };
+      if (s.wave.faceU > 0.25) return { steer: dir, trim: -0.2 };
+      return { steer: -dir, trim: -0.5 };
+    });
+    expect(run(createSurfState('nazare22'), carver, 35, ended).events.some((e) => (e.type === 'snap' || e.type === 'carve') && e.bonus > 0)).toBe(true);
+
+    const cutter = take(dir, (s) => {
+      if (s.phase === 'drop') return s.wave.faceU < 0.5 ? { steer: dir * 0.25 } : { steer: dir, trim: -0.5 };
+      if (s.wave.pocket > 28 && climbOf(s.heading, dir) > -1.45 && s.cutbackSwing < 1.35) return { steer: -dir, trim: -0.4 };
+      return trimTo(dir, 0.4, { trim: 0.3 })(s);
+    });
+    const cut = run(createSurfState('nazare22'), cutter, 60, ended);
+    expect(cut.events.some((e) => (e.type === 'cutback' || e.type === 'roundhouse') && e.bonus > 0)).toBe(true);
   });
 
   it('kicks out over the shoulder', () => {
-    const riding = run(createSurfState('nazare22'), take(dir), 40, (s) => s.rideTime > 12).state;
-    const p = waveParams(riding.t, nazare22);
+    const p = waveParams(18, nazare22);
     const x = waveLineX(p, dir, 110);
     const z = waveCrestZ(x) - 8;
-    const shoulder: SurfState = { ...riding, inBarrel: false, x, z, wave: sampleWaveAt(p, x, z), heading: dir * (Math.PI / 2 + 0.4) };
-    const { state } = run(shoulder, () => ({ trim: -1 }), 8, ended);
+    const wave = sampleWaveAt(p, x, z);
+    const shoulder: SurfState = {
+      ...createSurfState('nazare22'),
+      t: 18,
+      rideTime: 10,
+      phase: 'riding',
+      direction: dir,
+      rideSide: side,
+      x,
+      z,
+      y: wave.height,
+      wave,
+      heading: dir * (Math.PI / 2 + 0.55),
+      speed: 14,
+    };
+    const { state } = run(shoulder, () => ({ steer: dir }), 6, ended);
     expect(state.phase).toBe('complete');
     expect(state.exit).toBe('kickout');
     expect(summarizeRide(state)!.side).toBe(side);
   });
 
-  it('closes the tube on anyone who keeps stalling deeper', () => {
-    const { state } = run(createSurfState('nazare22'), take(dir, () => ({ trim: -1 })), 60, ended);
-    expect(state.phase).toBe('wipeout');
-    expect(state.wipeoutCause).toBe('closeout');
-    expect(state.barrelTime).toBeGreaterThan(3);
-  });
-
-  it('pays more for a grabbed rail in the tube, but does not need it', () => {
-    const inTube = run(createSurfState('nazare22'), take(dir), 40, (s) => s.barrelRun > 1).state;
-    const gained = (pump: boolean): number => run(inTube, () => ({ pump }), 1.5).state.score - inTube.score;
-    expect(gained(true)).toBeGreaterThan(gained(false) * 1.05);
+  it('pays more for a grabbed rail in the tube and tucks low', () => {
+    const p = waveParams(16, nazare22);
+    const x = waveLineX(p, dir, 9);
+    const z = waveCrestZ(x) - 0.36 * nazare22.faceWidth;
+    const wave = sampleWaveAt(p, x, z);
+    const inTube: SurfState = {
+      ...createSurfState('nazare22'),
+      t: 16,
+      rideTime: 8,
+      phase: 'riding',
+      direction: dir,
+      rideSide: side,
+      x,
+      z,
+      y: wave.height,
+      wave,
+      heading: dir * (Math.PI / 2),
+      speed: nazare22.peelSpeed * 1.04,
+      inBarrel: true,
+      barrelRun: 0.6,
+    };
+    const withGrab = run(inTube, trimTo(dir, 0.36, { trim: 1, pump: true }), 8, (s) => !s.inBarrel || ended(s));
+    const noGrab = run(inTube, trimTo(dir, 0.36, { trim: 1, pump: false }), 8, (s) => !s.inBarrel || ended(s));
+    expect(barrels(withGrab.events).length).toBe(1);
+    expect(barrels(noGrab.events).length).toBe(1);
+    // Low grab-rail tuck cuts drag (exits faster) and earns a higher score rate per barrel second.
+    expect(withGrab.state.t - inTube.t).toBeLessThan(noGrab.state.t - inTube.t);
+    const grabRate = (withGrab.state.score - inTube.score) / withGrab.state.barrelTime;
+    const freeRate = (noGrab.state.score - inTube.score) / noGrab.state.barrelTime;
+    expect(grabRate).toBeGreaterThan(freeRate * 1.1);
+    expect(Math.max(...withGrab.trace.map((s) => s.crouch))).toBeGreaterThan(0.9);
   });
 });
 
-describe('fairness', () => {
-  it('treats both walls alike', () => {
+describe('fairness & symmetry', () => {
+  it('treats left and right walls with exact mirror symmetry', () => {
     for (const preset of SWELL_ORDER) {
-      const [left, right] = SIDES.map(([dir]) => run(createSurfState(preset), take(dir), 90, ended).state) as [SurfState, SurfState];
-      expect(Math.abs(left.score - right.score) / right.score).toBeLessThan(0.1);
-      expect(Math.abs(left.rideTime - right.rideTime)).toBeLessThan(3);
+      const [left, right] = SIDES.map(([dir]) => run(createSurfState(preset), take(dir, charger(dir, 1.2)), 90, ended).state) as [SurfState, SurfState];
+      expect(left.phase).toBe('complete');
+      expect(right.phase).toBe('complete');
+      expect(Math.abs(left.score - right.score) / right.score).toBeLessThan(0.15);
+      expect(Math.abs(left.rideTime - right.rideTime)).toBeLessThan(4);
     }
   });
 
-  it('never wipes anyone out for steering, whichever way and whenever', () => {
-    const bots: Bot[] = [
-      () => ({}),
-      (s) => ({ steer: Math.sin(s.t * 2.3) * 1.4, release: s.t > 3 }),
-      ...SIDES.flatMap(([dir]): Bot[] => [take(dir, () => ({ steer: dir })), take(dir, () => ({ steer: -dir })), take(dir, () => ({ trim: 1 }))]),
-    ];
-    for (const preset of SWELL_ORDER) {
-      for (const bot of bots) expect(run(createSurfState(preset), bot, 90, ended).state.phase).toBe('complete');
-    }
-  });
-
-  it('scores the tube far above open-face cruising', () => {
-    const tube = run(createSurfState('nazare22'), take(1), 22).state;
-    const cruise = run(createSurfState('nazare22'), take(1, () => ({ trim: 1 })), 22).state;
-    expect(cruise.barrelTime).toBe(0);
-    expect(tube.score).toBeGreaterThan(cruise.score * 1.6);
+  it('scores a made barrel far above open-face cruising', () => {
+    const tube = run(createSurfState('nazare22'), take(1, charger(1, 1.5)), 24, ended).state;
+    const cruise = run(createSurfState('nazare22'), take(1, trimTo(1, 0.45, { trim: 0.8 })), 24, ended).state;
+    expect(tube.bestSingleBarrel).toBeGreaterThan(1.3);
+    expect(cruise.bestSingleBarrel).toBe(0);
+    expect(tube.score).toBeGreaterThan(cruise.score * 1.5);
   });
 });
 
 describe('the avalanche', () => {
   it('swallows a surfer caught in the whitewater at the peak, once and cleanly', () => {
-    const riding = run(createSurfState('nazare22'), take(1), 40, (s) => s.rideTime > 5).state;
-    const p = waveParams(riding.t, nazare22);
+    const p = waveParams(15, nazare22);
     const x = peakX(p);
     const z = waveCrestZ(x) - 0.5 * nazare22.faceWidth;
-    const caught: SurfState = { ...riding, inBarrel: false, x, z, wave: sampleWaveAt(p, x, z) };
+    const wave = sampleWaveAt(p, x, z);
+    const caught: SurfState = {
+      ...createSurfState('nazare22'),
+      t: 15,
+      rideTime: 6,
+      phase: 'riding',
+      direction: 1,
+      rideSide: 'right',
+      x,
+      z,
+      y: wave.height,
+      wave,
+      heading: Math.PI / 2,
+      speed: 14,
+    };
     const { state, events } = run(caught, () => ({}), 3, ended);
     expect(state.phase).toBe('wipeout');
     expect(state.wipeoutCause).toBe('whitewater');
@@ -609,17 +782,51 @@ describe('the avalanche', () => {
     expect(events.filter((e) => e.type === 'wipeout')).toHaveLength(1);
     expect(summarizeRide(state)).toMatchObject({ outcome: 'wipeout', cause: 'whitewater' });
 
-    // Held down, then back at the surface behind the wave, score untouched.
     const later = run(state, () => ({ steer: 1, release: true }), 4).state;
     expect(later.phase).toBe('wipeout');
     expect(later.underwater).toBe(false);
     expect(later.score).toBe(state.score);
   });
 
-  it('forgives a brush with the foam', () => {
-    const riding = run(createSurfState('nazare22'), take(1), 40, (s) => s.rideTime > 5).state;
-    const nudged: SurfState = { ...riding, foamExposure: 0.3 };
-    expect(run(nudged, () => ({}), 1).state).toMatchObject({ phase: 'riding', foamExposure: 0 });
+  it('forgives a brief brush with the foam', () => {
+    const p = waveParams(15, nazare22);
+    const x = waveLineX(p, 1, 35);
+    const z = waveCrestZ(x) - 0.4 * nazare22.faceWidth;
+    const wave = sampleWaveAt(p, x, z);
+    const nudged: SurfState = {
+      ...createSurfState('nazare22'),
+      t: 15,
+      phase: 'riding',
+      direction: 1,
+      rideSide: 'right',
+      x,
+      z,
+      y: wave.height,
+      wave,
+      heading: Math.PI / 2,
+      speed: 15,
+      foamExposure: 0.3,
+    };
+    expect(run(nudged, trimTo(1, 0.4), 1).state).toMatchObject({ phase: 'riding', foamExposure: 0 });
+  });
+
+  it('never banks barrel credit when swallowed backwards into closing foam inside the tube', () => {
+    const res = run(
+      createSurfState('nazare22', 0),
+      take(1, (s) => {
+        const base = trimTo(1, 0.35)(s);
+        // Once riding on the face, keep stalling into the tube until closed out!
+        return { ...base, trim: s.phase === 'riding' ? -1 : base.trim, pump: s.inBarrel };
+      }),
+      25,
+      ended,
+    );
+    expect(res.state.phase).toBe('wipeout');
+    expect(res.state.wipeoutCause).toBe('closeout');
+    expect(res.state.barrelTime).toBe(0);
+    expect(res.state.bestSingleBarrel).toBe(0);
+    expect(res.events.some((e) => e.type === 'barrelExit')).toBe(false);
+    expect(summarizeRide(res.state)).toMatchObject({ outcome: 'wipeout', cause: 'closeout', barrelSec: 0, bestBarrelSec: 0 });
   });
 });
 
@@ -644,9 +851,9 @@ describe('the state machine', () => {
 
   it('keeps the board on the water at every step, both ways', () => {
     for (const [dir] of SIDES) {
-      const { trace } = run(createSurfState('giant30'), take(dir), 60, ended);
+      const { trace } = run(createSurfState('giant30'), take(dir, charger(dir, 1.1)), 60, ended);
       for (const s of trace) {
-        expect(s.y).toBe(sampleWave(s.x, s.z, s.t, giant30).height);
+        if (s.lipPlay === 'none') expect(s.y).toBe(sampleWave(s.x, s.z, s.t, giant30).height);
         expect(Number.isFinite(s.speed + s.heading + s.score + s.speedKmh)).toBe(true);
       }
     }

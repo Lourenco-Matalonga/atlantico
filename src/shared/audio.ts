@@ -42,6 +42,10 @@ export interface NazareAudioParams {
   /** 0..1 — 0 = open face, 1 = deep in the tube. */
   barrelDepth: number;
   towActive: boolean;
+  /** True when the rescue jet-ski is approaching after a wipeout or ride exit. */
+  rescueActive?: boolean;
+  /** 0..1 — how close the rescue jet-ski is. */
+  skiProximity?: number;
   underwater: boolean;
 }
 
@@ -81,8 +85,14 @@ interface NazareGraph extends LoopGraph {
   sprayFilter: BiquadFilterNode;
   sprayGain: GainNode;
   windGain: GainNode;
-  jetA: OscillatorNode;
-  jetB: OscillatorNode;
+  cavitationFilter: BiquadFilterNode;
+  cavitationGain: GainNode;
+  jetFund: OscillatorNode;
+  jetHarm: OscillatorNode;
+  jetRumble: OscillatorNode;
+  jetFilter: BiquadFilterNode;
+  jetHissFilter: BiquadFilterNode;
+  jetHissGain: GainNode;
   jetGain: GainNode;
 }
 
@@ -505,133 +515,241 @@ export class SoundEngine {
       const barrel = clamp01(params.barrelDepth);
       const dry = params.underwater ? 0 : 1;
 
-      // Whole mix: wide open on the face, muffled in the tube, a dull thud underwater.
-      const busHz = params.underwater ? 300 : lerp(18000, 4200, barrel);
-      g.bus.frequency.setTargetAtTime(busHz, now, params.underwater ? 0.04 : 0.12);
+      // Whole mix: wide open on the face, pressurized in the tube, muffled turbulent cavitation underwater.
+      const busHz = params.underwater ? 360 : lerp(18000, 3800, barrel);
+      g.bus.frequency.setTargetAtTime(busHz, now, params.underwater ? 0.045 : 0.12);
 
-      // Atlantic swell roar — closes down and rings as the barrel deepens.
-      const roarHz = params.underwater ? 150 : lerp(430, 250, barrel) + 240 * lip;
+      // Atlantic swell roar — deepens and pressurizes as the barrel closes overhead.
+      const roarHz = params.underwater ? 170 : lerp(410, 235, barrel) + 230 * lip;
       g.roarFilter.frequency.setTargetAtTime(roarHz, now, 0.12);
-      g.roarFilter.Q.setTargetAtTime(0.7 + 5.5 * barrel, now, 0.15);
-      g.roarGain.gain.setTargetAtTime(0.46 + 0.3 * lip + 0.18 * barrel, now, 0.15);
-      g.barrelGain.gain.setTargetAtTime(dry * barrel * 1.4, now, 0.15);
+      g.roarFilter.Q.setTargetAtTime(0.75 + 5.8 * barrel, now, 0.15);
+      g.roarGain.gain.setTargetAtTime(0.46 + 0.3 * lip + 0.2 * barrel, now, 0.15);
+      g.barrelGain.gain.setTargetAtTime(dry * barrel * 1.45, now, 0.15);
 
       // Lip detonating overhead.
       g.crashGain.gain.setTargetAtTime(
-        dry * Math.pow(lip, 1.5) * 0.17 * (1 - 0.55 * barrel),
+        dry * Math.pow(lip, 1.5) * 0.18 * (1 - 0.52 * barrel),
         now,
         0.1,
       );
 
-      // Rail spray: crisp hiss that brightens with a harder carve.
+      // Rail spray: crisp hydrodynamic sheet hiss that brightens with carve load.
       const spray = clamp01(carve * (0.35 + 0.65 * Math.min(speed, 1)));
-      g.sprayGain.gain.setTargetAtTime(dry * spray * 0.12 * (1 - 0.45 * barrel), now, 0.06);
-      g.sprayFilter.frequency.setTargetAtTime(3200 + 2600 * carve, now, 0.08);
+      g.sprayGain.gain.setTargetAtTime(dry * spray * 0.13 * (1 - 0.45 * barrel), now, 0.055);
+      g.sprayFilter.frequency.setTargetAtTime(2800 + 2800 * carve, now, 0.075);
 
       g.windGain.gain.setTargetAtTime(dry * (0.02 + 0.075 * speed * speed), now, 0.2);
 
-      // Jet-ski tow.
-      g.jetGain.gain.setTargetAtTime(params.towActive ? dry * 0.05 : 0, now, 0.18);
-      const jetHz = 58 + 44 * Math.min(speed, 1);
-      g.jetA.frequency.setTargetAtTime(jetHz, now, 0.15);
-      g.jetB.frequency.setTargetAtTime(jetHz * 1.503, now, 0.15);
+      // Turbulent underwater cavitation wash during wipeout hold-down.
+      g.cavitationGain.gain.setTargetAtTime(params.underwater ? 0.44 : 0, now, params.underwater ? 0.05 : 0.22);
+      g.cavitationFilter.frequency.setTargetAtTime(params.underwater ? 240 + 90 * lip : 180, now, 0.12);
+
+      // Warm filtered 4-stroke marine PWC engine + water-jet hiss (tow-in AND rescue ski approach).
+      const rescue = params.rescueActive ? clamp01(params.skiProximity ?? 0.65) : 0;
+      const skiLevel = params.towActive ? 1 : rescue * 0.85;
+      const rpm = params.towActive ? 0.35 + 0.65 * Math.min(speed, 1) : 0.25 + 0.45 * rescue;
+      const baseHz = 44 + 38 * rpm;
+      g.jetGain.gain.setTargetAtTime(dry * skiLevel * 0.068, now, 0.16);
+      g.jetFund.frequency.setTargetAtTime(baseHz, now, 0.14);
+      g.jetHarm.frequency.setTargetAtTime(baseHz * 2.004, now, 0.14);
+      g.jetRumble.frequency.setTargetAtTime(baseHz * 0.5, now, 0.14);
+      g.jetFilter.frequency.setTargetAtTime(175 + 245 * rpm, now, 0.16);
+      g.jetHissGain.gain.setTargetAtTime(dry * skiLevel * (0.028 + 0.036 * rpm), now, 0.16);
+      g.jetHissFilter.frequency.setTargetAtTime(1100 + 950 * rpm, now, 0.16);
     });
   }
 
-  /** Low-end impact, collapsing whitewater, then a rising bubble burst. */
+  /** Heavy Atlantic lip impact, collapsing whitewater, and muffled underwater turbulent cavitation. */
   playWipeoutSplash(): void {
     this.oneShot((ctx, out) => {
       const t0 = ctx.currentTime + 0.01;
       this.tone({
         type: 'sine',
-        freq: 118,
-        glideTo: 34,
-        glideTime: 0.6,
+        freq: 98,
+        glideTo: 28,
+        glideTime: 0.65,
         at: t0,
-        attack: 0.006,
-        decay: 0.85,
-        gain: 0.5,
+        attack: 0.005,
+        decay: 0.95,
+        gain: 0.56,
         dest: out,
       });
       this.noiseBurst({
         brown: true,
         at: t0,
         attack: 0.008,
-        decay: 1.5,
-        gain: 0.9,
+        decay: 1.65,
+        gain: 0.96,
         filterType: 'lowpass',
-        freq: 2600,
-        freqTo: 180,
-        sweepTime: 1.1,
+        freq: 2200,
+        freqTo: 150,
+        sweepTime: 1.15,
         dest: out,
       });
       this.noiseBurst({
         brown: false,
         at: t0,
         attack: 0.004,
-        decay: 0.5,
-        gain: 0.22,
-        filterType: 'highpass',
-        freq: 1800,
+        decay: 0.42,
+        gain: 0.24,
+        filterType: 'bandpass',
+        q: 0.8,
+        freq: 1900,
+        freqTo: 420,
+        sweepTime: 0.42,
         dest: out,
       });
-      for (let i = 0; i < 12; i += 1) {
-        const at = t0 + 0.28 + Math.random() * 1.1;
-        const freq = 260 + Math.random() * 620;
-        this.tone({
-          type: 'sine',
-          freq,
-          glideTo: freq * (1.5 + Math.random() * 0.6),
-          glideTime: 0.07,
+      // Muffled turbulent underwater churning pulses (mature & visceral, no cartoon bloops).
+      for (let i = 0; i < 6; i += 1) {
+        const at = t0 + 0.26 + i * 0.18 + Math.random() * 0.08;
+        this.noiseBurst({
+          brown: true,
           at,
-          attack: 0.008,
-          decay: 0.07 + Math.random() * 0.05,
-          gain: 0.05 + Math.random() * 0.04,
+          attack: 0.04,
+          decay: 0.28 + Math.random() * 0.14,
+          gain: 0.26 - i * 0.028,
+          filterType: 'bandpass',
+          q: 2.2,
+          freq: 180 + Math.random() * 160,
+          freqTo: 110 + Math.random() * 70,
           dest: out,
         });
       }
     });
   }
 
-  /** Bright beating shimmer — you made the barrel. */
+  /** Deep compressed barrel-spit pressure boom + rushing air-cannon mist roar (clean barrel exit). */
   playBarrelBonus(): void {
     this.oneShot((ctx, out) => {
-      const t0 = ctx.currentTime + 0.01;
-      const partials = [1318.51, 1661.22, 1975.53, 2637.02, 3322.44];
-      partials.forEach((freq, i) => {
-        for (const detune of [-7, 7]) {
-          this.tone({
-            type: 'sine',
-            freq,
-            detune,
-            at: t0 + i * 0.055,
-            attack: 0.04,
-            decay: 1.3 - i * 0.12,
-            gain: 0.05 - i * 0.006,
-            dest: out,
-            echo: true,
-          });
-        }
+      const t0 = ctx.currentTime + 0.008;
+      // Compressed pneumatic tube detonation sub-boom.
+      this.tone({
+        type: 'sine',
+        freq: 76,
+        glideTo: 27,
+        glideTime: 0.42,
+        at: t0,
+        attack: 0.008,
+        decay: 0.58,
+        gain: 0.48,
+        dest: out,
       });
+      // Hollow resonant cavity pressure surge.
+      this.noiseBurst({
+        brown: true,
+        at: t0,
+        attack: 0.025,
+        decay: 0.88,
+        gain: 0.72,
+        filterType: 'bandpass',
+        q: 1.4,
+        freq: 150,
+        freqTo: 520,
+        sweepTime: 0.35,
+        dest: out,
+      });
+      // High-velocity mist spit cannon blasting past the camera.
+      this.noiseBurst({
+        brown: false,
+        at: t0 + 0.02,
+        attack: 0.035,
+        decay: 0.95,
+        gain: 0.28,
+        filterType: 'bandpass',
+        q: 0.95,
+        freq: 1400,
+        freqTo: 4200,
+        sweepTime: 0.26,
+        dest: out,
+      });
+      this.noiseBurst({
+        brown: false,
+        at: t0 + 0.18,
+        attack: 0.08,
+        decay: 0.9,
+        gain: 0.16,
+        filterType: 'lowpass',
+        freq: 3600,
+        freqTo: 650,
+        sweepTime: 0.85,
+        dest: out,
+      });
+    });
+  }
+
+  /** Hydrodynamic rail-carve water-slice burst on bottom turns, snaps, power carves & cutbacks. */
+  playRailCarve(intensity = 0.8): void {
+    this.oneShot((ctx, out) => {
+      const t0 = ctx.currentTime + 0.004;
+      const lvl = clamp01(intensity);
+      // Crisp high-velocity water sheet tearing off the buried rail.
+      this.noiseBurst({
+        brown: false,
+        at: t0,
+        attack: 0.018,
+        decay: 0.36 + 0.18 * lvl,
+        gain: 0.14 + 0.14 * lvl,
+        filterType: 'bandpass',
+        q: 1.15,
+        freq: 1450 + 600 * lvl,
+        freqTo: 3900,
+        sweepTime: 0.16,
+        dest: out,
+      });
+      // Low hydrodynamic rail-bite body through heavy Atlantic water.
+      this.noiseBurst({
+        brown: true,
+        at: t0,
+        attack: 0.015,
+        decay: 0.32 + 0.16 * lvl,
+        gain: 0.28 + 0.22 * lvl,
+        filterType: 'lowpass',
+        freq: 460 + 220 * lvl,
+        freqTo: 160,
+        sweepTime: 0.34,
+        dest: out,
+      });
+    });
+  }
+
+  /** Flat-hull board slap & immediate spray burst when landing an air or floater. */
+  playBoardSlap(intensity = 0.85): void {
+    this.oneShot((ctx, out) => {
+      const t0 = ctx.currentTime + 0.004;
+      const lvl = clamp01(intensity);
       this.tone({
         type: 'triangle',
-        freq: 659.26,
-        glideTo: 1318.51,
-        glideTime: 0.3,
+        freq: 148,
+        glideTo: 48,
+        glideTime: 0.09,
         at: t0,
-        attack: 0.03,
-        decay: 0.5,
-        gain: 0.06,
+        attack: 0.002,
+        decay: 0.14,
+        gain: 0.28 + 0.14 * lvl,
         dest: out,
       });
       this.noiseBurst({
         brown: false,
         at: t0,
-        attack: 0.05,
-        decay: 0.75,
-        gain: 0.035,
-        filterType: 'highpass',
-        freq: 7200,
+        attack: 0.003,
+        decay: 0.26,
+        gain: 0.22 + 0.12 * lvl,
+        filterType: 'bandpass',
+        q: 0.85,
+        freq: 2400,
+        freqTo: 620,
+        sweepTime: 0.22,
+        dest: out,
+      });
+      this.noiseBurst({
+        brown: true,
+        at: t0 + 0.01,
+        attack: 0.01,
+        decay: 0.38,
+        gain: 0.36,
+        filterType: 'lowpass',
+        freq: 700,
+        freqTo: 180,
         dest: out,
       });
     });
@@ -1287,26 +1405,50 @@ export class SoundEngine {
     windFilter.connect(windGain);
     windGain.connect(bus);
 
-    // --- jet-ski ---
-    const jetA = this.osc('sawtooth', 58);
-    const jetB = this.osc('square', 87);
-    const jetMixB = this.gain(0.35);
-    const jetFilter = this.filter('lowpass', 560, 1.3);
+    // --- muffled underwater hold-down turbulent cavitation ---
+    const cavitationFilter = this.filter('bandpass', 220, 1.5);
+    const cavitationGain = this.gain(0);
+    const cavLfo = this.osc('sine', 1.7);
+    const cavLfoDepth = this.gain(85);
+    brown.connect(cavitationFilter);
+    white.connect(cavitationFilter);
+    cavitationFilter.connect(cavitationGain);
+    cavitationGain.connect(out);
+    cavLfo.connect(cavLfoDepth);
+    cavLfoDepth.connect(cavitationFilter.frequency);
+
+    // --- warm filtered 4-stroke marine jet-ski purr + water-jet nozzle hiss ---
+    const jetFund = this.osc('triangle', 54);
+    const jetHarm = this.osc('sine', 108);
+    const jetRumble = this.osc('sawtooth', 27);
+    const jetMixFund = this.gain(0.55);
+    const jetMixHarm = this.gain(0.24);
+    const jetMixRumble = this.gain(0.28);
+    const jetFilter = this.filter('lowpass', 260, 0.85);
     const jetGain = this.gain(0);
-    const jetLfo = this.osc('sine', 11);
-    const jetLfoDepth = this.gain(0.22);
-    // Tremolo sits *before* the level gain so "tow off" is truly silent.
-    const jetAm = this.gain(0.78);
-    jetA.connect(jetFilter);
-    jetB.connect(jetMixB);
-    jetMixB.connect(jetFilter);
+    const jetLfo = this.osc('sine', 20);
+    const jetLfoDepth = this.gain(0.14);
+    const jetAm = this.gain(0.86);
+    jetFund.connect(jetMixFund);
+    jetHarm.connect(jetMixHarm);
+    jetRumble.connect(jetMixRumble);
+    jetMixFund.connect(jetFilter);
+    jetMixHarm.connect(jetFilter);
+    jetMixRumble.connect(jetFilter);
     jetFilter.connect(jetAm);
     jetAm.connect(jetGain);
     jetGain.connect(bus);
     jetLfo.connect(jetLfoDepth);
     jetLfoDepth.connect(jetAm.gain);
 
-    const sources: AudioScheduledSourceNode[] = [brown, white, swellLfo, jetA, jetB, jetLfo];
+    // Water-jet impeller spray hiss coupled with engine load.
+    const jetHissFilter = this.filter('bandpass', 1450, 0.9);
+    const jetHissGain = this.gain(0);
+    white.connect(jetHissFilter);
+    jetHissFilter.connect(jetHissGain);
+    jetHissGain.connect(bus);
+
+    const sources: AudioScheduledSourceNode[] = [brown, white, swellLfo, cavLfo, jetFund, jetHarm, jetRumble, jetLfo];
     for (const source of sources) source.start();
 
     return {
@@ -1326,11 +1468,18 @@ export class SoundEngine {
         sprayGain,
         windFilter,
         windGain,
-        jetMixB,
+        cavitationFilter,
+        cavitationGain,
+        cavLfoDepth,
+        jetMixFund,
+        jetMixHarm,
+        jetMixRumble,
         jetFilter,
         jetAm,
         jetGain,
         jetLfoDepth,
+        jetHissFilter,
+        jetHissGain,
       ],
       bus,
       roarFilter,
@@ -1340,8 +1489,14 @@ export class SoundEngine {
       sprayFilter,
       sprayGain,
       windGain,
-      jetA,
-      jetB,
+      cavitationFilter,
+      cavitationGain,
+      jetFund,
+      jetHarm,
+      jetRumble,
+      jetFilter,
+      jetHissFilter,
+      jetHissGain,
       jetGain,
     };
   }

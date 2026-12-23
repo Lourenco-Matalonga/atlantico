@@ -12,7 +12,7 @@ import {
   createRockMaterial,
 } from './coastMaterials';
 import { createSurfaceMaps, disposeSurfaceMaps, type SurfaceMaps } from './coastTextures';
-import { LAMP_HEIGHT, TOWER_AT, buildFort, buildFresnel, buildLighthouse, buildTown } from './fortress';
+import { LAMP_HEIGHT, TOWER_AT, WALL_TOP, buildFort, buildFresnel, buildLighthouse, buildTown } from './fortress';
 import { disposeTree, fuse, painted } from './meshKit';
 import { createRandom } from './noiseTexture';
 import { FORT_Y, buildMist, buildRockwork, buildShore, plateauAt } from './terrain';
@@ -90,17 +90,17 @@ export class Coastline {
     mist.frustumCulled = false;
     mist.renderOrder = 1;
 
-    // ---- lantern
+    // ---- lantern (compact warm Fresnel inside the squat rust-red Farol da Nazaré)
     const [tx, ty, tz] = TOWER_AT;
     const lampY = ty + LAMP_HEIGHT;
     const lens = new THREE.Mesh(
       buildFresnel(),
-      new THREE.MeshStandardMaterial({ color: '#fff3d0', emissive: '#ffb648', emissiveIntensity: 1.7, roughness: 0.18, flatShading: true, fog: false }),
+      new THREE.MeshStandardMaterial({ color: '#ffedd0', emissive: '#ffaa38', emissiveIntensity: 1.65, roughness: 0.2, flatShading: true, fog: false }),
     );
     lens.position.set(tx, lampY, tz);
     const glass = new THREE.Mesh(
-      new THREE.CylinderGeometry(2.2, 2.2, 3.4, 20, 1, true),
-      new THREE.MeshStandardMaterial({ color: '#bcd6dc', transparent: true, opacity: 0.24, roughness: 0.08, metalness: 0.4, depthWrite: false, fog: false }),
+      new THREE.CylinderGeometry(1.52, 1.52, 2.05, 20, 1, true),
+      new THREE.MeshStandardMaterial({ color: '#9ab0b8', transparent: true, opacity: 0.22, roughness: 0.1, metalness: 0.35, depthWrite: false, fog: false }),
     );
     glass.position.copy(lens.position);
     this.beams = new THREE.Mesh(beamGeometry(), createBeamMaterial(env, BEAM_LENGTH));
@@ -112,46 +112,46 @@ export class Coastline {
     this.glare.frustumCulled = false;
     this.glare.renderOrder = 1;
 
-    // ---- the crowd on the walls
+    // ---- grounded North Atlantic winter spectators behind the fort parapet
     const body = fuse([
-      painted(new THREE.CapsuleGeometry(0.3, 0.6, 3, 8), '#ffffff', { at: [0, 1.15, 0], scale: [1.1, 1, 0.8] }),
-      painted(new THREE.CapsuleGeometry(0.13, 0.6, 2, 6), '#2c3140', { at: [-0.15, 0.4, 0] }),
-      painted(new THREE.CapsuleGeometry(0.13, 0.6, 2, 6), '#2c3140', { at: [0.15, 0.4, 0] }),
-      painted(new THREE.SphereGeometry(0.2, 8, 7), '#d9a47c', { at: [0, 1.95, 0] }),
-      painted(new THREE.CapsuleGeometry(0.09, 0.6, 2, 5), '#ffffff', { at: [-0.45, 1.75, 0], turn: [0, 0, 0.45] }),
-      painted(new THREE.CapsuleGeometry(0.09, 0.6, 2, 5), '#ffffff', { at: [0.45, 1.75, 0], turn: [0, 0, -0.45] }),
+      painted(new THREE.CapsuleGeometry(0.28, 0.62, 3, 8), '#ffffff', { at: [0, 1.08, 0], scale: [1.05, 1, 0.78] }),
+      painted(new THREE.CapsuleGeometry(0.12, 0.56, 2, 6), '#171a20', { at: [-0.14, 0.38, 0] }),
+      painted(new THREE.CapsuleGeometry(0.12, 0.56, 2, 6), '#171a20', { at: [0.14, 0.38, 0] }),
+      painted(new THREE.SphereGeometry(0.18, 8, 7), '#22262e', { at: [0, 1.76, 0] }),
+      // Arms resting calmly at sides (no pogo-hopping cheerleaders).
+      painted(new THREE.CapsuleGeometry(0.08, 0.5, 2, 5), '#ffffff', { at: [-0.36, 1.02, 0], turn: [0, 0, -0.14] }),
+      painted(new THREE.CapsuleGeometry(0.08, 0.5, 2, 5), '#ffffff', { at: [0.36, 1.02, 0], turn: [0, 0, 0.14] }),
     ]);
-    const count = Math.round(130 * quality.particleScale);
+    const count = Math.round(95 * quality.particleScale);
     this.crowd = new THREE.InstancedMesh(body, new THREE.MeshLambertMaterial({ vertexColors: true }), count);
     this.crowd.frustumCulled = false;
-    const jackets = ['#e4572e', '#f5bd60', '#1e64b7', '#22a48c', '#f7f4ec', '#c4223f', '#2b2d42', '#5b6478'];
+    const jackets = ['#181c22', '#222730', '#2b3038', '#36322d', '#1e262c', '#3d2a27', '#252a26', '#2e343d'];
     const tint = new THREE.Color();
     for (let i = 0; i < count; i += 1) {
       const onWall = i < count * 0.72;
-      const z = onWall ? -11 - random() * 64 : -86 - random() * 80;
-      // Three deep behind the parapet, which narrows toward the sea.
-      const wall = z > -30 ? 5 + 15 * ((-z - 3) / 27) ** 0.85 : z > -58 ? 17.5 : 18.5;
-      const x = onWall ? -(wall - 2.4 - random() * 2.2) : -14 - random() * 13;
-      const y = onWall ? FORT_Y + 13.1 : plateauAt(x, z) - 0.1;
-      this.fans.push({ x, y, z, phase: random() * 6.28, pace: 3 + random() * 4 });
-      this.crowd.setColorAt(i, tint.set(jackets[Math.floor(random() * jackets.length)] ?? '#ffffff'));
+      const z = onWall ? -14 - random() * 58 : -84 - random() * 78;
+      const wall = z > -26 ? 5 + 13 * ((-z - 4) / 22) ** 0.85 : z > -54 ? 16.5 : 17.5;
+      const x = onWall ? -(wall - 2.2 - random() * 2.0) : -14 - random() * 12;
+      const y = onWall ? FORT_Y + WALL_TOP + 0.05 : plateauAt(x, z) - 0.1;
+      this.fans.push({ x, y, z, phase: random() * 6.28, pace: 0.7 + random() * 0.8 });
+      this.crowd.setColorAt(i, tint.set(jackets[Math.floor(random() * jackets.length)] ?? '#222730'));
     }
 
-    // ---- flag over the keep
+    // ---- weathered Portuguese flag over the garrison
     const cloths = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
-    const pole = new THREE.Mesh(fuse([painted(new THREE.CylinderGeometry(0.1, 0.16, 13, 8), '#e4e2dc'), painted(new THREE.SphereGeometry(0.26, 8, 6), '#d9b44a', { at: [0, 6.6, 0] })]), cloths);
-    pole.position.set(0, FORT_Y + 27, -50);
-    const cloth = new THREE.PlaneGeometry(7.5, 5, 18, 6);
-    cloth.translate(3.75, 0, 0);
+    const pole = new THREE.Mesh(fuse([painted(new THREE.CylinderGeometry(0.08, 0.13, 10, 8), '#c5c1b8'), painted(new THREE.SphereGeometry(0.2, 8, 6), '#a88d42', { at: [0, 5.1, 0] })]), cloths);
+    pole.position.set(0, FORT_Y + WALL_TOP + 11.5, -55);
+    const cloth = new THREE.PlaneGeometry(5.8, 3.8, 16, 5);
+    cloth.translate(2.9, 0, 0);
     const clothColors: number[] = [];
     const clothPos = cloth.getAttribute('position');
     for (let i = 0; i < clothPos.count; i += 1) {
-      const fromShield = Math.hypot(clothPos.getX(i) - 3, clothPos.getY(i));
-      tint.set(fromShield < 1 ? '#f2d64b' : clothPos.getX(i) < 3 ? '#0a6b32' : '#c9101d').toArray(clothColors, i * 3);
+      const fromShield = Math.hypot(clothPos.getX(i) - 2.3, clothPos.getY(i));
+      tint.set(fromShield < 0.8 ? '#c7ae42' : clothPos.getX(i) < 2.3 ? '#0e5229' : '#961820').toArray(clothColors, i * 3);
     }
     cloth.setAttribute('color', new THREE.Float32BufferAttribute(clothColors, 3));
     this.flag = new THREE.Mesh(cloth, cloths);
-    this.flag.position.set(0, FORT_Y + 30.7, -50);
+    this.flag.position.set(0, FORT_Y + WALL_TOP + 14.3, -55);
     this.flag.rotation.y = -2.3;
 
     this.headland.add(cliff, fort, tower, town, apron, mist, lens, glass, this.beams, this.glare, this.crowd, pole, this.flag);
@@ -172,8 +172,9 @@ export class Coastline {
     // The mirrored group turns the other way round: flash as either beam sweeps the lineup.
     this.glare.material.uniforms.uSweep!.value = clock * 0.42;
     this.fans.forEach((fan, i) => {
-      const hop = Math.max(Math.sin(clock * fan.pace + fan.phase), 0) * 0.35;
-      this.crowd.setMatrixAt(i, this.matrix.makeRotationY(fan.phase).setPosition(fan.x, fan.y + hop, fan.z));
+      // Calm grounded spectators watching the Atlantic swells (subtle wind shift, never hopping).
+      const sway = Math.sin(clock * fan.pace + fan.phase) * 0.08;
+      this.crowd.setMatrixAt(i, this.matrix.makeRotationY(fan.phase + sway).setPosition(fan.x, fan.y, fan.z));
     });
     this.crowd.instanceMatrix.needsUpdate = true;
     const cloth = this.flag.geometry.getAttribute('position');
