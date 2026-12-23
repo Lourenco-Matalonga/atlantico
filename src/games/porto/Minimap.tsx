@@ -15,7 +15,7 @@ interface Props {
   label: string;
 }
 
-/** The radar: streets, river, police, jobs and the way there, turning with the view. Drawn on a canvas, some twenty times a second. */
+/** The radar: streets, river, police, jobs, home and the way there, turning with the view. Drawn on a canvas, some twenty times a second. */
 export function Minimap({ read, label }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const readRef = useRef(read);
@@ -145,6 +145,37 @@ function draw(ctx: CanvasRenderingContext2D, sizePx: number, data: RadarData, ra
     ctx.fillRect(-size, -size, size * 2, size * 2);
     ctx.strokeRect(-size, -size, size * 2, size * 2);
     ctx.restore();
+  }
+  // The player's own street: a small house.
+  if (data.home) {
+    const { x, y } = clampToRim(view, data.home, 9 * unit);
+    const size = 6 * unit;
+    ctx.beginPath();
+    ctx.moveTo(x, y - size);
+    ctx.lineTo(x + size, y - size * 0.1);
+    ctx.lineTo(x + size * 0.68, y - size * 0.1);
+    ctx.lineTo(x + size * 0.68, y + size * 0.8);
+    ctx.lineTo(x - size * 0.68, y + size * 0.8);
+    ctx.lineTo(x - size * 0.68, y - size * 0.1);
+    ctx.lineTo(x - size, y - size * 0.1);
+    ctx.closePath();
+    ctx.fillStyle = '#8fd0ff';
+    ctx.strokeStyle = 'rgba(10, 14, 18, 0.9)';
+    ctx.lineWidth = 1.4;
+    ctx.fill();
+    ctx.stroke();
+  }
+  // The delivery: the same gold ring that stands in the street.
+  if (data.job) {
+    const { x, y } = clampToRim(view, data.job, 9 * unit);
+    ctx.beginPath();
+    ctx.arc(x, y, 5 * unit, 0, Math.PI * 2);
+    ctx.lineWidth = 5.4 * unit;
+    ctx.strokeStyle = 'rgba(10, 14, 18, 0.9)';
+    ctx.stroke();
+    ctx.lineWidth = 3 * unit;
+    ctx.strokeStyle = '#f5bd60';
+    ctx.stroke();
   }
   if (data.van) {
     const { x, y } = clampToRim(view, data.van, 9 * unit);

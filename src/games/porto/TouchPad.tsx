@@ -11,6 +11,8 @@ const RUN_AT = 0.93;
 /** The top of a pedal, for whoever slides a thumb up it. */
 const EXTRA_SHARE = 0.4;
 
+const HANDS_OFF: Partial<PortoControls> = { steer: 0, throttle: 0, brake: 0, boost: false, handbrake: false, fire: false };
+
 const CONTEXT_ICONS: Record<ContextId, LucideIcon> = { rob: Banknote, enter: KeyRound, deal: House, reload: RotateCw, exit: DoorOpen };
 
 /** Everything a phone needs to play, and nothing the moment does not call for. The rest is behind the grid button. */
@@ -35,6 +37,12 @@ export function TouchPad({
   const onFoot = hud.mode === 'foot';
   const armed = hud.magazine > 0;
   const open = hud.vehicle !== null && getVehicle(hud.vehicle).open;
+  const send = useRef(onControls);
+  useEffect(() => {
+    send.current = onControls;
+  });
+  // Getting in or out swaps the stick under the thumb, and a stick taken away never says it was let go.
+  useEffect(() => () => send.current(HANDS_OFF), [onFoot]);
   const Icon = action ? (action.id === 'deal' && hud.deal?.kind === 'repair' ? Wrench : CONTEXT_ICONS[action.id]) : null;
   return (
     <TouchControlsLayer

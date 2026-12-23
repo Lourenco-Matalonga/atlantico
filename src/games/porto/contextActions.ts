@@ -23,10 +23,10 @@ const euros = (amount: number): string => `€${amount.toLocaleString('en-GB')}`
 export function contextActions(hud: PortoHudSnapshot): ContextAction[] {
   const { rob, enter, deal, magazine, rounds, reloading, mode, speedKmh } = hud;
   const out: ContextAction[] = [];
-  if (rob && rob.needs === null) out.push({ id: 'rob', text: `${rob.progress > 0 ? 'Cracking' : rob.silent ? 'Crack quietly' : 'Crack vault'} ${euros(rob.amountEur)}`, short: rob.progress > 0 ? 'Hold on' : 'Crack', key: 'G', tone: 'gold', priceEur: null });
+  if (rob && rob.needs === null) out.push({ id: 'rob', text: `${rob.progress > 0 ? 'Cracking' : rob.van ? 'Rob the cash van' : rob.silent ? 'Crack quietly' : 'Crack vault'} ${euros(rob.amountEur)}`, short: rob.progress > 0 ? 'Hold on' : rob.van ? 'Rob' : 'Crack', key: 'G', tone: 'gold', priceEur: null });
   if (enter) out.push({ id: 'enter', text: `${enter.steal ? 'Steal' : 'Enter'} ${getVehicle(enter.vehicle).short}`, short: enter.steal ? 'Steal' : 'Get in', key: 'E', tone: 'plain', priceEur: null });
   if (deal) {
-    const [text, short] = deal.kind === 'settle' ? ['I live here', 'My street'] : deal.kind === 'garage' ? ['Buy this garage', 'Garage'] : ['Mend it', 'Mend'];
+    const [text, short] = deal.kind === 'settle' ? ['I live here', 'Home'] : deal.kind === 'garage' ? ['Buy this garage', 'Garage'] : ['Mend it', 'Mend'];
     out.push({ id: 'deal', text, short, key: 'Y', tone: 'gold', priceEur: deal.priceEur || null });
   }
   if (magazine > 0 && reloading === 0 && rounds <= magazine / 4) out.push({ id: 'reload', text: 'Reload', short: 'Reload', key: 'R', tone: 'plain', priceEur: null });

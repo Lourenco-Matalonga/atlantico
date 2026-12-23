@@ -24,16 +24,16 @@ export function JobLine({ job }: { job: JobHud }) {
     <div className="porto-job" data-stage={stage}>
       <p className="porto-job__what">
         <Package size={14} strokeWidth={2.3} aria-hidden="true" />
-        <span>{cargo}</span>
+        <span className="porto-job__word">{cargo}</span>
       </p>
       <p className="porto-job__where">
         {fetching ? 'Pick it up' : <ArrowRight size={13} strokeWidth={2.6} aria-hidden="true" />}
-        {!fetching && <span>{toName}</span>}
+        {!fetching && <span className="porto-job__word">{toName}</span>}
         <span className="porto-num">{tooFast ? 'slow down' : distanceM >= 1000 ? `${(distanceM / 1000).toFixed(1)} km` : `${distanceM} m`}</span>
       </p>
       <p className="porto-job__pay porto-num">
         {euros(payEur)}
-        {tipEur > 0 && <span className="porto-job__tip"> +{euros(tipEur)} tip</span>}
+        {tipEur > 0 && <span className="porto-job__tip"> +{euros(tipEur)}<span className="porto-job__word"> tip</span></span>}
       </p>
     </div>
   );

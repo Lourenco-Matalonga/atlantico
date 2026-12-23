@@ -258,7 +258,8 @@ export function fittingPose(
   sightline: Sightline,
 ): CameraPose {
   const at: LngLat = [state.lng, state.lat];
-  const pitch = 82;
+  // With the panel below, the player stands in the upper half of the picture: look down a little, or the eye would be in the gutter.
+  const pitch = 82 - 30 * panel.bottom;
   const back = FITTING_DISTANCE_M * Math.sin(pitch * DEG);
   const viewHeightM = 2 * FITTING_DISTANCE_M * Math.tan((screen.fovDeg * DEG) / 2);
   // Looking past the player's shoulder is what leaves the panel its room.

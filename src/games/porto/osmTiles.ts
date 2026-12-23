@@ -329,6 +329,8 @@ export function decodeTile(data: ArrayBuffer, tile: TileId): CityTile {
   each(layers.transportation_name, tile, (feature, toLngLat) => {
     const { name, class: kind } = feature.properties;
     if (feature.type !== 2 || typeof name !== 'string' || kind === 'ferry' || kind === 'aerialway' || kind === 'rail') return;
+    // Tunnels are not in the game, and this layer does not mark them: without this, the hill above one goes by its name.
+    if (/^t[uú]nel\s/i.test(name)) return;
     for (const points of feature.loadGeometry()) if (points.length > 1) out.names.push({ name, path: points.map((p) => toLngLat(p.x, p.y)) });
   });
   return out;

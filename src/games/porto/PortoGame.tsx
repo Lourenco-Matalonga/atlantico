@@ -581,12 +581,12 @@ export function PortoGame(props: GameComponentProps) {
             <Telemetry hud={hud} />
           </div>
           <StatusCorner hud={hud}>
-            {hud.job && <JobLine job={hud.job} />}
+            {hud.job && !wardrobeOpen && <JobLine job={hud.job} />}
             {touch && <Notice hud={hud} notice={notice} />}
           </StatusCorner>
           <Sights hud={hud} />
           {arrival && <ArrivalPlate key={arrival.id} arrival={arrival.card} leaving={arrival.leaving} />}
-          {hint && !(arrival && touch) && <HintLine hint={hint} touch={touch} onOpenMap={openMap} />}
+          {hint && !wardrobeOpen && !(arrival && touch) && <HintLine hint={hint} touch={touch} onOpenMap={openMap} />}
           {!touch && (
             <div className="porto-action">
               <Notice hud={hud} notice={notice} />

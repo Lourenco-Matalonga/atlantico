@@ -265,7 +265,7 @@ describe('heists', () => {
     expect(game.heists.active).toBeNull();
     expect(game.wanted.stars).toBe(0);
     game.toggleVehicle(world);
-    expect(game.hud().rob).toEqual({ name: bank.name, amountEur: 15_000, progress: 0, silent: false, needs: null });
+    expect(game.hud().rob).toEqual({ name: bank.name, amountEur: 15_000, progress: 0, silent: false, van: false, needs: null });
     game.rob();
     // The alarm goes the moment the drill bites.
     expect(game.wanted.stars).toBe(3);

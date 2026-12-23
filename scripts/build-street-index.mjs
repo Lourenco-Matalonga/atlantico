@@ -50,7 +50,7 @@ await readOsm(source, {
   },
   way(id, refs, tags) {
     ways.set(id, refs);
-    if (tags.highway && tags.name && !NOT_STREETS.has(tags.highway) && !/^Nó d/.test(tags.name)) roads.push({ refs, tags });
+    if (tags.highway && tags.name && !NOT_STREETS.has(tags.highway) && !/^(?:Nó d|T[uú]nel\s)/.test(tags.name)) roads.push({ refs, tags });
     if (tags['addr:housenumber'] && tags['addr:street']) houseWays.push({ refs, tags });
   },
   relation(id, members, tags) {

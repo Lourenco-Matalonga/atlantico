@@ -1,7 +1,7 @@
 /** The few things nobody would guess, said once, one at a time, and never again after the player has done them. */
 import type { PortoHudSnapshot } from './types';
 
-export type HintId = 'drive' | 'boost' | 'deliver' | 'street' | 'vault' | 'called' | 'escape';
+export type HintId = 'drive' | 'walk' | 'ride' | 'boost' | 'deliver' | 'street' | 'vault' | 'called' | 'escape';
 
 export interface Hint {
   id: HintId;
@@ -31,7 +31,9 @@ const LESSONS: readonly Lesson[] = [
   { id: 'called', text: 'Somebody called the police. Be gone before they get here', touchText: 'Police on the way. Be gone before they get here', keys: [], due: (hud) => hud.called, learnt: (hud) => hud.stars === 0, forS: 9 },
   { id: 'escape', text: 'Stay out of sight and leave the blue circle', touchText: 'Stay out of sight and leave the blue circle', keys: [], due: (hud) => hud.stars > 0 && !hud.sighted && !hud.called, learnt: (hud) => hud.stars === 0, forS: 12 },
   { id: 'drive', text: 'Drive', touchText: 'Hold Gas to go, steer with the left thumb', keys: ['W', 'A', 'S', 'D'], due: (hud) => hud.mode === 'drive', learnt: (hud) => hud.speedKmh > 22, forS: 40, unprompted: true },
-  { id: 'deliver', text: 'Lunch is in the top box: follow the gold arrows before it gets cold', touchText: 'Lunch is in the box: follow the gold arrows', keys: [], due: (hud) => hud.stars === 0 && hud.job?.stage === 'delivery', learnt: (hud) => hud.deliveries > 0, forS: 11, unprompted: true },
+  { id: 'walk', text: 'Walk', touchText: 'Walk with the left thumb', keys: ['W', 'A', 'S', 'D'], due: (hud) => hud.mode === 'foot', learnt: (hud) => hud.mode === 'foot' && hud.speedKmh > 4, forS: 30, unprompted: true },
+  { id: 'ride', text: 'Your scooter comes when you call', touchText: 'Your scooter comes when you call: More, then Garage', keys: ['V'], due: (hud) => hud.mode === 'foot' && hud.stars === 0 && hud.enter === null, learnt: (hud) => hud.mode === 'drive', forS: 10 },
+  { id: 'deliver', text: 'Lunch is in the top box: follow the gold arrows before it gets cold', touchText: 'Lunch is in the box: follow the gold arrows', keys: [], due: (hud) => hud.mode === 'drive' && hud.stars === 0 && hud.job?.stage === 'delivery', learnt: (hud) => hud.deliveries > 0, forS: 11, unprompted: true },
   { id: 'boost', text: 'Hold for a boost', touchText: 'Slide your thumb up on Gas for a boost', keys: ['Shift'], due: (hud) => hud.mode === 'drive' && hud.speedKmh > 32 && hud.stars === 0, learnt: (hud) => hud.boosting, forS: 9, unprompted: true },
   { id: 'street', text: 'This is the real Porto. Find your own street', touchText: 'This is the real Porto. Find your own street', keys: ['M'], opens: 'map', due: (hud) => hud.stars === 0 && hud.deliveries > 0 && hud.speedKmh < CALM_KMH, learnt: () => false, forS: 16 },
   { id: 'vault', text: 'The gold diamonds on the radar are vaults. Walk in and help yourself', touchText: 'The gold diamonds on the radar are vaults to rob', keys: [], due: (hud) => hud.stars === 0 && hud.deliveries > 0 && hud.speedKmh < CALM_KMH, learnt: (hud) => (hud.rob?.progress ?? 0) > 0, forS: 12, unprompted: true },

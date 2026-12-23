@@ -160,8 +160,13 @@ export function buildFinder({ towns, areas, streets }: StreetIndexData): StreetF
   return new StreetFinder([...places, ...entries, ...parts], towns, known);
 }
 
+/** A postcode with at most a town after it: no street was named. */
+const BARE_POSTCODE = /^\d{4}\s*-\s*\d{3}(?:[\s,]+(?:porto|(?:vila nova de )?gaia|matosinhos|maia|gondomar|valongo))?$/i;
+
 /** The streets of a finding, and places that are the same spot under the same name only once. */
 export function findStreets(finder: StreetFinder, query: string): Finding {
+  // The list has no postcodes. Better to say so, and offer to ask, than to guess from the town's name.
+  if (BARE_POSTCODE.test(query.trim())) return { hits: [], namesakes: 0 };
   const { hits, namesakes } = finder.find(query, SEARCH_LIMIT);
   const kept: SearchHit[] = [];
   for (const hit of hits) if (hit.street || !kept.some((other) => simplify(other.name) === simplify(hit.name) && metersBetween(other.at, hit.at) < SAME_M)) kept.push(hit);

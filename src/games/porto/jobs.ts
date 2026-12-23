@@ -54,6 +54,8 @@ export class JobDesk {
   /** Seconds since it was picked up. */
   clockS = 0;
   private restS = REST_S;
+  /** What was carried last: nobody orders the same thing twice running. */
+  private last: string = FIRST_JOB.cargo;
   private events: JobEvent[] = [];
 
   /** @param done deliveries already made, in this life or an earlier one */
@@ -129,7 +131,9 @@ export class JobDesk {
     const metres = wayLength(roads.route(from, to, 0));
     if (metres === null || metres > metersBetween(from, to) * DETOUR || wayLength(roads.route(at, from, 0)) === null) return null;
     const payEur = Math.round((PAY_BASE_EUR + metres * PAY_PER_M) / 5) * 5;
-    return { cargo: CARGO[Math.floor(random() * CARGO.length)]!, from, to, toName: nameOf(to) ?? 'the customer', payEur, tipEur: Math.round((payEur * 0.4) / 5) * 5, parS: Math.round(12 + metres / EASY_MS) };
+    const goods = CARGO.filter((cargo) => cargo !== this.last);
+    this.last = goods[Math.floor(random() * goods.length)]!;
+    return { cargo: this.last, from, to, toName: nameOf(to) ?? 'the customer', payEur, tipEur: Math.round((payEur * 0.4) / 5) * 5, parS: Math.round(12 + metres / EASY_MS) };
   }
 }
 

@@ -643,7 +643,7 @@ export class Sandbox {
       stamina: Math.round(this.stamina * 20) / 20,
       carHealth: this.car ? Math.round((1 - this.car.wear) * 20) / 20 : null,
       enter: reach ? { vehicle: reach.car.kind, steal: this.isTheft(reach) } : null,
-      rob: offer ? { name: offer.name, amountEur: offer.amountEur, progress: Math.round(progress * 100) / 100, silent: offer.silent, needs: offer.needs } : null,
+      rob: offer ? { name: offer.name, amountEur: offer.amountEur, progress: Math.round(progress * 100) / 100, silent: offer.silent, van: 'van' in offer.ref, needs: offer.needs } : null,
       job: this.jobHud(),
       deliveries: this.jobs?.done ?? 0,
       repairEur: this.repairEur,

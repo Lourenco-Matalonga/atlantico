@@ -78,9 +78,12 @@ export function CitySheet({
   useEffect(() => {
     const dialog = ref.current;
     if (!dialog) return;
-    if (open && !dialog.open) dialog.showModal();
-    else if (!open && dialog.open) dialog.close();
-  }, [open]);
+    if (open && !dialog.open) {
+      dialog.showModal();
+      // The dialog hands the focus to its first button; whoever opened it to type a street should be able to.
+      if (!touch) dialog.querySelector('input')?.focus();
+    } else if (!open && dialog.open) dialog.close();
+  }, [open, touch]);
 
   const found = new Set<string>(discovered);
   const current = TABS.find(({ id }) => id === tab) ?? TABS[0]!;
@@ -226,7 +229,7 @@ function VehicleRow({
           <strong>{name}</strong>
           <small className="porto-vehicle__speed porto-num">
             <Gauge size={12} strokeWidth={2.4} aria-hidden="true" />
-            {Math.round(handling.topSpeedMs * 3.6)} km/h, {Math.round(handling.boostSpeedMs * 3.6)} with boost
+            Up to {Math.round(handling.boostSpeedMs * 3.6)} km/h
           </small>
           <small className="porto-vehicle__terms" data-terms={terms}>
             {terms === 'own' ? 'Yours: tap to call it' : terms === 'trial' ? 'First drive free' : `Call it for ${euros(feeEur)}`}

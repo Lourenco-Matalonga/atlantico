@@ -92,7 +92,7 @@ export interface SandboxHud {
   /** A vehicle within reach, while on foot. */
   enter: { vehicle: VehicleId; steal: boolean } | null;
   /** A robbery within reach or under way (`progress` 0..1). `needs` says what is missing to start it. */
-  rob: { name: string; amountEur: number; progress: number; silent: boolean; needs: 'foot' | null } | null;
+  rob: { name: string; amountEur: number; progress: number; silent: boolean; van: boolean; needs: 'foot' | null } | null;
   job: JobHud | null;
   /** Deliveries made, ever. */
   deliveries: number;

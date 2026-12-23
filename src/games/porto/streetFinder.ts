@@ -164,8 +164,13 @@ export class StreetFinder {
     const key = wordsOf(top.entry.name).join(' ');
     const same = near.filter(({ entry, cost }) => entry.street && cost <= top.cost + 0.1 && wordsOf(entry.name).join(' ') === key);
     // Everything of the same name is offered, however long the list gets: the right one may be the last.
-    const listed = same.length > 1 && top.whole ? [...same.slice(0, MOST_NAMESAKES), ...near.filter((row) => !same.includes(row)).slice(0, Math.max(0, limit - same.length))] : near.slice(0, limit);
-    return { hits: listed.map(({ entry, house }) => this.hit(entry, house)), namesakes: top.whole ? same.length : 0 };
+    if (same.length < 2 || !top.whole) return { hits: near.slice(0, limit).map(({ entry, house }) => this.hit(entry, house)), namesakes: top.whole ? same.length : 0 };
+    const twins = same.slice(0, MOST_NAMESAKES).map(({ entry, house }) => this.hit(entry, house));
+    // A door number that only one of them has says which street is meant.
+    const doors = twins.filter(({ house }) => house?.known === 'door');
+    const meant = doors.length === 1 ? doors[0]! : null;
+    const others = near.filter((row) => !same.includes(row)).slice(0, Math.max(0, limit - same.length));
+    return { hits: [...(meant ? [meant, ...twins.filter((hit) => hit !== meant)] : twins), ...others.map(({ entry, house }) => this.hit(entry, house))], namesakes: meant ? 1 : same.length };
   }
 
   private idOf(word: string): number {

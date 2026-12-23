@@ -281,19 +281,18 @@
   }
 }
 
-/* The delivery in hand, on the city itself: no box round it. */
+/* The delivery in hand. */
 .porto-job {
   display: grid;
   justify-items: end;
   gap: 3px;
   max-width: 250px;
-  padding-right: 4px;
+  padding: 8px 11px;
+  border-radius: 12px;
+  background: rgb(10 14 19 / 0.58);
   color: var(--p-ink);
   font: 700 0.84rem/1.2 'Plus Jakarta Sans', system-ui, sans-serif;
   text-align: right;
-  text-shadow:
-    0 1px 2px rgb(0 0 0 / 0.95),
-    0 0 14px rgb(0 0 0 / 0.65);
 }
 
 .porto-job p {
@@ -305,7 +304,6 @@
 
 .porto-job svg {
   flex: none;
-  filter: drop-shadow(0 1px 2px rgb(0 0 0 / 0.9));
 }
 
 .porto-job__what svg {
@@ -867,7 +865,7 @@ p.porto-hint {
   }
 
   .porto-tele__place {
-    max-width: 150px;
+    max-width: calc(100vw - 32px);
     font-size: 0.72rem;
   }
 
@@ -897,17 +895,31 @@ p.porto-hint {
     display: none;
   }
 
+  /* One line: what it pays and how far. Where to, the news says when it is picked up and the gold arrows say all the way. */
   .porto-job {
-    max-width: 152px;
+    display: flex;
+    gap: 8px;
+    max-width: none;
+    padding: 6px 9px;
     font-size: 0.76rem;
+    white-space: nowrap;
   }
 
+  .porto-job__word {
+    display: none;
+  }
+
+  /* Where the rest of the bar was: over the sky, beside the way home. */
   .porto-hint {
-    top: calc(var(--p-safe-top) + 66px);
+    top: calc(var(--p-safe-top) + 12px);
+    right: calc(var(--p-safe-right) + 12px);
     bottom: auto;
-    max-width: calc(100vw - 250px);
-    padding: 8px 11px;
-    font-size: 0.78rem;
+    left: auto;
+    translate: none;
+    max-width: calc(100vw - 82px);
+    padding: 8px 12px;
+    font-size: 0.76rem;
+    text-align: center;
   }
 
   .porto-hint--button {
@@ -1054,6 +1066,18 @@ p.porto-hint {
 
   .porto-status {
     top: calc(var(--p-safe-top) + 58px);
+  }
+
+  .porto-tele__place {
+    max-width: 240px;
+  }
+
+  .porto-hint {
+    right: auto;
+    left: 50%;
+    translate: -50% 0;
+    width: max-content;
+    max-width: calc(100vw - 190px);
   }
 
   .porto-credits {
@@ -1252,9 +1276,9 @@ p.porto-hint {
   flex-direction: column;
   align-items: center;
   justify-content: space-between;
-  width: 60px;
-  height: 96px;
-  padding: 13px 0 17px;
+  width: 56px;
+  height: 88px;
+  padding: 12px 0 15px;
   border: 1px solid var(--pad-line);
   border-radius: 20px;
   background: linear-gradient(transparent 39%, rgb(247 244 236 / 0.24) 39% 40%, transparent 40%) var(--pad);
