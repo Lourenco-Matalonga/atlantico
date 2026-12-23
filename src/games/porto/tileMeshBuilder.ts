@@ -1,5 +1,6 @@
 /** Built city data in, three.js objects out: a handful of merged meshes and instanced props per piece, freed as one. */
 import * as THREE from 'three';
+import { shortShadowsOnly } from './atmosphere';
 import type { BlockData, ChunkData } from './chunkBuilder';
 import type { MeshData } from './meshSink';
 import type { CityMaterials } from './pbrMaterials';
@@ -48,7 +49,7 @@ class Assembly implements CityPiece {
   }
 
   /** `pose` sets one instance's position, turn and scale. */
-  instances(geometry: THREE.BufferGeometry, material: THREE.Material, count: number, pose: (dummy: THREE.Object3D, i: number) => void, cast = true): THREE.InstancedMesh | null {
+  instances(geometry: THREE.BufferGeometry, material: THREE.Material, count: number, pose: (dummy: THREE.Object3D, i: number) => void, cast = true, receive = cast): THREE.InstancedMesh | null {
     if (count === 0) return null;
     const mesh = new THREE.InstancedMesh(geometry, material, count);
     const dummy = new THREE.Object3D();
@@ -61,7 +62,7 @@ class Assembly implements CityPiece {
       mesh.setMatrixAt(i, dummy.matrix);
     }
     mesh.castShadow = cast;
-    mesh.receiveShadow = cast;
+    mesh.receiveShadow = receive;
     mesh.computeBoundingSphere();
     this.place(mesh);
     this.undo.push(() => mesh.dispose());
@@ -134,8 +135,11 @@ class Assembly implements CityPiece {
   }
 }
 
-/** One street-level chunk. Everything is in metres from its tile's north-west corner. */
-export function assembleChunk(chunk: ChunkData & { sheet: SignSheet | null }, materials: CityMaterials, kit: PropKit): CityPiece {
+/**
+ * One street-level chunk. Everything is in metres from its tile's north-west corner.
+ * @param lean on a phone the houses and trees throw the shadows; ledges, balconies and name plates only catch them
+ */
+export function assembleChunk(chunk: ChunkData & { sheet: SignSheet | null }, materials: CityMaterials, kit: PropKit, lean = false): CityPiece {
   const piece = new Assembly();
   const ground = materials.terrain(chunk.cover, chunk.coverSize, false);
   piece.own(ground.material, ground.texture);
@@ -145,7 +149,9 @@ export function assembleChunk(chunk: ChunkData & { sheet: SignSheet | null }, ma
   piece.mesh(chunk.ponds, materials.pond);
   piece.mesh(chunk.walls, materials.facade, { cast: true });
   piece.mesh(chunk.roofs, materials.roof, { cast: true });
-  piece.mesh(chunk.trim, materials.trim, { cast: true });
+  // Cornices and ledges shade the wall under them, not the street a block away.
+  const ledges = piece.mesh(chunk.trim, materials.trim, { cast: !lean });
+  if (ledges?.castShadow) shortShadowsOnly(ledges);
 
   if (chunk.sheet) {
     const texture = new THREE.Texture(chunk.sheet.image);
@@ -165,12 +171,12 @@ export function assembleChunk(chunk: ChunkData & { sheet: SignSheet | null }, ma
     dummy.rotation.y = balconies[i * 5 + 3]!;
     dummy.scale.x = balconies[i * 5 + 4]!;
   };
-  piece.instances(kit.balcony, kit.metal, balconies.length / 5, onWall);
-  piece.instances(kit.balconyRailing, kit.wrought, balconies.length / 5, onWall);
+  piece.instances(kit.balcony, kit.metal, balconies.length / 5, onWall, !lean, true);
+  piece.instances(kit.balconyRailing, kit.wrought, balconies.length / 5, onWall, !lean, true);
   piece.instances(kit.namePost, kit.metal, posts.length / 4, (dummy, i) => {
     dummy.position.set(posts[i * 4]!, posts[i * 4 + 1]!, posts[i * 4 + 2]!);
     dummy.rotation.y = posts[i * 4 + 3]!;
-  });
+  }, !lean, true);
 
   kit.trees.forEach(({ trunk, crown }, species) => {
     const own: number[] = [];
@@ -208,6 +214,8 @@ export function assembleChunk(chunk: ChunkData & { sheet: SignSheet | null }, ma
     })), kit.haloLight);
   });
   piece.trafficLights(kit, signals, chunk.junctions);
+  // Only houses and trees throw the long shadows; a lamp post's or a balcony's is lost in them.
+  for (const node of piece.group.children) if (node instanceof THREE.InstancedMesh && node.castShadow && node.material !== kit.bark && !kit.leaves.includes(node.material as THREE.MeshStandardMaterial)) shortShadowsOnly(node);
   return piece;
 }
 

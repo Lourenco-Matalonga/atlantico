@@ -11,9 +11,10 @@ import { buildBridges, type PlacedBridge } from './bridgeMesh';
 import { eyeOf, type CameraPose } from './cameraRig';
 import { CharacterMesh, easeAngle, type CharacterMotion } from './characterMesh';
 import { Cockpit } from './cockpit';
-import { CrowdMesh, contactShadow } from './crowdMesh';
+import { CrowdMesh, contactShadow, type CrowdBody, type CrowdRider } from './crowdMesh';
 import { WATER_LEVEL_M } from './demLoader';
 import { Effects, HeistBeacons, Skidmarks } from './effects';
+import { strideOver } from './gait';
 import { METERS_PER_DEG_LAT, METERS_PER_DEG_LNG, clamp, travel, type GeoScooterState } from './geoPhysics';
 import { disposeTree } from './geometry';
 import { buildLandmarks, type PlacedLandmark } from './landmarkMesh';
@@ -21,13 +22,13 @@ import type { CitySink } from './osmTileStream';
 import { CityMaterials } from './pbrMaterials';
 import type { CityTextures } from './pbrTextures';
 import type { Walker } from './pedestrians';
+import { People } from './people';
 import { AIM_SECONDS, type Sandbox } from './sandbox';
 import { LAMP_HEADS, PropKit } from './streetProps';
 import { assembleBlock, assembleChunk, type CityPiece } from './tileMeshBuilder';
 import type { LightingMood, LngLat } from './types';
-import { HIP_HEIGHT_M, SEATS, VehicleFactory, type VehicleLook, type VehicleMesh } from './vehicleMeshes';
+import { SEATS, VehicleFactory, type VehicleLook, type VehicleMesh } from './vehicleMeshes';
 import { SMOKING_WEAR, getVehicle, type Vehicle } from './vehicles';
-import { OUTFITS, wearOutfit } from './wardrobe';
 
 const DEG = Math.PI / 180;
 /** Beyond this, a vehicle is a few pixels behind several streets of houses. */
@@ -109,19 +110,24 @@ export class WorldScene implements CitySink {
   private readonly camera = new THREE.PerspectiveCamera(52, 1, 0.3, FAR_M);
   private readonly atmosphere: Atmosphere;
   private readonly materials: CityMaterials;
-  private readonly kit = new PropKit();
-  private readonly factory = new VehicleFactory();
+  private readonly kit: PropKit;
+  private readonly factory: VehicleFactory;
+  /** A phone: fewer things throw shadows. */
+  private readonly lean: boolean;
   private readonly beacons = new HeistBeacons();
   private readonly bridges: PlacedBridge[];
   private readonly landmarks: PlacedLandmark[];
   private readonly cockpit = new Cockpit();
+  private readonly people: People;
   private readonly crowd: CrowdMesh;
   private readonly sea: THREE.Mesh;
   private readonly composer: EffectComposer | null;
   private readonly chunks = new Map<string, Piece & { cell: readonly [number, number]; lamps: LampHeads }>();
   private readonly blocks = new Map<string, Piece>();
   private readonly vehicles = new Map<number, VehicleMesh>();
-  private readonly fleers = new Map<number, CharacterMesh>();
+  /** Drivers running from their cars: how far each has run, and the strides that took. */
+  private readonly fleers = new Map<number, { stride: number; ranM: number }>();
+  private readonly riders: CrowdRider[] = [];
   private player: CharacterMesh | null = null;
   /** Under the player's own feet; everyone else on foot gets a copy. */
   private readonly footing = contactShadow();
@@ -141,6 +147,8 @@ export class WorldScene implements CitySink {
   private readonly lookAt = new THREE.Vector3();
 
   constructor(canvas: HTMLCanvasElement, quality: ResolvedQuality, crowdSize: number, reachM: number) {
+    this.lean = quality.tier !== 'high';
+    this.kit = new PropKit(this.lean);
     const post = quality.tier === 'high';
     // With post-processing the picture is antialiased in its own buffer.
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: quality.antialias && !post, powerPreference: 'high-performance', stencil: false });
@@ -155,7 +163,11 @@ export class WorldScene implements CitySink {
     this.atmosphere = new Atmosphere(scene, renderer, { near: quality.shadowMapSize, far: FAR_SHADOW_TEXELS[quality.tier] }, post, reachM);
     this.bridges = buildBridges(this.materials, this.kit);
     this.landmarks = buildLandmarks(this.materials.stone);
-    this.crowd = new CrowdMesh(crowdSize);
+    // Phones carry the figures' paintings at half size.
+    // Cars are drawn as finely as the machine can afford: the same shapes, with fewer faces on a phone.
+    this.factory = new VehicleFactory({ high: 1, medium: 0.62, low: 0.48 }[quality.tier]);
+    this.people = new People(quality.tier === 'high' ? 1024 : 512);
+    this.crowd = new CrowdMesh(crowdSize + 10, this.people, quality.tier);
     this.sea = new THREE.Mesh(new THREE.PlaneGeometry(SEA_REACH_M * 2, SEA_REACH_M * 2).rotateX(-Math.PI / 2), this.materials.sea);
     this.sea.receiveShadow = true;
     this.lampLights = Array.from({ length: LAMP_LIGHTS[quality.tier] }, () => new THREE.PointLight('#ffad62', 0, LAMP_REACH_M, 1.35));
@@ -206,7 +218,7 @@ export class WorldScene implements CitySink {
   // --------------------------------------------------------------------------- city
 
   addChunk: CitySink['addChunk'] = (key, origin, cell, chunk) => {
-    const piece = assembleChunk(chunk, this.materials, this.kit);
+    const piece = assembleChunk(chunk, this.materials, this.kit, this.lean);
     const { lamps } = chunk;
     const heads: (readonly [number, number, number])[] = [];
     for (let row = 0; row < lamps.length; row += 5) {
@@ -284,6 +296,7 @@ export class WorldScene implements CitySink {
     if (puffing) this.smokeTimer = 0.12;
     let wailing: Readonly<GeoScooterState> | null = null;
     const seen = new Set<number>();
+    this.riders.length = 0;
     const show = (vehicle: Vehicle, state: Readonly<GeoScooterState>, look: Omit<VehicleLook, 'slope'>): VehicleMesh => {
       seen.add(vehicle.id);
       const { halfLengthM, open, handling } = getVehicle(vehicle.kind);
@@ -306,13 +319,21 @@ export class WorldScene implements CitySink {
         else for (const side of [-1, 1]) mark(vehicle.id * 2 + (side > 0 ? 1 : 0), travel(axle, heading + 90, side * handling.halfTrackM));
       }
       let mesh = this.vehicles.get(vehicle.id);
+      // The machine the player takes is drawn afresh in full: it is about to fill the picture.
+      if (mesh && vehicle === car && !mesh.fine) {
+        mesh.group.removeFromParent();
+        mesh = undefined;
+      }
       if (!mesh) {
-        mesh = this.factory.create(vehicle.kind, vehicle.paint, vehicle.id);
+        mesh = this.factory.create(vehicle.kind, vehicle.paint, vehicle === car);
         this.vehicles.set(vehicle.id, mesh);
         this.scene.add(mesh.group);
       }
       this.place([state.lng, state.lat], state.elevationM, mesh.group.position);
       mesh.update(state, dt, { ...look, slope: Math.atan(state.grade) });
+      const seat = SEATS[vehicle.kind];
+      // Whoever rides a two-wheeler in the traffic is one of the crowd, sat on its saddle.
+      if (seat && look.rider) this.riders.push({ id: -vehicle.id - 1, seed: ((vehicle.id * 0.6180339887) % 1 + 1) % 1, stance: seat.stance, saddle: mesh.saddle, seat: seat.at, steer: state.steer });
       return mesh;
     };
 
@@ -346,8 +367,7 @@ export class WorldScene implements CitySink {
     this.shine(car, pose);
     this.updatePlayer(game, dt, action, ridden);
     this.updateCockpit(game, action);
-    this.updateFleers(game, dt);
-    this.crowd.update(walkers, this.place);
+    this.crowd.update([...walkers, ...this.fleeing(game)], this.place, this.camera.position, this.riders);
     this.beacons.update(dt, here, (id) => (!game.heists.isReady(id) ? 'spent' : game.heists.isSilenced(id) ? 'silent' : 'ready'), groundAt, this.night);
     this.effects.update(dt);
     for (const landmark of this.landmarks) {
@@ -419,7 +439,7 @@ export class WorldScene implements CitySink {
 
   private updatePlayer(game: Sandbox, dt: number, action: PlayerAction, ridden: VehicleMesh | null): void {
     const { pose, car, look, gear, sinceShotS, aimedAt } = game;
-    this.player ??= new CharacterMesh(look);
+    this.player ??= new CharacterMesh(look, this.people);
     const { player } = this;
     player.wear(look);
 
@@ -443,7 +463,7 @@ export class WorldScene implements CitySink {
     if (seat && ridden) {
       if (group.parent !== ridden.saddle) ridden.saddle.add(group);
       group.visible = !action.firstPerson;
-      group.position.set(seat.at[0], seat.at[1] - HIP_HEIGHT_M, seat.at[2]);
+      group.position.set(seat.at[0], seat.at[1] - player.hipM, seat.at[2]);
       group.rotation.y = 0;
     } else {
       if (group.parent !== this.scene) this.scene.add(group);
@@ -468,29 +488,22 @@ export class WorldScene implements CitySink {
     this.cockpit.update({ kind: car?.kind ?? null, paint: car?.paint ?? '#ffffff', look, gear, sinceShotS, steer: car ? pose.steer || steer * 0.4 : 0, speedKmh, boosting, distanceM: pose.distanceM, speedMs: pose.speedMs });
   }
 
-  private updateFleers(game: Sandbox, dt: number): void {
+  /** Whoever has just lost their car runs off with the rest of the crowd. */
+  private fleeing(game: Sandbox): CrowdBody[] {
     const seen = new Set<number>();
-    for (const { id, pose } of game.traffic.fleers) {
+    const bodies = game.traffic.fleers.map(({ id, pose }): CrowdBody => {
       seen.add(id);
-      let mesh = this.fleers.get(id);
-      if (!mesh) {
-        mesh = new CharacterMesh(wearOutfit(OUTFITS[id % OUTFITS.length]!.id));
-        this.fleers.set(id, mesh);
-        const footing = this.footing.clone();
-        footing.visible = true;
-        mesh.group.add(footing);
-        this.scene.add(mesh.group);
+      let run = this.fleers.get(id);
+      if (!run) {
+        run = { stride: 0, ranM: pose.distanceM };
+        this.fleers.set(id, run);
       }
-      this.place([pose.lng, pose.lat], pose.elevationM, mesh.group.position);
-      mesh.group.rotation.y = Math.PI - pose.bearingDeg * DEG;
-      mesh.update({ stance: 'foot', speedMs: pose.speedMs, distanceM: pose.distanceM, airM: 0, gear: 'unarmed', sinceShotS: Infinity, aim: 0, steer: 0 }, dt);
-    }
-    for (const [id, mesh] of this.fleers) {
-      if (seen.has(id)) continue;
-      this.scene.remove(mesh.group);
-      disposeTree(mesh.group);
-      this.fleers.delete(id);
-    }
+      run.stride += strideOver(Math.abs(pose.distanceM - run.ranM), Math.abs(pose.speedMs));
+      run.ranM = pose.distanceM;
+      return { id: -1e6 - id, seed: ((id * 0.7548776662) % 1 + 1) % 1, at: [pose.lng, pose.lat], elevationM: pose.elevationM, headingDeg: pose.bearingDeg, stride: run.stride, speedMs: Math.abs(pose.speedMs) };
+    });
+    for (const id of this.fleers.keys()) if (!seen.has(id)) this.fleers.delete(id);
+    return bodies;
   }
 
   /** Blue arcs over a vehicle whose electrics are out. */
@@ -567,8 +580,10 @@ export class WorldScene implements CitySink {
     this.beacons.dispose();
     this.skids.dispose();
     this.crowd.dispose();
+    this.player?.dispose();
     this.atmosphere.dispose();
     disposeTree(this.scene);
+    this.people.dispose();
     this.factory.dispose();
     this.kit.dispose();
     this.materials.dispose();

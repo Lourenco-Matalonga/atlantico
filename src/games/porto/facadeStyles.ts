@@ -8,7 +8,9 @@ export type FacadeStyle = (typeof STYLES)[number];
 
 /** Texture layers each style brings, in this order. */
 export const STYLE_LAYERS = ['window', 'balcony', 'door', 'groundWindow'] as const;
-export const SHOP_LAYERS = 3;
+export const SHOP_LAYERS = 6;
+/** A shop is this many bays of a ground floor: each has its own front, its own awning and its own goods. */
+export const SHOP_BAYS = 2;
 /** After every style's layers come the shopfronts, then these. */
 export const COMMON = { shop: STYLES.length * STYLE_LAYERS.length, blank: STYLES.length * STYLE_LAYERS.length + SHOP_LAYERS, plinth: STYLES.length * STYLE_LAYERS.length + SHOP_LAYERS + 1 } as const;
 export const LAYER_COUNT = COMMON.plinth + 1;

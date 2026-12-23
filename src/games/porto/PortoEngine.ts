@@ -125,7 +125,7 @@ interface Budget extends StreamBudget {
 
 const BUDGETS: Record<ResolvedQuality['tier'], Budget> = {
   low: { detailM: 210, skylineM: 1100, chunk: { cells: 128, coverSize: 128 }, blockCover: 256, traffic: 12, crowd: 18, textures: { facades: 256, ground: 256 } },
-  medium: { detailM: 300, skylineM: 1600, chunk: { cells: 192, coverSize: 256 }, blockCover: 512, traffic: 14, crowd: 34, textures: { facades: 384, ground: 384 } },
+  medium: { detailM: 220, skylineM: 1300, chunk: { cells: 192, coverSize: 256 }, blockCover: 512, traffic: 14, crowd: 34, textures: { facades: 384, ground: 384 } },
   high: { detailM: 380, skylineM: 2200, chunk: { cells: 192, coverSize: 256 }, blockCover: 512, traffic: 16, crowd: 56, textures: { facades: 512, ground: 512 } },
 };
 /** Painted in a blink, shown until the real ones are ready. */

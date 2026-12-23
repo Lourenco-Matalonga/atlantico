@@ -18,6 +18,8 @@ const PALETTE = {
 const FOOTING_M = -4;
 const KERB_M = 0.14;
 const PANEL_M = 2;
+/** Beyond this from a bridge, its railings and lamp posts are left out. */
+const FINE_REACH_M = 380;
 
 export interface PlacedBridge {
   /** Local axes: +z runs from the north abutment to the south one, y = 0 is sea level. */
@@ -147,8 +149,17 @@ function buildRoadway(deck: BridgeDeck, local: Local, style: Bridge['style'], ma
       mesh.setMatrixAt(i, dummy.matrix);
     }
     mesh.computeBoundingSphere();
-    out.push(mesh);
+    fine.add(mesh);
   };
+  // Railings and lamps are a pixel wide from the far bank: they are drawn only from near enough to tell.
+  const fine = new THREE.Group();
+  const middle = mix(a, b, 0.5);
+  fine.position.set(-middle[0], -middle[1], -middle[2]);
+  const near = new THREE.LOD();
+  near.position.set(...middle);
+  near.addLevel(fine, 0);
+  near.addLevel(new THREE.Object3D(), length / 2 + FINE_REACH_M, 0.06);
+  out.push(near);
   const panels = Math.floor(length / PANEL_M);
   const yaw = Math.atan2(b[0] - a[0], b[2] - a[2]);
   along(panels * 2, railing(PALETTE[style].main), materials.iron, (i) => {

@@ -521,6 +521,41 @@ const SHOPS: readonly Paint[] = [
     glazing(r, w / 2 - 0.8, 2.0, w / 2 + 0.8, 2.58, OXBLOOD, 4, 1, { arch: 0.6, deepM: 0.22 });
     r.slab(0.1, h - 0.7, w - 0.1, h - 0.22, 0.04, { color: rgb('#efe6d2'), rough: 0.7 });
   },
+  // A café: navy joinery over a riser of blue-and-white tiles, one wide pane and a fanlight
+  (r, w, h) => {
+    const navy: Matter = { color: rgb('#1e3554'), rough: 0.42 };
+    r.slab(0, 0, w, h, 0, STONE, { grain: 0.18 });
+    r.slab(0.1, 0, w - 0.1, h - 0.28, -0.04, navy);
+    r.slab(0.1, h - 0.8, w - 0.1, h - 0.24, 0.05, navy, { bevel: 0.03 });
+    r.slab(0.16, 0.06, w - 0.16, 0.7, -0.02, { color: rgb('#e9eef2'), rough: 0.22 }, { grain: 0.02 });
+    for (let x = 0.16; x < w - 0.3; x += 0.18) for (let y = 0.06; y < 0.6; y += 0.18) r.slab(x + 0.03, y + 0.03, x + 0.15, y + 0.15, -0.015, { color: rgb((Math.round(x / 0.18) + Math.round(y / 0.18)) % 2 ? '#2f5f9a' : '#7fa3cc'), rough: 0.2 }, { grain: 0.02 });
+    glazing(r, 0.2, 0.76, w - 0.2, 2.02, navy, 1, 1, { deepM: 0.2, barM: 0.06 });
+    glazing(r, 0.2, 2.06, w - 0.2, h - 0.84, navy, 3, 1, { deepM: 0.2 });
+  },
+  // A new shop: pale render, one sheet of glass in a slim bronze frame, a glass door beside it
+  (r, w, h) => {
+    const bronze: Matter = { color: rgb('#4a3f33'), rough: 0.35 };
+    r.slab(0, 0, w, h, 0, { color: rgb('#d8d2c4'), rough: 0.75 }, { grain: 0.1 });
+    r.slab(0.08, h - 0.74, w - 0.08, h - 0.26, 0.04, { color: rgb('#ece7dc'), rough: 0.6 });
+    glazing(r, 0.1, 0.3, w - 1.04, h - 0.8, bronze, 1, 1, { deepM: 0.14, barM: 0.035 });
+    glazing(r, w - 1.0, 0.03, w - 0.1, h - 0.8, bronze, 1, 1, { deepM: 0.2, barM: 0.045 });
+    r.slab(w - 0.92, 0.9, w - 0.895, 1.5, -0.12, { color: rgb('#b9b4a8'), rough: 0.25 });
+    r.slab(0.1, 0.02, w - 1.04, 0.3, -0.03, { color: rgb('#8d877b'), rough: 0.7 }, { grain: 0.16 });
+  },
+  // An old grocer's: wine-red boards, a stall riser, two windows either side of a recessed door
+  (r, w, h) => {
+    const wine: Matter = { color: rgb('#6a1f24'), rough: 0.45 };
+    r.slab(0, 0, w, h, 0, PALE_STONE, { grain: 0.2 });
+    r.slab(0.12, 0, w - 0.12, h - 0.3, -0.04, wine);
+    r.slab(0.08, h - 0.82, w - 0.08, h - 0.24, 0.06, wine, { bevel: 0.03 });
+    for (const x of [0.2, w / 2 + 0.42]) {
+      r.slab(x, 0.1, x + w / 2 - 0.62, 0.66, -0.01, wine, { bevel: 0.05 });
+      glazing(r, x, 0.72, x + w / 2 - 0.62, h - 0.86, wine, 1, 2, { deepM: 0.18, barM: 0.06 });
+    }
+    r.slab(w / 2 - 0.4, 0, w / 2 + 0.4, 2.3, -0.3, { color: rgb('#2a1614'), rough: 0.6 });
+    glazing(r, w / 2 - 0.34, 0.9, w / 2 + 0.34, 2.1, wine, 1, 1, { deepM: 0.34, barM: 0.07 });
+    glazing(r, w / 2 - 0.4, 2.34, w / 2 + 0.4, h - 0.86, wine, 2, 1, { deepM: 0.2 });
+  },
 ];
 
 function paintFacades(size: number): TextureStack {
