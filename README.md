@@ -1,6 +1,6 @@
 # ATLÂNTICO — Scooter Porto & Surf Nazaré
 
-Two real-time 3D Portuguese worlds playable directly in the browser on desktop and mobile — zero installs, zero bundled 3D asset files. Porto is the real city, built from open map data as you ride; Nazaré and every sound are generated in code.
+Two real-time 3D Portuguese worlds playable directly in the browser on desktop and mobile — zero installs. Porto is the real city, built from open map data as you ride; Nazaré and every sound are generated in code. The only bundled 3D models are the people, made with [MakeHuman](http://www.makehumancommunity.org) (CC0).
 
 **[Play Live →](https://lourenco-matalonga.github.io/atlantico/)**
 
@@ -10,12 +10,12 @@ Two real-time 3D Portuguese worlds playable directly in the browser on desktop a
 
 ### 1. Scooter Porto
 An open-world sandbox in the **whole real city of Porto**, from the Foz lighthouse to the Dragão, plus Vila Nova de Gaia and Matosinhos. Glide down from a drone orbit over the Douro, then drive, walk, steal and run from the police:
-- **The real streets, built as you ride:** every OpenStreetMap road, building, park, shop and shoreline within reach is turned into 3D in a background worker and set on true elevation, at true scale. There are no 3D models, photos or satellite tiles
+- **The real streets, built as you ride:** every OpenStreetMap road, building, park, shop and shoreline within reach is turned into 3D in a background worker and set on true elevation, at true scale. Streets, houses and vehicles are generated: no photos or satellite tiles
 - **Street level first:** worn asphalt with markings and zebras, granite kerbs and pavements, *calçada portuguesa* in the old town, traffic lights that traffic obeys, lamps, trees, shop awnings with their real names, and blue-and-white street signs with the real ones
 - **Six kinds of Porto façade:** azulejo and plaster houses with balconies and clay roofs, Aliados granite, modern Boavista, whitewashed Gaia lodges. Windows are recessed, reflect the sky, and have rooms behind them that light up at dusk
 - **Find my street** (`M`): type any street in Porto, Gaia or Matosinhos and drop straight onto it. Names match instantly from a prepared index of about 9,000 streets; press `Enter` for an exact address from OpenStreetMap
 - **Four Douro bridges** modelled on their real abutments and deck heights, including both decks of the **Ponte Dom Luís I**, over a river nobody can drive on
-- **On foot or in 6 vehicles** (`E`): Vespa, supercar, classic taxi, superbike, armored cash van and PSP cruiser, each with its own handling, weight and sound, on real hills and streets graded level from kerb to kerb. Walls, trees, lamp posts and other cars are solid. Steal them from live traffic that follows the real streets, or call one with `V`
+- **On foot or in 6 vehicles** (`E`): Vespa, supercar, classic taxi, superbike, armored cash van and PSP cruiser, each with its own handling, weight and sound, on real hills, with streets, lanes and steps levelled into them from kerb to kerb. Walls, cliffs, trees, lamp posts and other cars are solid. Steal them from live traffic that follows the real streets, or call one with `V`
 - **Wardrobe** (`U`): 6 outfits, any top colour and 5 kinds of headgear, worn live on foot and in the saddle. Out of sight of the police, a new outfit sheds stars
 - **Heists** (`G`): 5 golden rings across the city, plus the armored vans. Cash is saved between visits
 - **Gear** (`1`–`4`, fire with `X` or a click): hands, 9 mm, SMG, and an EMP that stops a cruiser for 6 seconds
