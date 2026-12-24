@@ -91,6 +91,7 @@ type State = 'building' | 'built';
 export class CityStream {
   readonly roads = new RoadNetwork();
   readonly walks = new RoadNetwork();
+  readonly footways = new RoadNetwork();
   /** Streets on small bridges, which carry whoever is on them over the water. */
   readonly spans = new RoadNetwork();
   readonly walls = new WallMap();
@@ -265,6 +266,7 @@ export class CityStream {
     if (this.streetTiles.size + fresh.length > MAX_STREET_TILES) {
       this.roads.clear();
       this.walks.clear();
+      this.footways.clear();
       this.spans.clear();
       this.streetTiles.clear();
       adding = near;
@@ -274,6 +276,7 @@ export class CityStream {
       // Driveways and car parks are for the player, not for traffic.
       this.roads.add(offUpperDecks(summary!.streets.filter(({ kind }) => kind !== 'service')));
       this.walks.add(summary!.walks);
+      this.footways.add(summary!.footways);
       this.spans.add(smallSpans(summary!.streets));
     }
   }

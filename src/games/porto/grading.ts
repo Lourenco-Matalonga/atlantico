@@ -36,7 +36,7 @@ const ROUNDS = 700;
 /** Pull back to the natural ground each round. The ratio of the two sets how far a steep stretch may spread: about 80 m. */
 const RELUCTANCE = 0.0015;
 /** Deepest cutting and highest embankment. More than this and the street would leave its own houses behind. */
-const EARTHWORK_M = 9;
+const EARTHWORK_M = 14;
 /**
  * A street that comes down from the end of a great bridge starts far above the bank, and no houses line the first of it: it may
  * stand this much higher on its embankment there, less with every metre until it is this far off. Without it the street would
@@ -104,9 +104,9 @@ export type Pin = (at: Point) => { levelM: number; hold: number } | null;
  * @param pin where streets must keep a given height, as at the end of a bridge
  */
 export function gradeStreets(streets: readonly LocalStreet[], natural: Ground, bounds: Rect, pin?: Pin): Profile[] {
-  const nodes: { at: Point; street: number; halfM: number; natural: number; mass: number; loose: number; bare: boolean; held: boolean }[] = [];
+  const nodes: { at: Point; street: number; edgeM: number; natural: number; mass: number; loose: number; bare: boolean; held: boolean }[] = [];
   const cells = new Map<string, number[]>();
-  const nodeAt = (at: Point, street: number, halfM: number): number => {
+  const nodeAt = (at: Point, street: number, halfM: number, edgeM: number): number => {
     const mass = halfM * halfM;
     const [cx, cz] = [Math.floor(at[0] / 2), Math.floor(at[1] / 2)];
     for (let x = cx - 1; x <= cx + 1; x += 1) {
@@ -115,7 +115,7 @@ export function gradeStreets(streets: readonly LocalStreet[], natural: Ground, b
           const node = nodes[id]!;
           if (Math.hypot(node.at[0] - at[0], node.at[1] - at[1]) > SAME_M) continue;
           node.mass = Math.max(node.mass, mass);
-          node.halfM = Math.max(node.halfM, halfM);
+          node.edgeM = Math.max(node.edgeM, edgeM);
           return id;
         }
       }
@@ -124,7 +124,7 @@ export function gradeStreets(streets: readonly LocalStreet[], natural: Ground, b
     const held = pin?.(at) ?? null;
     // Held to a bridge: the street starts at the deck's height there and may not be argued out of it.
     const level = held ? ground + (held.levelM - ground) * held.hold : ground;
-    nodes.push({ at, street, halfM, natural: level, mass, loose: looseness(at, bounds) * (1 - (held?.hold ?? 0)), bare: !held && looseness(at, bounds) === 0, held: held !== null && held.hold > HELD });
+    nodes.push({ at, street, edgeM, natural: level, mass, loose: looseness(at, bounds) * (1 - (held?.hold ?? 0)), bare: !held && looseness(at, bounds) === 0, held: held !== null && held.hold > HELD });
     const key = `${cx}/${cz}`;
     const cell = cells.get(key);
     if (cell) cell.push(nodes.length - 1);
@@ -134,7 +134,7 @@ export function gradeStreets(streets: readonly LocalStreet[], natural: Ground, b
 
   const edges: { a: number; b: number; lengthM: number }[] = [];
   const lines = joined(streets);
-  const chains = streets.map(({ halfM }, street) => {
+  const chains = streets.map(({ halfM, sidewalkM }, street) => {
     const chain: number[] = [];
     const points = lines[street]!;
     points.forEach((b, i) => {
@@ -142,7 +142,7 @@ export function gradeStreets(streets: readonly LocalStreet[], natural: Ground, b
       const length = Math.hypot(b[0] - a[0], b[1] - a[1]);
       const pieces = Math.max(1, Math.ceil(length / STATION_M));
       for (let k = 1; k <= pieces; k += 1) {
-        const id = nodeAt([a[0] + ((b[0] - a[0]) * k) / pieces, a[1] + ((b[1] - a[1]) * k) / pieces], street, halfM);
+        const id = nodeAt([a[0] + ((b[0] - a[0]) * k) / pieces, a[1] + ((b[1] - a[1]) * k) / pieces], street, halfM, halfM + sidewalkM);
         const last = chain[chain.length - 1];
         if (id === last) continue;
         if (last !== undefined) edges.push({ a: last, b: id, lengthM: Math.hypot(nodes[id]!.at[0] - nodes[last]!.at[0], nodes[id]!.at[1] - nodes[last]!.at[1]) });
@@ -184,20 +184,20 @@ export function gradeStreets(streets: readonly LocalStreet[], natural: Ground, b
   return chains.map((chain) => ({ points: chain.map((id) => nodes[id]!.at), levels: Float32Array.from(chain, (id) => levels[id]!), bare: Uint8Array.from(chain, (id) => (nodes[id]!.bare ? 1 : 0)) }));
 }
 
-/** Carriageways that overlap are one surface, joined on the map or not: their heights are drawn together like those along a street. */
-function ties(nodes: readonly { at: Point; street: number; halfM: number }[]): { a: number; b: number; lengthM: number }[] {
+/** Streets that overlap, pavements and all, are one surface, joined on the map or not: their heights are drawn together like those along a street. */
+function ties(nodes: readonly { at: Point; street: number; edgeM: number }[]): { a: number; b: number; lengthM: number }[] {
   const out: { a: number; b: number; lengthM: number }[] = [];
-  const widest = nodes.reduce((most, { halfM }) => Math.max(most, halfM), 1);
+  const widest = nodes.reduce((most, { edgeM }) => Math.max(most, edgeM), 1);
   const cellM = 2 * widest;
   const cells = new Map<string, number[]>();
-  nodes.forEach(({ at, street, halfM }, a) => {
+  nodes.forEach(({ at, street, edgeM }, a) => {
     const [cx, cz] = [Math.floor(at[0] / cellM), Math.floor(at[1] / cellM)];
     for (let x = cx - 1; x <= cx + 1; x += 1) {
       for (let z = cz - 1; z <= cz + 1; z += 1) {
         for (const b of cells.get(`${x}/${z}`) ?? []) {
           const other = nodes[b]!;
           const apartM = Math.hypot(other.at[0] - at[0], other.at[1] - at[1]);
-          if (other.street !== street && apartM < halfM + other.halfM) out.push({ a, b, lengthM: apartM * TIE });
+          if (other.street !== street && apartM < edgeM + other.edgeM) out.push({ a, b, lengthM: apartM * TIE });
         }
       }
     }
@@ -285,6 +285,10 @@ export class GradedGround implements Ground {
   }
 }
 
+/** How far past its pavement a street still helps to level another, and what is left of its weight beyond: enough for a verge with no other. */
+const OUTSIDE_M = 2;
+const FAINT = 0.03;
+
 const smooth = (t: number): number => t * t * (3 - 2 * t);
 
 /** The most a floor lifts the ground it is given. */
@@ -325,7 +329,9 @@ export function gradeGround(streets: readonly LocalStreet[], profiles: readonly 
           const square = dx * dx + dz * dz;
           if (square > reach * reach) continue;
           const node = j * side + i;
-          const w = Math.exp(square * fade) * halfM;
+          // Past its own pavement a street soon has no say: the one beside it, higher or lower, is not to be tilted by it.
+          const past = Math.max(0, Math.sqrt(square) - edge);
+          const w = Math.exp(square * fade) * halfM * Math.max(FAINT, 1 - past / OUTSIDE_M) ** 2;
           total[node]! += w * level;
           weight[node]! += w;
           beyond[node] = Math.min(beyond[node]!, Math.max(0, Math.sqrt(square) - edge));

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { BRIDGES, deckHeight, deckOver, keepOnDeck, rideSurface } from '../games/porto/bridges';
 import { RideCameraRig, blendPose, dragDrone, eyeOf, type CameraPose, type Subject } from '../games/porto/cameraRig';
 import { belowDeck } from '../games/porto/houses';
-import { HeightPatch, type Ground, type LocalHouse, type LocalStreet, type Point } from '../games/porto/localTile';
+import { HeightPatch, levelled, type Ground, type LocalHouse, type LocalStreet, type Point } from '../games/porto/localTile';
 import { BARE_EARTH_MARGIN, DEM_TILE_PX, DemLoader, LAND_FLOOR_M, bankCeiling, bareEarth, bilinear, decodeTerrarium, lngLatToDemPixel, sheerness, valleyCeiling } from '../games/porto/demLoader';
 import { SHOULDER_M, gradeGround, gradeStreets } from '../games/porto/grading';
 import {
@@ -819,6 +819,16 @@ describe('streets on a hillside', () => {
     const levelOn = (id: number, x: number, z: number): number => profiles[id]!.levels[profiles[id]!.points.findIndex((p) => p[0] === x && p[1] === z)]!;
     expect(levelOn(0, 103, 101)).toBe(levelOn(1, 103, 101));
     for (let z = 100; z < 130; z += 3) expect(Math.abs(ground.at(103, z + 3) - ground.at(103, z)) / 3).toBeLessThan(0.2);
+  });
+
+  it('take the lanes and steps of people on foot down with them', () => {
+    const road = street([[-40, 100], [240, 100]], 3);
+    const lines = levelled({ streets: [road], paths: [{ points: [[103, 101], [103, 240]], halfM: 2.75, old: true }] });
+    const ground = gradeGround(lines, gradeStreets(lines, hillside, { x0: -500, z0: -500, x1: 700, z1: 700 }), rect, 160, hillside);
+    for (let z = 100; z < 180; z += 3) {
+      expect(Math.abs(ground.at(103, z + 3) - ground.at(103, z)) / 3).toBeLessThan(0.2);
+      if (z > 112) expect(Math.abs(ground.at(101, z) - ground.at(105, z))).toBeLessThan(0.15);
+    }
   });
 
   it('do not fold where two of them run side by side', () => {

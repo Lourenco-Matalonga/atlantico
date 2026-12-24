@@ -4,7 +4,7 @@ import { CoverageMap } from './coverage';
 import { bearingBetween } from './geoPhysics';
 import { gradeGround, type Profile } from './grading';
 import { belongsTo, belowDeck, buildHouse, houseSinks, triangulate, type HouseContext, type SignSpec } from './houses';
-import { BLOCKS, CHUNKS, boundsOf, bridgeCeiling, bridgeFloor, inRect, nearestOnLine, overlaps, type Ground, type LocalTile, type Point, type Rect } from './localTile';
+import { BLOCKS, CHUNKS, boundsOf, bridgeCeiling, bridgeFloor, inRect, levelled, nearestOnLine, overlaps, type Ground, type LocalTile, type Point, type Rect } from './localTile';
 import { MeshSink, buffersOf, rgb, type MeshData } from './meshSink';
 import { seedAt } from './osmTiles';
 import type { SignalJunction } from './signals';
@@ -97,12 +97,12 @@ export function chunkRect({ widthM, depthM }: Pick<LocalTile, 'widthM' | 'depthM
 
 /**
  * @param natural the bare ground, before any street was built on it
- * @param profiles the tile's streets, levelled by `gradeStreets`
+ * @param profiles the tile's streets and paths, levelled by `gradeStreets`
  */
 export function buildChunk(tile: PreparedTile, cx: number, cz: number, natural: Ground, profiles: readonly Profile[], options: ChunkOptions): ChunkData {
   const rect = chunkRect(tile, cx, cz);
   const field = fieldFor(tile, rect, options.cells);
-  const height = gradeGround(tile.streets, profiles, rect, options.cells, natural, bridgeCeiling(tile.id), bridgeFloor(tile.id));
+  const height = gradeGround(levelled(tile), profiles, rect, options.cells, natural, bridgeCeiling(tile.id), bridgeFloor(tile.id));
   const cover = coverFor(tile, rect, options.coverSize, false);
 
   const sinks = houseSinks();

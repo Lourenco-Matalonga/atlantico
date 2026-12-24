@@ -2,7 +2,7 @@
 import { blockBuffers, buildBlock, buildChunk, chunkBuffers, describeSignal, prepareTile, type PreparedTile } from './chunkBuilder';
 import { BLOCK_PATCH, CHUNK_PATCH, TILE_PATCH, type CityJobs, type JobName, type Request } from './cityProtocol';
 import { gradeStreets, type Profile } from './grading';
-import { BLOCKS, CHUNKS, HeightPatch, PATCH_MARGIN, bridgePins, localStreets, tileFrame, toLocalTile } from './localTile';
+import { BLOCKS, CHUNKS, HeightPatch, PATCH_MARGIN, bridgePins, levelled, localStreets, tileFrame, toLocalTile } from './localTile';
 import { DEM_TILE_PX } from './demLoader';
 import { METERS_PER_DEG_LAT, METERS_PER_DEG_LNG } from './geoPhysics';
 import { buffersOf } from './meshSink';
@@ -40,8 +40,10 @@ const handlers: Handlers = {
     const tile = prepareTile(toLocalTile(id, city));
     tiles.set(keyOf(id), tile);
     rawStreets.set(keyOf(id), city.streets);
-    const walks: Street[] = city.paths.filter(({ widthM }) => widthM >= PROMENADE_M).map(({ path, widthM }) => ({ path, widthM, kind: 'minor', oneway: false, bridge: false, speedMs: 1.3 }));
-    return [{ streets: city.streets, walks, names: city.names, water: city.water.map(({ rings }) => rings), signals: tile.signalled.map((junction) => describeSignal(tile, junction)) }, []];
+    const onFoot = city.paths.map(({ path, widthM }): Street => ({ path, widthM, kind: 'minor', oneway: false, bridge: false, speedMs: 1.3 }));
+    const walks = onFoot.filter(({ widthM }) => widthM >= PROMENADE_M);
+    const footways = [...onFoot.filter(({ widthM }) => widthM < PROMENADE_M), ...city.streets.filter(({ kind }) => kind === 'service')];
+    return [{ streets: city.streets, walks, footways, names: city.names, water: city.water.map(({ rings }) => rings), signals: tile.signalled.map((junction) => describeSignal(tile, junction)) }, []];
   },
   grade({ id, heights }) {
     const tile = tileFor(id);
@@ -54,10 +56,10 @@ const handlers: Handlers = {
       const updated: PreparedTile = { ...tile, streets, junctions: findJunctions(streets) };
       tiles.set(keyOf(id), updated);
       rawStreets.delete(keyOf(id));
-      profiles.set(keyOf(id), gradeStreets(updated.streets, natural, { x0: 0, z0: 0, x1: updated.widthM, z1: updated.depthM }, bridgePins(id)));
+      profiles.set(keyOf(id), gradeStreets(levelled(updated), natural, { x0: 0, z0: 0, x1: updated.widthM, z1: updated.depthM }, bridgePins(id)));
       return [null, []];
     }
-    profiles.set(keyOf(id), gradeStreets(tile.streets, natural, { x0: 0, z0: 0, x1: tile.widthM, z1: tile.depthM }, bridgePins(id)));
+    profiles.set(keyOf(id), gradeStreets(levelled(tile), natural, { x0: 0, z0: 0, x1: tile.widthM, z1: tile.depthM }, bridgePins(id)));
     return [null, []];
   },
   chunk({ id, cx, cz, heights, options }) {

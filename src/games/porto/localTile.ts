@@ -120,6 +120,11 @@ export function toLocalTile(id: TileId, tile: CityTile, groundM?: (lng: number, 
   };
 }
 
+/** Everything of a tile that is levelled into the hill: its streets, and the lanes, steps and paths of people on foot, which meet them. */
+export function levelled({ streets, paths }: Pick<LocalTile, 'streets' | 'paths'>): LocalStreet[] {
+  return [...streets, ...paths.map(({ points, halfM, old }): LocalStreet => ({ points, kind: 'service', halfM, sidewalkM: 0, oneway: false, cobbled: old }))];
+}
+
 /** Something with a height and an upward normal everywhere. */
 export interface Ground {
   at(x: number, z: number): number;

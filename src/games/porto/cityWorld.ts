@@ -26,10 +26,11 @@ const AFLOAT_M = 3;
 const SCARP_GRADE = 0.9;
 /** Rises are measured over this far, so that a kerb is none. */
 const SCARP_STEP_M = 1.2;
-/** Unless a street climbs it: Porto has a few that nearly do. */
-const STREET_REACH_M = 4;
+/** Unless a street or steps climb it: Porto has a few that nearly do. This far past their edge still counts. */
+const BESIDE_STREET_M = 0.6;
+const WIDEST_WAY_M = 11;
 
-type City = Pick<CityStream, 'surface' | 'walls' | 'water' | 'roads' | 'spans'>;
+type City = Pick<CityStream, 'surface' | 'walls' | 'water' | 'roads' | 'spans'> & Partial<Pick<CityStream, 'walks' | 'footways'>>;
 
 export class CityWorld {
   constructor(
@@ -82,22 +83,37 @@ export class CityWorld {
 
   /** A move up a rock face loses its climb and slides along the foot of it. Null when there is none. */
   private belowScarp(from: LngLat, to: LngLat): SlideResult | null {
-    const { surface, roads } = this.city;
+    const { surface } = this.city;
     const [east, north] = [(to[0] - from[0]) * METERS_PER_DEG_LNG, (to[1] - from[1]) * METERS_PER_DEG_LAT];
     const wanted = Math.hypot(east, north);
     const here = surface.at(from[0], from[1]);
     if (here === null || wanted < 1e-6) return null;
-    const riseTo = (dx: number, dy: number): number => (surface.at(from[0] + dx / METERS_PER_DEG_LNG, from[1] + dy / METERS_PER_DEG_LAT) ?? here) - here;
     const step = SCARP_STEP_M;
-    if (riseTo((east / wanted) * step, (north / wanted) * step) < SCARP_GRADE * step || onAnyDeck(from, here)) return null;
-    if (roads.nearest(from, STREET_REACH_M) && roads.nearest([from[0] + ((east / wanted) * step) / METERS_PER_DEG_LNG, from[1] + ((north / wanted) * step) / METERS_PER_DEG_LAT], STREET_REACH_M)) return null;
-    const [gx, gy] = [riseTo(step, 0) - riseTo(-step, 0), riseTo(0, step) - riseTo(0, -step)];
+    const [aheadX, aheadY] = [(east / wanted) * step, (north / wanted) * step];
+    const levelAt = (dx: number, dy: number): number => surface.at(from[0] + dx / METERS_PER_DEG_LNG, from[1] + dy / METERS_PER_DEG_LAT) ?? here;
+    if (levelAt(aheadX, aheadY) <= here) return null;
+    // How steep the face itself is, not the line taken up it: a slanting run at a wall is still a run at a wall.
+    let [gx, gy] = [0, 0];
+    for (const [x, y] of [[0, 0], [aheadX, aheadY]] as const) {
+      const [sx, sy] = [(levelAt(x + step / 2, y) - levelAt(x - step / 2, y)) / step, (levelAt(x, y + step / 2) - levelAt(x, y - step / 2)) / step];
+      if (Math.hypot(sx, sy) > Math.hypot(gx, gy)) [gx, gy] = [sx, sy];
+    }
     const steep = Math.hypot(gx, gy);
-    if (steep < 1e-6) return null;
+    if (steep < SCARP_GRADE || onAnyDeck(from, here)) return null;
+    if (this.onWay(from) && this.onWay([from[0] + aheadX / METERS_PER_DEG_LNG, from[1] + aheadY / METERS_PER_DEG_LAT])) return null;
     const [ux, uy] = [gx / steep, gy / steep];
     const climb = Math.max(0, east * ux + north * uy);
     const [alongX, alongY] = [east - climb * ux, north - climb * uy];
     return { at: [from[0] + alongX / METERS_PER_DEG_LNG, from[1] + alongY / METERS_PER_DEG_LAT], kept: Math.hypot(alongX, alongY) / wanted, hit: { kind: 'wall', normal: [-ux, -uy] } };
+  }
+
+  /** On a street, its pavement, or a way for people on foot. */
+  private onWay(at: LngLat): boolean {
+    const { roads, walks, footways } = this.city;
+    return [roads, walks, footways].some((ways, i) => {
+      const spot = ways?.nearest(at, WIDEST_WAY_M);
+      return spot !== null && spot !== undefined && spot.distanceM < spot.segment.widthM / 2 + (i === 0 ? ROAD_SPECS[spot.segment.kind].sidewalkM : 0) + BESIDE_STREET_M;
+    });
   }
 
   /** Is whoever is here in the river, or about to be? Nobody is on a bridge, however far below it they are looking from. */

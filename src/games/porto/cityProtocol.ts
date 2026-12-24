@@ -25,6 +25,8 @@ export interface TileSummary {
   streets: Street[];
   /** Streets given over to people on foot. */
   walks: Street[];
+  /** Everything else a person may go up: paths, steps, lanes and driveways. */
+  footways: Street[];
   names: NamedStreet[];
   /** Rivers, lakes and the sea. */
   water: LngLat[][][];

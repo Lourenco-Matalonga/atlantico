@@ -187,18 +187,24 @@ describe('the river', () => {
     const surface = { at: (lng: number, lat: number) => 50 + Math.min(5, Math.max(0, eastOf([lng, lat]) - 4) * 1.7) } as never;
     const bare = (roads: RoadNetwork): CityWorld => new CityWorld({ surface, walls: new WallMap(), water: new WaterMap(), roads, spans: new RoadNetwork() }, { sampleElevation: () => 50 });
     const wall = bare(new RoadNetwork());
-    for (const kind of ['scooter', 'supercar', 'foot'] as const) {
-      let pose: GeoScooterState = { ...createScooter(at, 90, 50), speedMs: kind === 'foot' ? 4 : 10 };
+    // Head on, and slanting up it either way: that is no gentler a wall.
+    for (const [kind, heading] of (['scooter', 'supercar', 'foot'] as const).flatMap((k) => [90, 40, 65, 115, 150].map((h) => [k, h] as const))) {
+      let pose: GeoScooterState = { ...createScooter(at, heading, 50), speedMs: kind === 'foot' ? 4 : 10 };
       for (let i = 0; i < 240; i += 1) {
-        pose = kind === 'foot' ? stepOnFoot(pose, { moveX: 0, moveY: 1, viewBearing: 90, sprint: true, jump: false, armed: false }, DT, wall.ground, wall.obstacles) : stepScooter(pose, FULL, DT, wall.ground, wall.obstacles, getVehicle(kind).handling);
+        pose = kind === 'foot' ? stepOnFoot(pose, { moveX: 0, moveY: 1, viewBearing: heading, sprint: true, jump: false, armed: false }, DT, wall.ground, wall.obstacles) : stepScooter(pose, FULL, DT, wall.ground, wall.obstacles, getVehicle(kind).handling);
       }
-      expect(pose.elevationM).toBeLessThan(52);
+      expect(pose.elevationM, `${kind} at ${heading}°`).toBeLessThan(52);
     }
     const foot = travel(at, 90, 3.9);
     expect(wall.obstacles(foot, travel(foot, 0, 1), 50, 0.4).kept).toBeCloseTo(1, 2);
     const street = new RoadNetwork();
     street.add([minor([at, travel(at, 90, 30)])]);
     expect(bare(street).obstacles(foot, travel(foot, 90, 1), 50, 0.4).kept).toBe(1);
+    // Steps up the same face are for climbing, the masonry beside them is not.
+    const steps = new CityWorld({ surface, walls: new WallMap(), water: new WaterMap(), roads: new RoadNetwork(), footways: street, spans: new RoadNetwork() }, { sampleElevation: () => 50 });
+    expect(steps.obstacles(foot, travel(foot, 90, 1), 50, 0.4).kept).toBe(1);
+    const aside = travel(foot, 0, 6);
+    expect(steps.obstacles(aside, travel(aside, 90, 1), 50, 0.4).kept).toBeLessThan(0.1);
   });
 
   it('has its surface where the drawn river is', () => {
