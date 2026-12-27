@@ -102,6 +102,7 @@ const FIRST_FRAME: PortoHudSnapshot = {
   deliveries: 0,
   repairEur: 0,
   deal: null,
+  race: null,
 };
 
 const NOTICE_MS = 2600;

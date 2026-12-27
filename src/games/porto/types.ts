@@ -1,4 +1,5 @@
-/** Scooter Porto — domain types shared by the pure simulation, the 3D city and the HUD. */
+/** Porto Vice — domain types shared by the pure simulation, the 3D city and the HUD. */
+import type { RaceHud } from './races';
 
 /** `[longitude, latitude]` in degrees (GeoJSON order). */
 export type LngLat = readonly [lng: number, lat: number];
@@ -38,6 +39,7 @@ export interface PortoPlace<Id extends PortoPlaceId = PortoPlaceId> {
 }
 
 // ------------------------------------------------------------------------ sandbox
+
 
 export type PlayerMode = 'foot' | 'drive';
 export type VehicleId = 'scooter' | 'supercar' | 'taxi' | 'superbike' | 'armored' | 'police';
@@ -99,7 +101,9 @@ export interface SandboxHud {
   /** The bill for the dents in the vehicle under the player; 0 when there are none worth mentioning. */
   repairEur: number;
   /** One thing that can be settled right here with one press. */
-  deal: { kind: 'settle' | 'garage' | 'repair'; street: string | null; priceEur: number } | null;
+  deal: { kind: 'settle' | 'garage' | 'repair' | 'race'; street: string | null; priceEur: number } | null;
+  /** The race on the grid or under way. */
+  race: RaceHud | null;
 }
 
 /** The delivery under way, or the one waiting to be fetched. */
