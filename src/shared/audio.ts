@@ -536,6 +536,60 @@ export class SoundEngine {
     });
   }
 
+  /** The brass gong under a tram driver's foot: two strokes, bright and short. `closeness` 0..1. */
+  playTramBell(closeness: number): void {
+    const level = clamp01(closeness);
+    if (level <= 0.02) return;
+    this.oneShot((ctx, out) => {
+      const t0 = ctx.currentTime + 0.005;
+      for (const [i, at] of [0, 0.28].entries()) {
+        // A struck bowl of brass: the strike tone, the hum under it and two partials that are not quite in tune with either.
+        for (const [freq, gain, decay] of [[1244.5, 0.09, 0.9], [622.3, 0.05, 1.3], [2093, 0.035, 0.45], [3322.4, 0.02, 0.25]] as const) {
+          this.tone({ type: 'sine', freq: freq * (i === 0 ? 1 : 0.997), at: t0 + at, attack: 0.001, decay, gain: gain * level, dest: out, echo: freq < 1500 });
+        }
+        this.noiseBurst({ brown: false, at: t0 + at, attack: 0.001, decay: 0.02, gain: 0.05 * level, filterType: 'bandpass', q: 2.4, freq: 3400, dest: out });
+      }
+    });
+  }
+
+  /** Unburnt fuel going off in a hot exhaust: one flat crack with a little body under it. */
+  playBackfire(strength = 1): void {
+    this.oneShot((ctx, out) => {
+      const t0 = ctx.currentTime + 0.002;
+      const level = 0.35 + 0.65 * clamp01(strength);
+      this.noiseBurst({ brown: false, at: t0, attack: 0.001, decay: 0.045, gain: 0.3 * level, filterType: 'bandpass', q: 0.8, freq: 1250 + Math.random() * 500, dest: out });
+      this.noiseBurst({ brown: true, at: t0, attack: 0.001, decay: 0.11, gain: 0.5 * level, filterType: 'lowpass', freq: 380, dest: out });
+      this.tone({ type: 'sine', freq: 150, glideTo: 62, glideTime: 0.07, at: t0, attack: 0.001, decay: 0.09, gain: 0.22 * level, dest: out });
+    });
+  }
+
+  /** One of the start lights coming on, or all of them going out. */
+  playRaceLight(go: boolean): void {
+    this.oneShot((ctx, out) => {
+      const t0 = ctx.currentTime + 0.005;
+      this.heldTone({ type: 'square', freq: go ? 987.77 : 493.88, at: t0, hold: go ? 0.42 : 0.14, release: 0.06, gain: 0.05, dest: out });
+      this.tone({ type: 'sine', freq: go ? 1975.53 : 987.77, at: t0, attack: 0.002, decay: go ? 0.5 : 0.16, gain: 0.05, dest: out });
+    });
+  }
+
+  /** Through a gate: a rising pair of notes. Ahead of the best run it is a major third, behind it a flat one. */
+  playRaceGate(ahead: boolean): void {
+    this.oneShot((ctx, out) => {
+      const t0 = ctx.currentTime + 0.005;
+      this.tone({ type: 'triangle', freq: 880, at: t0, attack: 0.002, decay: 0.16, gain: 0.09, dest: out });
+      this.tone({ type: 'triangle', freq: ahead ? 1108.73 : 1046.5, at: t0 + 0.09, attack: 0.002, decay: 0.28, gain: 0.09, dest: out, echo: true });
+    });
+  }
+
+  /** Over the line: a short fanfare on the Portuguese guitar. */
+  playRaceWin(): void {
+    this.oneShot((ctx, out) => {
+      const t0 = ctx.currentTime + 0.01;
+      [392, 493.88, 587.33, 783.99, 987.77, 1174.66].forEach((freq, i) => this.pluck(freq, t0 + i * 0.09, 0.12, 1.5, out, true));
+      this.pluck(1567.98, t0 + 0.62, 0.13, 2.2, out, true);
+    });
+  }
+
   /** Two falling notes: that is that. */
   playBusted(): void {
     this.oneShot((ctx, out) => {

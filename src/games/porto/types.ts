@@ -104,6 +104,8 @@ export interface SandboxHud {
   deal: { kind: 'settle' | 'garage' | 'repair' | 'race'; street: string | null; priceEur: number } | null;
   /** The race on the grid or under way. */
   race: RaceHud | null;
+  /** The vehicle under the player is their own: the workshop will take it in. */
+  ownsRide: boolean;
 }
 
 /** The delivery under way, or the one waiting to be fetched. */

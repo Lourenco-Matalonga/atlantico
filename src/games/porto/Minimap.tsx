@@ -111,7 +111,8 @@ function draw(ctx: CanvasRenderingContext2D, sizePx: number, data: RadarData, ra
     });
     ctx.lineJoin = 'round';
     ctx.lineWidth = 3.2 * (sizePx / 180);
-    ctx.strokeStyle = 'rgba(245, 189, 96, 0.95)';
+    // A racing line is the colour of the gates it leads through.
+    ctx.strokeStyle = data.gates.length > 0 ? 'rgba(53, 242, 255, 0.95)' : 'rgba(245, 189, 96, 0.95)';
     ctx.stroke();
   }
 
@@ -176,6 +177,50 @@ function draw(ctx: CanvasRenderingContext2D, sizePx: number, data: RadarData, ra
     ctx.lineWidth = 3 * unit;
     ctx.strokeStyle = '#f5bd60';
     ctx.stroke();
+  }
+  // Grids to race from: a small flag, only where it is. Gates of the race under way: the next one large and on the rim until it is reached.
+  for (const at of data.grids) {
+    const { x, y, clamped } = clampToRim(view, at, 9 * unit);
+    if (clamped) continue;
+    const size = 5.2 * unit;
+    ctx.fillStyle = '#ff4fd0';
+    ctx.strokeStyle = 'rgba(10, 14, 18, 0.9)';
+    ctx.lineWidth = 1.3;
+    ctx.beginPath();
+    ctx.moveTo(x - size * 0.5, y + size);
+    ctx.lineTo(x - size * 0.5, y - size);
+    ctx.lineTo(x + size, y - size * 0.45);
+    ctx.lineTo(x - size * 0.5, y + size * 0.1);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  }
+  data.gates.forEach((at, i) => {
+    const next = i === 0;
+    const { x, y, clamped } = clampToRim(view, at, 9 * unit);
+    if (clamped && !next) return;
+    const last = i === data.gates.length - 1;
+    const pulse = next ? 0.5 + 0.5 * Math.sin(data.timeS * 6) : 0;
+    ctx.beginPath();
+    ctx.arc(x, y, (next ? 5.4 + pulse * 1.4 : 3.2) * unit, 0, Math.PI * 2);
+    ctx.fillStyle = last ? '#ffe9a8' : next ? '#35f2ff' : 'rgba(255, 79, 208, 0.9)';
+    ctx.strokeStyle = 'rgba(10, 14, 18, 0.9)';
+    ctx.lineWidth = 1.4;
+    ctx.fill();
+    ctx.stroke();
+  });
+  // The tram: a yellow lozenge on its rails.
+  if (data.tram) {
+    const { x, y, clamped } = clampToRim(view, data.tram, 9 * unit);
+    if (!clamped) {
+      ctx.fillStyle = '#f2c230';
+      ctx.strokeStyle = 'rgba(10, 14, 18, 0.9)';
+      ctx.lineWidth = 1.3;
+      ctx.beginPath();
+      ctx.roundRect(x - 4.6 * unit, y - 2.6 * unit, 9.2 * unit, 5.2 * unit, 1.6 * unit);
+      ctx.fill();
+      ctx.stroke();
+    }
   }
   if (data.van) {
     const { x, y } = clampToRim(view, data.van, 9 * unit);

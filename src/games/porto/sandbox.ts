@@ -776,6 +776,7 @@ export class Sandbox {
       repairEur: this.repairEur,
       deal: this.deal(),
       race: this.races.hud(positionOf(this.pose)),
+      ownsRide: this.ownsRide,
     };
   }
 

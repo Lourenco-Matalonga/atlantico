@@ -12,6 +12,7 @@ import {
   fittingPose,
   fovForAspect,
   introPose,
+  speedFov,
   steadyDrone,
   type CameraPose,
   type RigId,
@@ -28,6 +29,7 @@ import { HEISTS } from './heists';
 import type { Holdings } from './economy';
 import { START, findDiscovery, getDistrictName, getPlace } from './landmarks';
 import type { NamedStreet } from './osmTiles';
+import { RACES, formatDelta, formatLap, getRace, type RaceId } from './races';
 import type { RoadSegment } from './roads';
 import { CityStream, nextMapStatus, type StreamBudget } from './osmTileStream';
 import { Pedestrians } from './pedestrians';
@@ -37,6 +39,7 @@ import type { SparkStyle } from './effects';
 import type { GearId, LightingMood, LngLat, Look, MapStatus, OutfitId, PortoHudSnapshot, PortoLandmarkId, PortoPhase, PortoPlaceId, RideCamera, VehicleId } from './types';
 import { clearOfVehicle, getVehicle, type MotorVoice } from './vehicles';
 import { remainder, trailAlong, wayAlong } from './wayfinding';
+import { loadWorkshop, saveWorkshop, type ResprayId, type TunePart, type Workshop } from './workshop';
 import { positionOf, type World } from './world';
 import { WorldScene } from './worldScene';
 
@@ -91,8 +94,13 @@ export interface RadarData {
   job: LngLat | null;
   home: LngLat | null;
   van: LngLat | null;
-  /** The way to the nearest job, along the streets. */
+  /** The way to the nearest job, or to the next gate of a race, along the streets. */
   route: LngLat[] | null;
+  /** Gates of the race under way still to be driven through, the next one first; grids to start from otherwise. */
+  gates: LngLat[];
+  grids: LngLat[];
+  /** The tram, when it is running nearby. */
+  tram: LngLat | null;
   roads: Iterable<RoadSegment>;
   water: Iterable<readonly LngLat[]>;
   timeS: number;
@@ -116,6 +124,8 @@ export interface PortoEngineEvents {
   onVerdict(verdict: PortoVerdict): void;
   /** What the player owns, and how many deliveries they have made, changed: save them. */
   onHoldings(holdings: Holdings): void;
+  /** Parts, paint or a best time changed. Already saved; this is for whoever shows them. */
+  onWorkshop(workshop: Workshop): void;
   onDeliveries(count: number): void;
   /** The browser took the GPU away; the engine must be rebuilt from its session. */
   onContextLost(): void;
@@ -158,6 +168,11 @@ const BUDGETS: Record<ResolvedQuality['tier'], Budget> = {
 const FIRST_TEXTURES = { facades: 128, ground: 128 } as const;
 
 const DISTANCE_CHUNK_M = 200;
+/** A gantry further off than this is not drawn, and a tram's gong further off than this is not heard. */
+const GATE_SEEN_M = 700;
+const TRAM_HEARD_M = 150;
+/** Motors with something to say when the fuel goes in. */
+const LOUD: ReadonlySet<MotorVoice> = new Set<MotorVoice>(['sport', 'bike', 'scooter']);
 const HUD_INTERVAL = 0.1;
 const CITY_INTERVAL = 0.1;
 const STREET_INTERVAL = 0.4;
@@ -291,6 +306,14 @@ export class PortoEngine {
   private cobbledHere = false;
   private squealS = 0;
   private route: LngLat[] | null = null;
+  /** A race the player asked for from the map: armed once the car stands on its grid. */
+  private gridRace: RaceId | null = null;
+  /** The light a race borrowed is given back when it is over. */
+  private moodBefore: LightingMood | null = null;
+  /** Which gear the motor is in, by ear: a shift up cracks in the exhaust. */
+  private gearNow = 0;
+  private wasBoosting = false;
+  private popS = 0;
   private routeTimer = 0;
   /** A mouse click waiting to become a shot. */
   private click: { bearing: number; ageS: number } | null = null;
@@ -330,7 +353,7 @@ export class PortoEngine {
     this.phase = session?.phase ?? 'intro';
     this.camera = session?.camera ?? 'chase';
     this.mood = session?.mood ?? 'golden';
-    this.game = session?.game ?? new Sandbox({ start: createScooter(START.at, START.bearingDeg, START.elevationM), look: options.look, cashEur: options.cashEur, trafficSize: budget.traffic, holdings: options.holdings, deliveries: options.deliveries });
+    this.game = session?.game ?? new Sandbox({ start: createScooter(START.at, START.bearingDeg, START.elevationM), look: options.look, cashEur: options.cashEur, trafficSize: budget.traffic, holdings: options.holdings, deliveries: options.deliveries, workshop: loadWorkshop(), tram: true });
 
     this.reportedDistance = this.game.pose.distanceM;
     this.pose = session?.pose ?? introPose(0);
@@ -575,6 +598,34 @@ export class PortoEngine {
     return this.atTheCounter(() => this.game.repair());
   }
 
+  tune(part: TunePart): boolean {
+    return this.atTheCounter(() => this.game.tune(part));
+  }
+
+  respray(id: ResprayId): boolean {
+    return this.atTheCounter(() => this.game.respray(id));
+  }
+
+  restock(): boolean {
+    return this.atTheCounter(() => this.game.restock());
+  }
+
+  /** To a race's grid, at the wheel, and onto the lights as soon as there is a road under the car. */
+  startRace(id: RaceId): void {
+    const { game } = this;
+    if (!game.mayTravel()) return;
+    if (game.onFoot && !game.summon('scooter')) return;
+    const { start, name, blurb } = getRace(id);
+    game.quitRace();
+    this.gridRace = id;
+    this.goTo(createScooter(start.at, start.bearingDeg, this.dem.sampleElevation(...start.at) ?? game.pose.elevationM), { snap: true, exact: false, street: null, card: { title: name, detail: blurb } });
+  }
+
+  quitRace(): void {
+    this.gridRace = null;
+    this.game.quitRace();
+  }
+
   /** Shopping is done with the city paused behind a sheet: what came of it is seen, heard and saved at once. */
   private atTheCounter(deal: () => boolean): boolean {
     const done = deal();
@@ -750,20 +801,59 @@ export class PortoEngine {
   private showTheWay(): void {
     const { game } = this;
     const { jobs, pose } = game;
-    const target = this.phase === 'ride' && game.wanted.stars === 0 && jobs ? jobs.target : null;
+    const racing = this.phase === 'ride' && game.races.active !== null;
+    const target = this.phase === 'ride' && !racing && game.wanted.stars === 0 && jobs ? jobs.target : null;
     const here = positionOf(pose);
     const height = ([lng, lat]: LngLat): number => this.solid.ground(lng, lat, pose.elevationM) ?? pose.elevationM;
     this.scene.effects.wayfinder.guide = {
       target: target && { at: target, elevationM: this.surfaceAt(target) ?? pose.elevationM, distanceM: metersBetween(here, target) },
-      trail: target && jobs && jobs.done < PAINTED_WAYS ? trailAlong(this.route, here).map((mark) => ({ ...mark, elevationM: height(mark.at) })) : [],
+      // A racing line is always painted: nobody reads a map at that speed.
+      trail: racing || (target && jobs && jobs.done < PAINTED_WAYS) ? trailAlong(this.route, here).map((mark) => ({ ...mark, elevationM: height(mark.at) })) : [],
     };
+    this.showGates();
+  }
+
+  /** The gantries of the race under way, or the rings of the grids nearby. */
+  private showGates(): void {
+    const { game } = this;
+    const { pose, races } = game;
+    const here = positionOf(pose);
+    if (this.phase !== 'ride') {
+      this.scene.effects.gates.show = { gates: [], grids: [] };
+      return;
+    }
+    const level = (at: LngLat, deckM: number | undefined): number => {
+      // A gate on the top deck hangs over the top deck, whichever one the car is on now.
+      const near = deckM ?? pose.elevationM;
+      return rideSurface(at[0], at[1], near, this.surfaceAt(at)) ?? this.solid.ground(at[0], at[1], near) ?? pose.elevationM;
+    };
+    const ahead = races.ahead.slice(0, 2);
+    let from = here;
+    const gates = ahead.flatMap((gate, i) => {
+      if (metersBetween(here, gate.at) > GATE_SEEN_M) return [];
+      const road = this.city.roads.nearest(gate.at, 30)?.segment.bearingDeg;
+      const towards = bearingBetween(from, gate.at);
+      from = gate.at;
+      const bearingDeg = road === undefined ? towards : Math.abs(bearingDelta(road, towards)) > 90 ? road + 180 : road;
+      return [{ at: gate.at, elevationM: level(gate.at, gate.minM !== undefined ? gate.minM + 27 : gate.maxM !== undefined ? 8 : undefined), bearingDeg, finish: races.ahead.length - i === 1 }];
+    });
+    const grids = races.active ? [] : RACES.filter(({ start }) => metersBetween(here, start.at) < GATE_SEEN_M).map(({ start }) => ({ at: start.at, elevationM: level(start.at, undefined) }));
+    this.scene.effects.gates.show = { gates, grids };
   }
 
   /** Along the streets to the delivery in hand, or else to the nearest vault worth opening. Nothing while the police are after the player: then the job is getting away. */
   private routeToJob(): LngLat[] | null {
     const { game } = this;
-    if (this.phase !== 'ride' || game.wanted.stars > 0) return null;
     const here = positionOf(game.pose);
+    // A race goes on with the police in the mirrors: the way to the next gate, and on through the one after it.
+    if (this.phase === 'ride' && game.races.target) {
+      const [next, after] = game.races.ahead;
+      const first = wayAlong(this.city.roads, here, game.pose.elevationM, next!.at, game.pose.bearingDeg);
+      if (!first) return [here, next!.at];
+      const second = after ? wayAlong(this.city.roads, next!.at, game.pose.elevationM, after.at, bearingBetween(here, next!.at)) : null;
+      return [here, ...first, ...(second ?? [])];
+    }
+    if (this.phase !== 'ride' || game.wanted.stars > 0) return null;
     const way = (to: LngLat): LngLat[] | null => {
       const route = wayAlong(this.city.roads, here, game.pose.elevationM, to, game.pose.bearingDeg);
       return route && [here, ...route];
@@ -805,6 +895,9 @@ export class PortoEngine {
       home: game.holdings.home?.at ?? null,
       van: van ? positionOf(van.pose) : null,
       route: this.route,
+      gates: game.races.ahead.map((gate) => gate.at),
+      grids: game.races.active ? [] : RACES.map(({ start }) => start.at),
+      tram: game.tram && game.tramM !== null ? game.tram.pose.at : null,
       roads: this.city.roads.near(at, reach),
       water: this.city.water.outlines(at[0] - east, at[1] - north, at[0] + east, at[1] + north),
       timeS: this.elapsed,
@@ -816,8 +909,11 @@ export class PortoEngine {
     const { brake, steer, boost, handbrake } = this.controls;
     const { pose, onFoot } = this.game;
     const firstPerson = this.isFirstPerson();
-    const wantedFov = fovForAspect(this.host.clientWidth / Math.max(1, this.host.clientHeight), firstPerson);
-    this.fov = cameraDt === 0 ? wantedFov : damp(this.fov, wantedFov, 9, cameraDt);
+    const pushing = riding && !onFoot && boost && pose.hopHeight === 0 && pose.speedMs > 2;
+    const wantedFov = fovForAspect(this.host.clientWidth / Math.max(1, this.host.clientHeight), firstPerson) + (riding && !onFoot && !this.fitting ? speedFov(pose.speedMs, pushing, firstPerson) : 0);
+    // Setts under the tyres: the view takes the weight of the car over them.
+    this.rig.rumble(riding && !onFoot && pose.hopHeight === 0 && this.cobbledHere ? clamp(Math.abs(pose.speedMs) / 22, 0, 1) : 0);
+    this.fov = cameraDt === 0 ? wantedFov : damp(this.fov, wantedFov, wantedFov > this.fov ? 5 : 3, cameraDt);
     const focus: LngLat = riding ? positionOf(pose) : [this.pose.lng, this.pose.lat];
     this.scene.aim(this.pose, this.fov, focus, riding ? pose.elevationM : this.pose.altitudeM, this.elapsed, firstPerson ? { pose, driving: !onFoot } : null);
     this.scene.update(
@@ -857,6 +953,7 @@ export class PortoEngine {
       this.wasAiming = game.aiming;
       this.startBlend(0.24, 0);
     }
+    this.backfire(dt);
     const squeal = this.skidding();
     if (squeal > 0) {
       this.squealS -= dt;
@@ -900,6 +997,40 @@ export class PortoEngine {
     soundEngine.playDiscoveryChime();
     this.events.onDiscover(found);
     this.emitHud();
+  }
+
+  /**
+   * Unburnt fuel in a hot exhaust: a crack and a lick of flame when the boost comes in, and on every shift up under power.
+   * The gears are heard rather than simulated: five of them, spread over what the motor can do.
+   */
+  private backfire(dt: number): void {
+    const { game, controls } = this;
+    const { car, pose } = game;
+    this.popS = Math.max(0, this.popS - dt);
+    if (!car || game.races.holding) {
+      this.gearNow = 0;
+      this.wasBoosting = false;
+      return;
+    }
+    const spec = getVehicle(car.kind);
+    const boosting = controls.boost && pose.speedMs > 2;
+    const gear = Math.min(4, Math.floor((Math.max(0, pose.speedMs) / spec.handling.boostSpeedMs) * 5.4));
+    const shifted = gear > this.gearNow && (controls.throttle > 0.5 || boosting) && gear >= 1;
+    const kicked = boosting && !this.wasBoosting && pose.speedMs > 4;
+    this.gearNow = gear;
+    this.wasBoosting = boosting;
+    // A taxi and a cash van have nothing in their exhausts worth hearing.
+    if ((!shifted && !kicked) || this.popS > 0 || !LOUD.has(spec.voice)) return;
+    this.popS = 0.35;
+    const heading = pose.bearingDeg + pose.slipDeg;
+    const tail = travel(positionOf(pose), heading, -(spec.halfLengthM + 0.12));
+    const strength = kicked ? 1 : 0.6;
+    for (const side of spec.halfWidthM > 0.6 ? [-0.42, 0.42] : [0.16]) {
+      const pipe = travel(tail, heading + 90, side);
+      this.scene.effects.burst('backfire', pipe, pose.elevationM + (spec.open ? 0.42 : 0.3), strength);
+      this.scene.effects.flash(pipe, pose.elevationM + 0.34, '#ff9a4a');
+    }
+    soundEngine.playBackfire(strength);
   }
 
   /** Give what just happened in the game a sight and a sound. */
@@ -977,6 +1108,11 @@ export class PortoEngine {
         break;
       case 'scrape':
         effects.burst('scrape', event.at, event.elevationM + 0.55);
+        // Paint and steel on granite: more of it, and it lights the wall.
+        if (event.against === 'wall') {
+          effects.burst('metal', event.at, event.elevationM + 0.5, 0.45);
+          effects.flash(event.at, event.elevationM + 0.5, '#ffb45a');
+        }
         soundEngine.playScrape();
         break;
       case 'struck':
@@ -1047,6 +1183,63 @@ export class PortoEngine {
       case 'holdings':
         this.events.onHoldings(event.holdings);
         break;
+      case 'workshop':
+        saveWorkshop(event.workshop);
+        this.events.onWorkshop(event.workshop);
+        break;
+      case 'tuned':
+        soundEngine.playCarDoor();
+        soundEngine.playBackfire(0.8);
+        this.events.onNotice({ text: `${event.name} · stage ${event.stage} fitted · -€${event.priceEur.toLocaleString('en-GB')}`, tone: 'good' });
+        break;
+      case 'resprayed':
+        soundEngine.playVaultCrack();
+        this.events.onNotice({ text: `${event.name} · fresh out of the booth · -€${event.priceEur.toLocaleString('en-GB')}`, tone: 'good' });
+        break;
+      case 'restocked':
+        soundEngine.playReload();
+        this.events.onNotice({ text: `Magazines full · -€${event.priceEur.toLocaleString('en-GB')}`, tone: 'good' });
+        break;
+      case 'tramBell':
+        soundEngine.playTramBell(1 - event.distanceM / TRAM_HEARD_M);
+        break;
+      case 'raceArmed': {
+        const { mood, name } = getRace(event.race);
+        if (mood && mood !== this.mood) {
+          this.moodBefore = this.mood;
+          this.setMood(mood);
+        }
+        soundEngine.playRaceLight(false);
+        this.routeTimer = this.streetTimer = 0;
+        this.events.onNotice({ text: `${name} · on the grid`, tone: 'good' });
+        break;
+      }
+      case 'raceGo':
+        soundEngine.playRaceLight(true);
+        break;
+      case 'raceGate': {
+        const { lng, lat, elevationM } = this.game.pose;
+        soundEngine.playRaceGate(event.deltaS === null || event.deltaS <= 0);
+        effects.burst('emp', [lng, lat], elevationM + 1.2, 0.5);
+        this.routeTimer = this.streetTimer = 0;
+        if (event.index < event.total - 1) this.events.onNotice({ text: `${event.name} · ${formatLap(event.splitS)}${event.deltaS === null ? '' : ` (${formatDelta(event.deltaS)})`}`, tone: event.deltaS !== null && event.deltaS > 0 ? 'bad' : 'good' });
+        break;
+      }
+      case 'raceWon': {
+        const { lng, lat, elevationM } = this.game.pose;
+        effects.burst('cash', [lng, lat], elevationM + 1.4);
+        soundEngine.playRaceWin();
+        this.restoreMood();
+        this.route = null;
+        this.events.onNotice({ text: `${event.medal[0]!.toUpperCase()}${event.medal.slice(1)} · ${formatLap(event.timeS)}${event.record ? ' · new best' : ''} · +€${event.prizeEur.toLocaleString('en-GB')}`, tone: 'good' });
+        break;
+      }
+      case 'raceOver':
+        this.restoreMood();
+        this.route = null;
+        this.routeTimer = this.streetTimer = 0;
+        if (event.why !== 'held') this.events.onNotice({ text: event.why === 'timeout' ? 'The marshals have gone home' : 'Race abandoned', tone: 'bad' });
+        break;
       case 'jobPicked':
         soundEngine.playCarDoor();
         this.routeTimer = this.streetTimer = 0;
@@ -1074,6 +1267,11 @@ export class PortoEngine {
         this.startBlend(0.9, 3);
         break;
     }
+  }
+
+  private restoreMood(): void {
+    if (this.moodBefore) this.setMood(this.moodBefore);
+    this.moodBefore = null;
   }
 
   /** Bodywork against something solid: seen, heard and felt. */
@@ -1302,6 +1500,14 @@ export class PortoEngine {
     const card = arriving.card ?? { title: street ?? getDistrictName(lng, lat), detail: street === null ? 'Porto' : getDistrictName(lng, lat) };
     this.card = card;
     this.sayWhere();
+    if (this.gridRace) {
+      // Square to the road the grid is on, nose the way the course goes.
+      const { start } = getRace(this.gridRace);
+      game.nudgeTo({ ...game.pose, bearingDeg: Math.abs(bearingDelta(game.pose.bearingDeg, start.bearingDeg)) > 90 ? game.pose.bearingDeg + 180 : game.pose.bearingDeg });
+      this.rig.snap(game.pose, this.rigId());
+      game.startRace(this.gridRace);
+      this.gridRace = null;
+    }
     // Looked up by name: it may well be where they live.
     game.visit(arriving.street !== null && named ? { at: [lng, lat], street: named.street, detail: card.detail } : null);
   }
