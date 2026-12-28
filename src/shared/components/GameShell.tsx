@@ -7,7 +7,7 @@ import {
   type ReactNode,
 } from 'react';
 import {
-  Bike,
+  CarFront,
   CircleHelp,
   Gauge,
   Keyboard,
@@ -277,8 +277,8 @@ export const DEFAULT_CONTROLS: Record<PlayableGameId, ControlsHelp> = {
 };
 
 const GAME_NAMES: Record<PlayableGameId, string> = {
-  porto: 'Scooter Porto',
-  nazare: 'Surf Nazaré',
+  porto: 'Porto Vice',
+  nazare: 'Giants Nazaré',
 };
 
 function HintList({ hints }: { hints: ControlHint[] }) {
@@ -471,7 +471,7 @@ export function GameShell({
             {other === 'nazare' ? (
               <Waves size={16} strokeWidth={2.3} aria-hidden="true" />
             ) : (
-              <Bike size={16} strokeWidth={2.3} aria-hidden="true" />
+              <CarFront size={16} strokeWidth={2.3} aria-hidden="true" />
             )}
             <span className="pill-btn__value">{GAME_NAMES[other]}</span>
           </button>

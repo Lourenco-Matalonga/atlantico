@@ -1,4 +1,4 @@
-# ATLÂNTICO — Scooter Porto & Surf Nazaré
+# ATLÂNTICO — Porto Vice & Giants Nazaré
 
 Two real-time 3D Portuguese worlds playable directly in the browser on desktop and mobile — zero installs. Porto is the real city, built from open map data as you ride; Nazaré and every sound are generated in code. The only bundled 3D models are the people, made with [MakeHuman](http://www.makehumancommunity.org) (CC0).
 
@@ -8,7 +8,7 @@ Two real-time 3D Portuguese worlds playable directly in the browser on desktop a
 
 ## The Two Games
 
-### 1. Scooter Porto
+### 1. Porto Vice
 An open-world sandbox in the **whole real city of Porto**, from the Foz lighthouse to the Dragão, plus Vila Nova de Gaia and Matosinhos. Glide down from a drone orbit over the Douro, then drive, walk, steal and run from the police:
 - **The real streets, built as you ride:** every OpenStreetMap road, building, park, shop and shoreline within reach is turned into 3D in a background worker and set on true elevation, at true scale. Streets, houses and vehicles are generated: no photos or satellite tiles
 - **Street level first:** worn asphalt with markings and zebras, granite kerbs and pavements, *calçada portuguesa* in the old town, traffic lights that traffic obeys, lamps, trees, shop awnings with their real names, and blue-and-white street signs with the real ones
@@ -25,7 +25,7 @@ An open-world sandbox in the **whole real city of Porto**, from the Foz lighthou
 
 Porto needs a network connection. Data: [OpenFreeMap](https://openfreemap.org) / OpenMapTiles / © OpenStreetMap contributors, [Mapzen terrain tiles](https://registry.opendata.aws/terrain-tiles/) on AWS, and [Nominatim](https://nominatim.org) for exact addresses. Nominatim's [usage policy](https://operations.osmfoundation.org/policies/nominatim/) forbids search-as-you-type, so it is only asked when the player submits a search. `node scripts/build-street-index.mjs` rebuilds the street index.
 
-### 2. Surf Nazaré
+### 2. Giants Nazaré
 Tow in behind a safety jet-ski at **Praia do Norte** beneath the **Fort of São Miguel Arcanjo & Farol da Nazaré** lighthouse and drop down 15 m to 30 m Atlantic canyon walls:
 - **Synchronized ocean shader & physics:** custom GLSL vertex/fragment ocean shader with translucent sunlit emerald crests, curling hollow barrel canopy, and deterministic wave math verified against the shader by automated tests
 - **3 swell sizes & 3 weather moods:** Classic 15 m, Nazaré 22 m, and World-Record 30 m Giant across *Golden*, *Storm*, and *Glassy* conditions

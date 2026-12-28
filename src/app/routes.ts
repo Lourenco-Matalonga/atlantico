@@ -8,8 +8,8 @@ const ROUTE_BY_PATH: ReadonlyMap<string, GameId> = new Map([
 ]);
 
 export const GAME_TITLES: Readonly<Record<PlayableGameId, string>> = {
-  porto: 'Scooter Porto',
-  nazare: 'Surf Nazaré',
+  porto: 'Porto Vice',
+  nazare: 'Giants Nazaré',
 };
 
 /**
@@ -31,6 +31,6 @@ export function hashForRoute(route: GameId): string {
 
 export function titleForRoute(route: GameId): string {
   return route === 'home'
-    ? 'ATLÂNTICO — Porto Scooter & Nazaré Big Wave'
+    ? 'ATLÂNTICO — Porto Vice & Giants Nazaré'
     : `${GAME_TITLES[route]} — ATLÂNTICO`;
 }

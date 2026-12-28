@@ -34,8 +34,8 @@ describe('hashForRoute', () => {
 
 describe('titleForRoute', () => {
   it('names the game first while playing', () => {
-    expect(titleForRoute('porto')).toBe('Scooter Porto — ATLÂNTICO');
-    expect(titleForRoute('nazare')).toBe('Surf Nazaré — ATLÂNTICO');
+    expect(titleForRoute('porto')).toBe('Porto Vice — ATLÂNTICO');
+    expect(titleForRoute('nazare')).toBe('Giants Nazaré — ATLÂNTICO');
     expect(titleForRoute('home')).toContain('ATLÂNTICO');
   });
 });
