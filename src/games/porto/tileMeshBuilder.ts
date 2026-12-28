@@ -6,7 +6,11 @@ import type { MeshData } from './meshSink';
 import type { CityMaterials } from './pbrMaterials';
 import type { SignSheet } from './signPainter';
 import { aspectFor, type SignalJunction } from './signals';
+import { CLUTTER, CLUTTER_ROW } from './streetFurniture';
 import { LAMP_HEADS, LENS_COLORS, SIGNAL_LENSES, type PropKit } from './streetProps';
+
+/** What cafés shade their tables with: cream, Port red, bottle green, navy, mustard. */
+const PARASOLS = ['#efe6d2', '#9c2f2b', '#2f5a45', '#2a3d5c', '#d9a441'].map((color) => new THREE.Color(color));
 
 export interface CityPiece {
   group: THREE.Group;
@@ -177,6 +181,26 @@ export function assembleChunk(chunk: ChunkData & { sheet: SignSheet | null }, ma
     dummy.position.set(posts[i * 4]!, posts[i * 4 + 1]!, posts[i * 4 + 2]!);
     dummy.rotation.y = posts[i * 4 + 3]!;
   }, !lean, true);
+
+  const { clutter } = chunk;
+  const of = (kind: number): number[] => Array.from({ length: clutter.length / CLUTTER_ROW }, (_, i) => i * CLUTTER_ROW).filter((at) => clutter[at + 4] === kind);
+  const put = (rows: readonly number[]) => (dummy: THREE.Object3D, k: number): void => {
+    const at = rows[k]!;
+    dummy.position.set(clutter[at]!, clutter[at + 1]!, clutter[at + 2]!);
+    dummy.rotation.y = clutter[at + 3]!;
+  };
+  const [bollards, bins, boxes, tables, lines] = [of(CLUTTER.bollard), of(CLUTTER.bin), of(CLUTTER.postbox), of(CLUTTER.table), of(CLUTTER.laundry)];
+  piece.instances(kit.bollard, kit.matte, bollards.length, put(bollards), !lean, true);
+  piece.instances(kit.litterBin, kit.metal, bins.length, put(bins), !lean, true);
+  piece.instances(kit.pillarBox, kit.metal, boxes.length, put(boxes), !lean, true);
+  piece.instances(kit.cafeTable, kit.matte, tables.length, put(tables), !lean, true);
+  piece.instances(kit.laundry, kit.matte, lines.length, put(lines), !lean, true);
+  // Every café has its own colour of parasol.
+  const shades = piece.instances(kit.parasol, kit.matte, tables.length, put(tables), !lean, true);
+  if (shades) {
+    tables.forEach((at, k) => shades.setColorAt(k, PARASOLS[Math.floor(clutter[at + 5]! * PARASOLS.length) % PARASOLS.length]!));
+    shades.instanceColor!.needsUpdate = true;
+  }
 
   kit.trees.forEach(({ trunk, crown }, species) => {
     const own: number[] = [];

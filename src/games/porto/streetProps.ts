@@ -2,7 +2,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { halo, paint } from './decals';
-import { GeoBatch } from './geometry';
+import { GeoBatch, ellipsoid } from './geometry';
 import { patched } from './pbrMaterials';
 import type { Aspect } from './signals';
 
@@ -163,6 +163,77 @@ function wroughtIron(): THREE.Texture {
   return texture;
 }
 
+/** A granite bollard, worn round at the top. */
+function bollard(): THREE.BufferGeometry {
+  const b = new GeoBatch();
+  b.cylinder('part', [0.13, 0.16, 0.72], [0, 0.36, 0], '#a9a294', 10);
+  b.cylinder('part', [0.15, 0.15, 0.05], [0, 0.6, 0], '#8f897c', 10);
+  b.add('part', ellipsoid(0.14, 0.1, 0.14, 10), [0, 0.74, 0], '#b4ad9e');
+  return bake(b);
+}
+
+/** The city's green cast-iron litter bin on its post. */
+function litterBin(): THREE.BufferGeometry {
+  const b = new GeoBatch();
+  const GREEN = '#1f4a36';
+  b.cylinder('part', [0.05, 0.07, 0.3], [0, 0.15, 0], '#16221d', 8);
+  b.cylinder('part', [0.24, 0.2, 0.62], [0, 0.6, 0], GREEN, 12);
+  b.cylinder('part', [0.255, 0.255, 0.05], [0, 0.9, 0], '#163a2a', 12);
+  b.cylinder('part', [0.21, 0.21, 0.04], [0, 0.5, 0], '#2c624a', 12);
+  b.add('part', ellipsoid(0.23, 0.09, 0.23, 10), [0, 0.98, 0], GREEN);
+  return bake(b);
+}
+
+/** A red pillar box of the CTT: its slot looks towards +z. */
+function pillarBox(): THREE.BufferGeometry {
+  const b = new GeoBatch();
+  const RED = '#b3231f';
+  b.cylinder('part', [0.24, 0.26, 0.14], [0, 0.07, 0], '#1c1c1e', 12);
+  b.cylinder('part', [0.22, 0.22, 1.05], [0, 0.66, 0], RED, 14);
+  b.cylinder('part', [0.235, 0.235, 0.07], [0, 0.98, 0], '#efe9da', 14);
+  b.cylinder('part', [0.26, 0.24, 0.07], [0, 1.2, 0], '#8f1a17', 14);
+  b.add('part', ellipsoid(0.25, 0.14, 0.25, 12), [0, 1.24, 0], RED);
+  b.box('part', [0.2, 0.035, 0.03], [0, 1.08, 0.215], '#15151a');
+  return bake(b);
+}
+
+/** A round café table with two chairs drawn up to it, across x. */
+function cafeTable(): THREE.BufferGeometry {
+  const b = new GeoBatch();
+  const [STEEL, TOP, CANE] = ['#8f9699', '#d9d4c8', '#b08a55'];
+  b.cylinder('part', [0.36, 0.36, 0.03], [0, 0.74, 0], TOP, 14);
+  b.cylinder('part', [0.03, 0.03, 0.7], [0, 0.38, 0], STEEL, 6);
+  b.cylinder('part', [0.2, 0.22, 0.03], [0, 0.02, 0], STEEL, 10);
+  for (const side of [-1, 1]) {
+    const x = side * 0.68;
+    b.box('part', [0.4, 0.035, 0.4], [x, 0.45, 0], CANE);
+    b.box('part', [0.035, 0.42, 0.38], [x + side * 0.19, 0.68, 0], CANE);
+    for (const dx of [-0.17, 0.17]) for (const dz of [-0.17, 0.17]) b.box('part', [0.03, 0.45, 0.03], [x + dx, 0.225, dz], STEEL);
+  }
+  return bake(b);
+}
+
+/** Its parasol: white, to be dyed whatever the café has chosen. */
+function parasol(): THREE.BufferGeometry {
+  const b = new GeoBatch();
+  b.cylinder('part', [0.022, 0.022, 2.35], [0.32, 1.18, 0.32], '#d8d8d8', 6);
+  b.cylinder('part', [0.06, 1.28, 0.42], [0.32, 2.36, 0.32], '#ffffff', 8);
+  b.cylinder('part', [1.28, 1.28, 0.1], [0.32, 2.12, 0.32], '#f2f2f2', 8);
+  return bake(b);
+}
+
+/** A line of washing hung out beyond a balcony's rail, which stands off the wall towards +z. */
+function laundry(): THREE.BufferGeometry {
+  const b = new GeoBatch();
+  const LINE_Z = 0.74;
+  for (const x of [-0.56, 0.56]) b.box('part', [0.025, 0.025, 0.2], [x, 0.98, LINE_Z - 0.08], IRON);
+  b.box('part', [1.14, 0.012, 0.012], [0, 0.98, LINE_Z], '#d9d9d2');
+  // A sheet, two shirts, a towel and a pair of trousers, each a little out of true.
+  const cloths: [x: number, wide: number, drop: number, color: string][] = [[-0.4, 0.3, 0.78, '#f3efe6'], [-0.1, 0.2, 0.46, '#5f8fc4'], [0.1, 0.17, 0.42, '#c9463d'], [0.3, 0.19, 0.62, '#e8c66a'], [0.49, 0.13, 0.7, '#3d4c66']];
+  cloths.forEach(([x, wide, drop, color], i) => b.add('part', new THREE.BoxGeometry(wide, drop, 0.012), [x, 0.98 - drop / 2, LINE_Z + (i % 2 ? 0.012 : -0.008)], color, [(i % 3) * 0.035 - 0.03, 0, 0]));
+  return bake(b);
+}
+
 /** A length of trunk or branch, thicker at the foot. */
 function limb(b: GeoBatch, from: THREE.Vector3, to: THREE.Vector3, footRadius: number, tipRadius: number, color: string): void {
   const along = to.clone().sub(from);
@@ -319,9 +390,17 @@ export class PropKit {
   readonly balcony: THREE.BufferGeometry;
   readonly balconyRailing = balconyRailing();
   readonly pool = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
+  readonly bollard = bollard();
+  readonly litterBin = litterBin();
+  readonly pillarBox = pillarBox();
+  readonly cafeTable = cafeTable();
+  readonly parasol = parasol();
+  readonly laundry = laundry();
   readonly trees = [tree(false), tree(true)] as const;
 
   readonly metal = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.52, metalness: 0.25 });
+  /** Stone, cane and cloth: nothing that shines. */
+  readonly matte = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.86 });
   readonly glow = new THREE.MeshStandardMaterial({ color: '#e9dcc0', emissive: '#ffb45e', emissiveIntensity: 0, roughness: 0.3 });
   readonly lensLight = new THREE.MeshBasicMaterial();
   /** Blended rather than cut out, so the bars thin out with distance instead of vanishing. */
@@ -363,8 +442,8 @@ export class PropKit {
 
   dispose(): void {
     const { lanternPost: a, lanternGlass: b, avenuePost: c, avenueGlass: d, signalPole: e, signalMast: f, signalArm: g, hangingHead: h, lens, namePost: i, balcony: j, balconyRailing: k, pool, trees } = this;
-    for (const geometry of [a, b, c, d, e, f, g, h, lens, i, j, k, pool, ...trees.flatMap(({ trunk, crown }) => [trunk, crown])]) geometry.dispose();
-    for (const material of [this.metal, this.glow, this.lensLight, this.wrought, this.bark, ...this.leaves, this.poolLight, this.haloLight]) {
+    for (const geometry of [a, b, c, d, e, f, g, h, lens, i, j, k, pool, this.bollard, this.litterBin, this.pillarBox, this.cafeTable, this.parasol, this.laundry, ...trees.flatMap(({ trunk, crown }) => [trunk, crown])]) geometry.dispose();
+    for (const material of [this.metal, this.matte, this.glow, this.lensLight, this.wrought, this.bark, ...this.leaves, this.poolLight, this.haloLight]) {
       if ('map' in material && material.map instanceof THREE.Texture) material.map.dispose();
       material.dispose();
     }
