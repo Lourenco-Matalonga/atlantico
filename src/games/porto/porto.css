@@ -396,6 +396,22 @@ p.porto-hint {
   justify-items: center;
 }
 
+/* Between the readout and the gear there is no room for a sentence on a narrower screen: both go up over them. */
+@media (pointer: fine) and (max-width: 1160px) {
+  .porto-hint {
+    bottom: calc(var(--p-safe-bottom) + 96px);
+    max-width: min(420px, calc(100vw - 440px));
+  }
+
+  .porto-news {
+    max-width: min(420px, calc(100vw - 440px));
+  }
+
+  .porto-news[data-over-hint] {
+    bottom: calc(var(--p-safe-bottom) + 164px);
+  }
+}
+
 /* What the map is waiting for, whenever it is waiting. */
 .porto-mapnote {
   position: absolute;
@@ -2516,6 +2532,8 @@ p.porto-hint {
 @media (pointer: coarse) and (max-height: 480px) {
   .porto-race-tower {
     top: calc(var(--p-safe-top) + 50px);
+    /* Clear of a long street name beside the radar. */
+    left: 56%;
     min-width: 0;
     padding: 6px 12px 7px;
     gap: 2px;
@@ -2554,6 +2572,11 @@ p.porto-hint {
 
   .porto-race-tower__gate strong {
     max-width: 96px;
+  }
+
+  /* The clock has the corner; money and rounds wait under it. */
+  .porto:has(.porto-race-tower) .porto-status {
+    top: calc(var(--p-safe-top) + 190px);
   }
 
   .porto-quarter {

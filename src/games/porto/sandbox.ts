@@ -420,7 +420,10 @@ export class Sandbox {
 
   buyVehicle(kind: VehicleId): boolean {
     if (this.holdings.vehicles.includes(kind)) return true;
-    return this.buy(getVehicle(kind).name, VEHICLE_PRICES[kind].buyEur, { vehicles: [...this.holdings.vehicles, kind] });
+    if (!this.buy(getVehicle(kind).name, VEHICLE_PRICES[kind].buyEur, { vehicles: [...this.holdings.vehicles, kind] })) return false;
+    // Bought at the wheel of one, on trial or for hire: that is the very car they have paid for.
+    if (this.car?.kind === kind) this.mine.set(kind, this.car);
+    return true;
   }
 
   buyOutfit(id: OutfitId): boolean {

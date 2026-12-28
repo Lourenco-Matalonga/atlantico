@@ -115,7 +115,7 @@ function placeholder(): THREE.DataArrayTexture {
   return texture;
 }
 
-const MONUMENT_VERTEX: ShaderPatch['vertex'] = [
+const MONUMENT_VERTEX: NonNullable<ShaderPatch['vertex']> = [
   ['#include <common>', '#include <common>\nvarying vec3 vSpot; varying vec3 vFacing;'],
   ['#include <begin_vertex>', '#include <begin_vertex>\nvSpot = position; vFacing = normal;'],
 ];
@@ -193,7 +193,22 @@ export class CityMaterials {
     this.trim = patched(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.78 }), {
       key: 'porto-trim',
       uniforms: {},
-      vertex: [['#include <color_vertex>', 'vColor = pow(color, vec3(2.2));']],
+      vertex: [...MONUMENT_VERTEX, ['#include <color_vertex>', 'vColor = pow(color, vec3(2.2));']],
+      fragment: [
+        ['#include <common>', `#include <common>\n${NOISE_GLSL}\n${MONUMENT_GLSL}`],
+        [
+          '#include <color_fragment>',
+          /* glsl */ `#include <color_fragment>
+          // Whatever is grey and pale here is dressed stone: speckled close to, stained and walked smooth from further off.
+          float pale = max(vColor.r, max(vColor.g, vColor.b));
+          float stony = smoothstep(0.06, 0.14, pale) * (1.0 - smoothstep(0.22, 0.4, (pale - min(vColor.r, min(vColor.g, vColor.b))) / max(pale, 0.001)));
+          vec2 face = faceOf(vSpot, vFacing);
+          float near = 1.0 - smoothstep(0.012, 0.05, max(fwidth(face.x), fwidth(face.y)));
+          float speck = mix(0.5, softNoise(face * 62.0) * 0.6 + softNoise(face * 27.0) * 0.4, near);
+          float stain = softNoise(face * 1.1) * 0.6 + softNoise(face * 4.3) * 0.4;
+          diffuseColor.rgb *= mix(1.0, mix(0.66, 1.34, speck) * mix(0.68, 1.12, smoothstep(0.2, 0.7, stain)), stony);`,
+        ],
+      ],
     });
     this.surface = this.makeSurface();
     this.paint = this.makePaint();

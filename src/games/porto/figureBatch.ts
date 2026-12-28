@@ -76,6 +76,17 @@ varying float vStyle;
 varying float vHat;
 vec3 figureGlow = vec3(0.0);`;
 
+/**
+ * A thigh in mid-stride pushes through the front of a skirt, which has no folds to give. Bare skin between knee and hip
+ * is weighed as if it were a hand further off than it is, so the cloth over it always wins; where nothing covers it, it shows.
+ */
+const UNDER_CLOTH = /* glsl */ `
+float thigh = region < 0.5 ? smoothstep(0.42, 0.5, position.y) * (1.0 - smoothstep(0.98, 1.06, position.y)) * step(abs(position.x), 0.3) : 0.0;
+if (thigh > 0.0) {
+  vec4 deeper = projectionMatrix * vec4(mvPosition.xyz * (1.0 + 0.09 * thigh / max(length(mvPosition.xyz), 0.2)), 1.0);
+  gl_Position.z = deeper.z / deeper.w * gl_Position.w;
+}`;
+
 /** Dyed cloth is painted grey with its plain tone at one half: sRGB 0.5 is 0.214 once it is light. */
 const DYE_MAP = /* glsl */ `
 if (vHat > 0.0) discard;
@@ -148,6 +159,7 @@ export class FigureBatch {
         ['#include <skinbase_vertex>', 'mat4 figureBone = posed();'],
         ['#include <skinnormal_vertex>', 'objectNormal = mat3(figureBone) * objectNormal;'],
         ['#include <skinning_vertex>', `transformed = (figureBone * vec4(transformed, 1.0)).xyz;\n${DYE_CHOICE}`],
+        ['#include <project_vertex>', `#include <project_vertex>\n${UNDER_CLOTH}`],
       ],
       fragment: [
         ['#include <common>', `#include <common>\n${DYE_FRAGMENT}`],

@@ -231,6 +231,25 @@ describe('the sea wall in the city', () => {
     expect(count(chunk.trim)).toBeGreaterThan(count(bare.trim) + chunk.solids.length * 20);
   });
 
+  it('walls the quay where land meets open water, facing the water, on a narrow mole as on a broad bank', () => {
+    const moleM = 4;
+    // The way round the map's own tiles draw their water: clockwise, seen from above.
+    const sea = (...corners: Parameters<typeof ring>): LngLat[] => ring(...corners).reverse();
+    const mole: CityTile = { ...emptyTile(), water: [{ rings: [sea(x0 - 400, z0 - 400, x0, z0 + 600)], open: true }, { rings: [sea(x0 + moleM, z0 - 400, x0 + 400, z0 + 600)], open: true }] };
+    const { trim } = buildChunk(prepareTile(toLocalTile(ID, mole)), cx, cz, FLAT, profiles, { cells: 64, coverSize: 256 });
+    const facing = (east: number, x: number): number => {
+      let found = 0;
+      const { position, normal } = trim!;
+      // Three floats of place and four bytes of normal a vertex.
+      for (let v = 0; v < position.length / 3; v += 1) if (Math.sign(normal[v * 4]!) === east && normal[v * 4 + 1] === 0 && Math.abs(position[v * 3]! - x) < 0.5) found += 1;
+      return found;
+    };
+    expect(facing(-1, x0)).toBeGreaterThan(40);
+    expect(facing(1, x0 + moleM)).toBeGreaterThan(40);
+    expect(facing(1, x0)).toBe(0);
+    expect(facing(-1, x0 + moleM)).toBe(0);
+  });
+
   it('gives the map its outlines in degrees, counter-clockwise', () => {
     const local = seaWallPieces(tile, { x0: 0, z0: 0, x1: tile.widthM, z1: tile.depthM });
     expect(chunk.solids.length).toBe(local.length);

@@ -230,6 +230,9 @@ function distantGround(sink: MeshSink, part: Rect, whole: Rect, height: Ground, 
   for (let j = 0; j < cells; j += 1) for (let i = 0; i < cells; i += 1) sink.quad(at(i, j), at(i, j + 1), at(i + 1, j + 1), at(i + 1, j));
 }
 
+/** How far behind the water's edge to look for what the bank is made of. */
+const INLAND_M = [5, 2.5, 1.5] as const;
+
 /** Quay walls where the city meets the river, sloping banks where nature does. */
 function buildShore(tile: LocalTile, rect: Rect, height: Ground, cover: CoverageMap, trim: MeshSink): void {
   const STONE = rgb('#8f8878');
@@ -239,21 +242,22 @@ function buildShore(tile: LocalTile, rect: Rect, height: Ground, cover: Coverage
   for (const { rings, open } of tile.water) {
     if (!open || !overlaps(boundsOf(rings[0]!), rect)) continue;
     for (const ring of rings) {
-      ring.forEach((a, i) => {
-        const b = ring[(i + 1) % ring.length]!;
+      // Outlines run with the water on their right, seen from above: walked backwards it is on the left, and so looks the wall.
+      ring.forEach((b, i) => {
+        const a = ring[(i + 1) % ring.length]!;
         const length = Math.hypot(b[0] - a[0], b[1] - a[1]);
         const pieces = Math.max(1, Math.ceil(length / 6));
         if (length < 0.05) return;
-        // Water lies on the left of the ring, so the wall looks left.
         const [nx, nz] = [(b[1] - a[1]) / length, -(b[0] - a[0]) / length];
         for (let k = 0; k < pieces; k += 1) {
           const p: Point = [a[0] + ((b[0] - a[0]) * k) / pieces, a[1] + ((b[1] - a[1]) * k) / pieces];
           const q: Point = [a[0] + ((b[0] - a[0]) * (k + 1)) / pieces, a[1] + ((b[1] - a[1]) * (k + 1)) / pieces];
           const mid: Point = [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2];
           if (!inRect(rect, mid)) continue;
-          const land: Point = [mid[0] - nx * 5, mid[1] - nz * 5];
+          // On a mole five metres in may be the water on its other side: look nearer then.
+          const land = INLAND_M.map((inM): Point => [mid[0] - nx * inM, mid[1] - nz * inM]).find((at) => cover.sample(at, COVER.water) <= 0.5);
           // Two pieces of one river share this edge.
-          if (cover.sample(land, COVER.water) > 0.5) continue;
+          if (!land) continue;
           const soft = cover.sample(land, COVER.sand) > 0.4 ? SAND : cover.sample(land, COVER.grass) > 0.6 ? EARTH : null;
           const lean = soft ? 7 : 0;
           const top = (at: Point): number => height.at(at[0], at[1]) + (soft ? 0.02 : 0.16);

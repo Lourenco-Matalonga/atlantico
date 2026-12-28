@@ -7,6 +7,7 @@ import * as THREE from 'three';
 import { sign } from './decals';
 import { GeoBatch, loft } from './geometry';
 import { METERS_PER_DEG_LAT, METERS_PER_DEG_LNG } from './geoPhysics';
+import { patched } from './pbrMaterials';
 import { TRAM_BODY, type TramLine } from './tram';
 import type { LngLat } from './types';
 
@@ -238,10 +239,26 @@ export function railSpanGeometry(line: TramLine, fromM: number, toM: number, gro
   return { origin, rails, grooves, wire };
 }
 
+/** A line is drawn a pixel wide however far off it is, and a wire is not: past the end of the street it has thinned to nothing. */
+function contactWire(): THREE.LineBasicMaterial {
+  return patched(new THREE.LineBasicMaterial({ color: '#1d1f21', transparent: true, opacity: 0.75, depthWrite: false }), {
+    key: 'porto-wire',
+    uniforms: {},
+    vertex: [
+      ['#include <common>', '#include <common>\nvarying float vAway;'],
+      ['#include <project_vertex>', '#include <project_vertex>\nvAway = -mvPosition.z;'],
+    ],
+    fragment: [
+      ['#include <common>', '#include <common>\nvarying float vAway;'],
+      ['#include <color_fragment>', '#include <color_fragment>\ndiffuseColor.a *= min(1.0, 16.0 / max(vAway, 1.0)) * (1.0 - smoothstep(70.0, 170.0, vAway));'],
+    ],
+  });
+}
+
 export class Rails {
   private readonly head = new THREE.MeshStandardMaterial({ color: '#a9afb4', roughness: 0.3, metalness: 0.92, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
   private readonly groove = new THREE.MeshStandardMaterial({ color: '#1e1f20', roughness: 0.9, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
-  private readonly wire = new THREE.LineBasicMaterial({ color: '#1d1f21', transparent: true, opacity: 0.75 });
+  private readonly wire = contactWire();
   private readonly spans: (RailSpan | null)[];
   private readonly marks: readonly (readonly [number, number])[];
   private turn = 0;

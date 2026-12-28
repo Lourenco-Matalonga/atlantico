@@ -363,6 +363,20 @@ describe('the workshop', () => {
     expect(hirer.cashEur).toBe(50_000);
   });
 
+  it('takes a car bought from behind its own wheel for the player’s own, there and then', () => {
+    const game = new Sandbox({ start: createScooter(HOME, 0, 50), look: DEFAULT_LOOK, cashEur: 100_000, trafficSize: 0 });
+    game.summon('taxi');
+    const tried = game.car;
+    expect(game.buyVehicle('taxi')).toBe(true);
+    expect(game.car).toBe(tried);
+    expect(game.ownsRide).toBe(true);
+    expect(game.tune('brakes')).toBe(true);
+    // Called again later it is this one, not another.
+    game.summon('scooter');
+    game.summon('taxi');
+    expect(game.car).toBe(tried);
+  });
+
   it('resprays the same car, dents and all, as a new one to look at, and remembers the colour', () => {
     const game = owner(10_000);
     const before = game.car!;
