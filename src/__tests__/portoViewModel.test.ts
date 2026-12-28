@@ -212,12 +212,12 @@ describe('the hands themselves', () => {
       expect(reach(cloth!).min.x).toBeLessThan(-0.2);
       expect(reach(cloth!).max.x).toBeGreaterThan(0.1);
       expect(reach(cloth!).max.z).toBeGreaterThan(0.25);
-      // The sleeve is the colour of the top: its vertices carry it.
+      // The sleeve is the colour of the top, bar the darker cuff: its vertices carry it.
       const colors = cloth!.geometry.getAttribute('color');
       const wanted = new THREE.Color('#224488');
       let matching = 0;
       for (let i = 0; i < colors.count; i += 1) if (Math.abs(colors.getX(i) - wanted.r) + Math.abs(colors.getY(i) - wanted.g) + Math.abs(colors.getZ(i) - wanted.b) < 1e-4) matching += 1;
-      expect(matching / colors.count).toBeGreaterThan(0.7);
+      expect(matching / colors.count).toBeGreaterThan(0.6);
       // Close to the lens, it takes shade and casts none.
       for (const mesh of [...named(model, 'skin'), ...named(model, 'steel')]) expect(mesh.castShadow).toBe(false);
       model.dispose();
