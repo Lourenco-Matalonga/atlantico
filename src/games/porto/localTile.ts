@@ -40,7 +40,7 @@ export interface LocalTile {
   depthM: number;
   houses: LocalHouse[];
   streets: LocalStreet[];
-  paths: { points: Point[]; halfM: number; old: boolean }[];
+  paths: { points: Point[]; halfM: number; old: boolean; steps: boolean }[];
   plazas: Point[][][];
   water: { rings: Point[][]; open: boolean }[];
   greens: { kind: GreenKind; rings: Point[][] }[];
@@ -120,7 +120,7 @@ export function toLocalTile(id: TileId, tile: CityTile, groundM?: (lng: number, 
     depthM,
     houses: tile.buildings.map((source) => ({ rings: source.rings.map((ring) => ring.map(local)), center: local(source.center), deckM: deckOver(source.rings[0]!), source })),
     streets,
-    paths: tile.paths.map(({ path, widthM: width }) => ({ points: path.map(local), halfM: width / 2, old: isOldTown(path[0]!) })),
+    paths: tile.paths.map(({ path, widthM: width, steps }) => ({ points: path.map(local), halfM: width / 2, old: isOldTown(path[0]!), steps })),
     plazas: tile.plazas.map((rings) => rings.map((ring) => ring.map(local))),
     water: tile.water.map(({ rings, open }) => ({ rings: rings.map((ring) => ring.map(local)), open })),
     greens: tile.greens.map(({ kind, rings }) => ({ kind, rings: rings.map((ring) => ring.map(local)) })),

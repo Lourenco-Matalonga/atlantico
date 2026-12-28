@@ -823,7 +823,7 @@ describe('streets on a hillside', () => {
 
   it('take the lanes and steps of people on foot down with them', () => {
     const road = street([[-40, 100], [240, 100]], 3);
-    const lines = levelled({ streets: [road], paths: [{ points: [[103, 101], [103, 240]], halfM: 2.75, old: true }] });
+    const lines = levelled({ streets: [road], paths: [{ points: [[103, 101], [103, 240]], halfM: 2.75, old: true, steps: false }] });
     const ground = gradeGround(lines, gradeStreets(lines, hillside, { x0: -500, z0: -500, x1: 700, z1: 700 }), rect, 160, hillside);
     for (let z = 100; z < 180; z += 3) {
       expect(Math.abs(ground.at(103, z + 3) - ground.at(103, z)) / 3).toBeLessThan(0.2);

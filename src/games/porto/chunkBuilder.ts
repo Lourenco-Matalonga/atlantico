@@ -9,6 +9,7 @@ import { BLOCKS, CHUNKS, boundsOf, bridgeCeiling, bridgeFloor, inRect, levelled,
 import { MeshSink, buffersOf, rgb, type MeshData } from './meshSink';
 import { seedAt } from './osmTiles';
 import type { SignalJunction } from './signals';
+import { buildStairs } from './stairs';
 import { StreetField, alongArm, buildPaint, buildSurface, buildTerrain, fieldFor, findJunctions, rankOf, walkLine, type Arm, type Junction } from './streetSurface';
 import { SIDEWALK_LIFT_M, gridBuffers, type SurfaceGrid } from './surfaceMap';
 import type { Solid } from './walls';
@@ -112,6 +113,7 @@ export function buildChunk(tile: PreparedTile, cx: number, cz: number, natural: 
   // A hero building is modelled by hand: its plot keeps its walls for whoever runs into them, and gets no generic façade.
   for (const house of houses) if (!isHeroPlot(house.source.center, house.source.areaM2)) buildHouse(house, context, sinks);
   buildShore(tile, rect, height, cover, sinks.trim);
+  buildStairs(tile.paths, rect, height, sinks.trim);
 
   const furniture = furnish(tile, rect, field, height, cover, sinks.signs);
   const { paint, zebras } = buildPaint(tile, tile.junctions, rect, height);
