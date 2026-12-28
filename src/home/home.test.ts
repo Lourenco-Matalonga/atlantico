@@ -23,7 +23,7 @@ describe('homepage', () => {
 
   it('says what is in them', () => {
     const lines = text(page()).split('\n');
-    for (const pill of ['Whole Real Porto to Ocean', '6 Vehicles, Races & Heists', '30m Canyon A-Frame', '3-Board Quiver & WSL Heat']) expect(lines).toContain(pill);
+    for (const pill of ['Whole Real Porto to Ocean', '6 Vehicles, Races & Heists', '30m Canyon A-Frame', '3-Board Quiver & 3-Wave Heat']) expect(lines).toContain(pill);
   });
 
   it('gives each card one button and a labelled heading', () => {

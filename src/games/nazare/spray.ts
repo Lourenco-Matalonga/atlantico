@@ -60,7 +60,7 @@ void main() {
 
   vec2 flight = (viewMatrix * vec4(motion, 0.0)).xy;
   // Mist is drawn out along its flight too, if less than a drop: thrown water has a direction.
-  float streak = min(length(flight) * mix(0.05, 0.036, look.w), radius * mix(2.0, 4.5, look.w));
+  float streak = min(length(flight) * mix(0.04, 0.036, look.w), radius * mix(1.35, 4.2, look.w));
   vec2 along = safeUnit(flight);
   vec2 across = vec2(along.y, -along.x);
   vec2 reach = across * corner.x * radius + along * corner.y * (radius + streak);
@@ -656,7 +656,7 @@ export class BoardTrail {
       const length = Math.hypot(tx, tz) || 1;
       const half = this.beam * (0.2 + point.age * (0.38 + 0.78 * point.power) * (this.beam > 1 ? 0.6 : 1));
       const alpha = Math.min(0.26 + point.power, 1) * (1 - point.age / TRAIL_SECONDS) ** 1.45 * Math.min(i / 3, (n - 1 - i) / 5, 1);
-      for (const side of [-1, 1]) {
+      for (let side = -1; side <= 1; side += 2) {
         const k = i * 6 + (side > 0 ? 3 : 0);
         const px = point.x - (tz / length) * half * side;
         const pz = point.z + (tx / length) * half * side;

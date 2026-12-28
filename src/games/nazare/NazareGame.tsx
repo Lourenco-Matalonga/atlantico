@@ -436,8 +436,9 @@ export function NazareGame(props: GameComponentProps) {
   const coached = progress.nazare.wavesRidden < COACHED_WAVES && hud.phase === 'drop' && !cue;
   const showPocketCue = riding && (hud.danger || hud.inBarrel || hud.drive > 0.1 || hud.bar.foamTo - hud.bar.foamFrom > 0.04);
   const heat = useMemo(() => viewHeat(save.heat), [save.heat]);
+  const shownHeat = !card && heat.over ? viewHeat([]) : heat;
   /** The one being ridden, or once it is in the book the one just ridden. */
-  const waveOfHeat = card ? heat.waves.length : (heat.next ?? 1);
+  const waveOfHeat = card ? shownHeat.waves.length : (shownHeat.next ?? 1);
   const weatherIcon =
     hud.weather === 'golden' ? <Sunset size={13} /> : hud.weather === 'storm' ? <CloudLightning size={13} /> : <Sun size={13} />;
 
@@ -499,7 +500,7 @@ export function NazareGame(props: GameComponentProps) {
           <span>
             Heat {waveOfHeat}/{HEAT_WAVES}
           </span>
-          {heat.waves.length > 0 && <b>{heat.total.toFixed(2)}</b>}
+          {shownHeat.waves.length > 0 && <b>{shownHeat.total.toFixed(2)}</b>}
         </div>
       </aside>
 
@@ -576,21 +577,21 @@ export function NazareGame(props: GameComponentProps) {
         </div>
       )}
 
-      {hud.buoy && !moment && <BuoyCall report={hud.buoy} />}
+      {!drawerOpen && hud.buoy && !moment && <BuoyCall report={hud.buoy} />}
 
-      {cue && (
+      {!drawerOpen && cue && (
         <p key={cue.text} className="nz-alert" data-tone={cue.tone} role="status">
           {cue.turn === 'left' && <ArrowLeft size={20} strokeWidth={2.8} aria-label="left" />}
           {cue.text}
           {cue.turn === 'right' && <ArrowRight size={20} strokeWidth={2.8} aria-label="right" />}
         </p>
       )}
-      {towing && touch && !moment && progress.nazare.wavesRidden < COACHED_WAVES && (
+      {!drawerOpen && towing && touch && !moment && progress.nazare.wavesRidden < COACHED_WAVES && (
         <p className="nz-alert" data-tone="hint">
           Push the stick ← or → to pick your side
         </p>
       )}
-      {coached && (
+      {!drawerOpen && coached && (
         <p className="nz-alert" data-tone="hint">
           {firstSteps(hud.direction)}
         </p>

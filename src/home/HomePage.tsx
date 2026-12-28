@@ -54,7 +54,7 @@ const FEATURES: Record<PlayableGameId, CardFeature[]> = {
   ],
   nazare: [
     { icon: <Waves {...ICON} />, label: '30m Canyon A-Frame' },
-    { icon: <Trophy {...ICON} />, label: '3-Board Quiver & WSL Heat' },
+    { icon: <Trophy {...ICON} />, label: '3-Board Quiver & 3-Wave Heat' },
   ],
 };
 

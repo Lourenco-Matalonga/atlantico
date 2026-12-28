@@ -194,8 +194,8 @@ vec3 applyHaze(vec3 color, vec3 toPoint) {
   float flatLen = length(flatDir);
   vec3 horiz = flatLen > 0.001 ? flatDir / flatLen : vec3(0.0, 0.0, 1.0);
   vec3 hazeColor = skyGradient(horiz);
-  // Under a closed sky a far headland dissolves into the cloud behind it, not into a paler band of its own.
-  hazeColor = mix(hazeColor, mix(uCloudDark, uCloudLight, 0.6), uCloud * uCloud * exp(-0.1 / (max(dir.y, 0.0) + 0.012)));
+  // Under a closed sky a far headland dissolves into the dark storm deck behind it, not into a paler band of its own.
+  hazeColor = mix(hazeColor, mix(uCloudDark, uCloudLight, 0.24), uCloud * uCloud * exp(-0.1 / (max(dir.y, 0.0) + 0.012)));
   color = mix(color, hazeColor, 1.0 - exp(-k * k * 1.6 - k * 0.12));
   if (uUnder < 0.001) return color;
   // Below the surface: a dark green room that brightens toward the silver ceiling, with ~6 m of sight.

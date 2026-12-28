@@ -42,11 +42,12 @@ void main() {
   float thrown = lipThrow(x);
   float arc = position.y;
 
-  // A ragged leading edge: fingers of water reach ahead of the curtain, and no two the same length.
+  // A ragged leading edge: fingers of water reach ahead of the curtain, clamped so they never hook past s=1 into a sharp shard.
   float ragged = calm(vec2(x * 0.021, uTime * 0.02)).r;
   float finger = calm(vec2(x * 0.083 + 0.4, uTime * 0.05)).r;
   float shred = calm(vec2(x * 0.13 + 0.1, uTime * 0.09)).r;
-  float hung = 0.78 + 0.16 * ragged + 0.4 * (finger - 0.5) + 0.24 * (shred - 0.5);
+  float reach = smoothstep(0.35, 0.85, thrown);
+  float hung = min(1.0, 0.78 + 0.14 * ragged + (0.28 * (finger - 0.5) + 0.18 * (shred - 0.5)) * reach);
   // The sheet falls steeply at the end: with the throw all but complete its edge is still metres up. Only
   // where it is really in the water does it hang to its full length.
   float hangs = lipHeightAt(x, 1.0) - waveHeight(x, waveCrestZ(x) - lipOut(x, 1.0));
