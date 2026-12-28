@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { WATER_LEVEL_M } from '../games/porto/demLoader';
 import { METERS_PER_DEG_LAT, METERS_PER_DEG_LNG, metersBetween } from '../games/porto/geoPhysics';
 import { HERO_SITES } from '../games/porto/heroSites';
-import { FLOCKS, SCENERY_ORIGIN, SURF_M, Scenery, cypress, gull, gullAt, olive, palm, pine, plantings, rabelo, surfGeometry, surfRuns, terrace } from '../games/porto/scenery';
+import { FLOCKS, SCENERY_ORIGIN, SURF_M, Scenery, TERRACE, cypress, gull, gullAt, olive, palm, pine, plantings, rabelo, surfGeometry, surfRuns, terrace } from '../games/porto/scenery';
 import { BERTHS, COAST, HILLSIDE, LODGE_SIGNS, PALMS } from '../games/porto/sceneryData';
 import type { LngLat } from '../games/porto/types';
 
@@ -71,15 +71,26 @@ describe('where the scenery stands', () => {
   });
 
   it('keeps the hill of Gaia to slopes a wall can hold', () => {
-    expect(HILLSIDE.length).toBeGreaterThan(100);
-    for (const [lng, lat, heightM, downhillDeg, slope] of HILLSIDE) {
-      expect(lat).toBeLessThan(41.1395);
-      expect(lng).toBeGreaterThan(-8.625);
+    expect(HILLSIDE.length).toBeGreaterThan(900);
+    for (const [lng, lat, heightM, downhillDeg, slope, roomM] of HILLSIDE) {
+      expect(lat).toBeLessThan(41.1396);
+      expect(lat).toBeGreaterThan(41.133);
+      expect(lng).toBeGreaterThan(-8.627);
+      expect(lng).toBeLessThan(-8.602);
       expect(heightM).toBeGreaterThan(3);
       expect(downhillDeg).toBeGreaterThanOrEqual(0);
-      expect(downhillDeg).toBeLessThan(360);
-      expect(slope).toBeLessThanOrEqual(0.45);
+      expect(downhillDeg).toBeLessThanOrEqual(360);
+      expect(slope).toBeLessThanOrEqual(0.55);
+      // Clear of every wall and kerb by a trunk's width at least.
+      expect(roomM).toBeGreaterThanOrEqual(3);
+      expect(roomM).toBeLessThanOrEqual(12);
     }
+  });
+
+  it('dresses the whole hill, not a corner of it: no stretch of the bank a hundred and fifty metres wide is left bare', () => {
+    for (let lng = -8.6225; lng < -8.606; lng += 0.0018) expect(HILLSIDE.filter((spot) => spot[0] >= lng && spot[0] < lng + 0.0018).length).toBeGreaterThan(12);
+    // No two spots share a patch of ground.
+    HILLSIDE.forEach((a, i) => HILLSIDE.slice(i + 1, i + 60).forEach((b) => expect(metersBetween([a[0], a[1]], [b[0], b[1]])).toBeGreaterThan(8)));
   });
 });
 
@@ -93,10 +104,18 @@ describe('what is planted', () => {
   it('is a palm for every place a palm is due, and terraces, pines, cypresses and olives on the hill', () => {
     const count = (kind: string): number => planted.filter((plant) => plant.kind === kind).length;
     expect(count('palm')).toBe(PALMS.length);
-    expect(count('terrace')).toBeGreaterThan(15);
-    expect(count('pine')).toBeGreaterThan(40);
-    expect(count('cypress')).toBeGreaterThan(20);
-    expect(count('olive')).toBeGreaterThan(40);
+    expect(count('terrace')).toBeGreaterThan(120);
+    expect(count('pine')).toBeGreaterThan(250);
+    expect(count('cypress')).toBeGreaterThan(120);
+    expect(count('olive')).toBeGreaterThan(250);
+  });
+
+  it('stays within what a phone can draw: the hill is a few hundred thousand triangles at most, all of it', () => {
+    const triangles = (geometry: THREE.BufferGeometry): number => (geometry.index ? geometry.index.count : geometry.getAttribute('position').count) / 3;
+    const each = { pine: triangles(pine()), cypress: triangles(cypress()), olive: triangles(olive()), palm: triangles(palm()), terrace: triangles(terrace()) };
+    const total = planted.reduce((sum, { kind }) => sum + each[kind], 0);
+    expect(total).toBeLessThan(380_000);
+    for (const count of Object.values(each)) expect(count).toBeLessThanOrEqual(360);
   });
 
   it('turns every terrace to look down its own hill, and only builds one where the hill is steep enough to need it', () => {
@@ -104,7 +123,10 @@ describe('what is planted', () => {
       const spot = HILLSIDE.find(([lng, lat]) => lng === plant.at[0] && lat === plant.at[1]);
       expect(spot).toBeDefined();
       expect(plant.bearingDeg).toBe(spot![3]);
-      expect(spot![4]).toBeGreaterThanOrEqual(0.1);
+      expect(spot![4]).toBeGreaterThanOrEqual(TERRACE.gentlest);
+      expect(spot![4]).toBeLessThanOrEqual(TERRACE.steepest);
+      // Its walls stand clear of every house and street.
+      expect(spot![5]).toBeGreaterThanOrEqual(TERRACE.roomM);
     }
   });
 
@@ -215,6 +237,24 @@ describe('the surf', () => {
       }
       expect(geometry.getAttribute('shore').count).toBe(position.count);
       expect(geometry.index!.count).toBe((run.shore.length - 1) * (across - 1) * 6);
+    }
+  });
+
+  it('knows how far each stretch is from the end of its run: nothing at the ends, most in the middle', () => {
+    for (const run of runs) {
+      const geometry = surfGeometry(run);
+      const [uv, shore] = [geometry.getAttribute('uv'), geometry.getAttribute('shore')];
+      const length = uv.getX(uv.count - 1);
+      expect(shore.getY(0)).toBe(0);
+      expect(shore.getY(shore.count - 1)).toBeCloseTo(0, 3);
+      let most = 0;
+      for (let i = 0; i < shore.count; i += 1) {
+        expect(shore.getY(i)).toBeCloseTo(Math.min(uv.getX(i), length - uv.getX(i)), 3);
+        expect([0, 1]).toContain(shore.getX(i));
+        most = Math.max(most, shore.getY(i));
+      }
+      expect(most).toBeGreaterThan(0);
+      expect(most).toBeLessThanOrEqual(length / 2 + 1e-3);
     }
   });
 });

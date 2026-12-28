@@ -24,6 +24,21 @@ export function eyeOf({ lng, lat, altitudeM, distanceM, pitch, bearing }: Camera
   return { at: travel([lng, lat], bearing, -distanceM * Math.sin(pitch * DEG)), altitudeM: altitudeM + distanceM * Math.cos(pitch * DEG) };
 }
 
+/** An eye keeps at least this far above the ground beneath it. */
+export const EYE_CLEARANCE_M = 1.1;
+
+/**
+ * The same view from above the ground: a pose whose eye would be under a hill is lifted, target and all, until it clears it.
+ * A flight from the river to a street up on the ridge would otherwise pass through the hillside between them.
+ * @param groundAt terrain height, or null where it is not known
+ */
+export function clearOfGround(pose: CameraPose, groundAt: (at: LngLat) => number | null): CameraPose {
+  const eye = eyeOf(pose);
+  const ground = groundAt(eye.at);
+  if (ground === null || eye.altitudeM >= ground + EYE_CLEARANCE_M) return pose;
+  return { ...pose, altitudeM: pose.altitudeM + ground + EYE_CLEARANCE_M - eye.altitudeM };
+}
+
 /** Portrait phones need a wider vertical field to see the same street, and eyes a wider one than a lens. */
 export function fovForAspect(aspect: number, firstPerson = false): number {
   const lens = aspect >= 1.2 ? 52 : clamp(52 + (1.2 - aspect) * 22, 52, 68);
@@ -114,7 +129,6 @@ const SHOULDER_HEIGHT_M = 1.52;
 
 /** Furthest the chase camera stretches past its normal reach in the fastest vehicles. */
 const OVERSPEED = 1.5;
-const EYE_CLEARANCE_M = 1.1;
 const CLOSEST_EYE_M = 3.4;
 const CLOSEST_ON_FOOT_M = 1.9;
 const TARGET_HEIGHT_M = 1.25;

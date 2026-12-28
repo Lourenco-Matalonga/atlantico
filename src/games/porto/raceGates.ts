@@ -102,8 +102,9 @@ export class RaceGates {
       this.group.add(group);
       return { group, glow, veil, banner: flagMesh };
     });
-    const ring = new THREE.RingGeometry(3.6, 4.1, 64).rotateX(-Math.PI / 2);
-    const inner = new THREE.RingGeometry(2.2, 2.36, 48).rotateX(-Math.PI / 2);
+    // Two fine lines let into the road, not a painted band: it marks the spot without shouting over the street.
+    const ring = new THREE.RingGeometry(3.9, 4.1, 72).rotateX(-Math.PI / 2);
+    const inner = new THREE.RingGeometry(2.24, 2.34, 48).rotateX(-Math.PI / 2);
     this.owned.push(ring, inner);
     this.grids = Array.from({ length: MAX_GRIDS }, () => {
       const group = new THREE.Group();
@@ -142,7 +143,7 @@ export class RaceGates {
       group.visible = grid !== undefined;
       if (!grid) return;
       group.position.copy(place(grid.at, grid.elevationM + 0.07));
-      ring.opacity = 0.55 + 0.35 * Math.sin(this.time * 2.6 + i);
+      ring.opacity = 0.42 + 0.26 * Math.sin(this.time * 2.6 + i);
     });
   }
 

@@ -172,6 +172,7 @@ export class VehicleFactory {
       policia: lettering('POLÍCIA', '#ffffff', '#1546a8'),
       policiaHood: lettering('POLÍCIA', '#1546a8', '#f4f6f8'),
       banco: lettering('BANCO DO DOURO', '#f0c65a', '#2f4038', "800 56px Georgia, 'Times New Roman', serif"),
+      plate: lettering('48 · PV · 22', '#17181b', '#f7f7f2', "800 92px 'Plus Jakarta Sans', Arial, sans-serif"),
     };
   }
 
@@ -619,10 +620,12 @@ function arches(b: GeoBatch, halfWidth: number, radius: number, y: number, axles
   }
 }
 
+/** Portuguese plates front and rear: white, the blue band of the Union at the reader's left, two letters between two pairs of figures. */
 function plates(b: GeoBatch, front: number, rear: number, y: number): void {
   for (const [z, s] of [[front, 1], [rear, -1]] as const) {
     b.box('matte', [0.46, 0.11, 0.016], [0, y, z], '#f7f7f2');
-    b.box('matte', [0.045, 0.11, 0.018], [s * 0.21, y, z], '#2450a8');
+    b.box('matte', [0.045, 0.11, 0.018], [-s * 0.21, y, z], '#2450a8');
+    b.add('plate', new THREE.PlaneGeometry(0.37, 0.0925), [s * 0.022, y, z + s * 0.0092], '#ffffff', [0, s > 0 ? 0 : Math.PI, 0]);
   }
 }
 

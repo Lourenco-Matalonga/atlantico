@@ -9,7 +9,7 @@ import * as THREE from 'three';
 import { paint } from './decals';
 import { WATER_LEVEL_M } from './demLoader';
 import { METERS_PER_DEG_LAT, METERS_PER_DEG_LNG } from './geoPhysics';
-import { GeoBatch, capsule, ellipsoid, loft } from './geometry';
+import { GeoBatch, ellipsoid, loft } from './geometry';
 import { patched } from './pbrMaterials';
 import { BERTHS, COAST, HILLSIDE, LODGE_SIGNS, PALMS } from './sceneryData';
 import type { LngLat } from './types';
@@ -49,10 +49,13 @@ function dice(a: number, b: number, salt: number): number {
 const east = (lng: number): number => (lng - SCENERY_ORIGIN[0]) * METERS_PER_DEG_LNG;
 const south = (lat: number): number => (SCENERY_ORIGIN[1] - lat) * METERS_PER_DEG_LAT;
 
+/** A terrace is fourteen metres of wall: one is only built where the hill is clear that far about, and no steeper than a wall can hold. */
+export const TERRACE = { roomM: 9, gentlest: 0.1, steepest: 0.4 } as const;
+
 /** What grows where: the same every time. */
 export function plantings(): Planted[] {
   const planted: Planted[] = [];
-  HILLSIDE.forEach(([lng, lat, heightM, downhillDeg, slope], i) => {
+  HILLSIDE.forEach(([lng, lat, heightM, downhillDeg, slope, roomM], i) => {
     const roll = dice(i, 1, 1);
     const down = (downhillDeg * Math.PI) / 180;
     /** A place near the spot, and the ground there: the hill falls towards `downhillDeg`. */
@@ -60,17 +63,22 @@ export function plantings(): Planted[] {
       const [dx, dn] = [Math.sin(down) * aheadM + Math.cos(down) * rightM, Math.cos(down) * aheadM - Math.sin(down) * rightM];
       return { at: [lng + dx / METERS_PER_DEG_LNG, lat + dn / METERS_PER_DEG_LAT], heightM: heightM - slope * aheadM };
     };
-    if (slope >= 0.1 && roll < 0.42) {
-      // A walled terrace of vines looks down the hill, with an olive at the end of its rows.
+    if (slope >= TERRACE.gentlest && slope <= TERRACE.steepest && roomM >= TERRACE.roomM && roll < 0.62) {
+      // A walled terrace of vines looks down the hill, often with an olive at the end of its rows.
       planted.push({ kind: 'terrace', ...near(0, 0), bearingDeg: downhillDeg, scale: 1 });
-      planted.push({ kind: 'olive', ...near(-5.5, (dice(i, 2, 2) - 0.5) * 9), bearingDeg: roll * 360, scale: 0.85 + dice(i, 3, 3) * 0.3 });
+      if (dice(i, 2, 2) < 0.55) planted.push({ kind: 'olive', ...near(-5.5, (dice(i, 2, 3) - 0.5) * 9), bearingDeg: roll * 360, scale: 0.85 + dice(i, 3, 3) * 0.3 });
       return;
     }
-    const kinds: PlantKind[] = roll < 0.64 ? ['pine', 'pine', 'olive'] : roll < 0.84 ? ['cypress', 'cypress', 'cypress'] : ['olive', 'olive', 'pine'];
-    const count = 2 + Math.floor(dice(i, 4, 4) * 2);
+    // One spot in three is left to the grass.
+    if (roll > 0.68) return;
+    const sort = dice(i, 11, 11);
+    const kinds: PlantKind[] = sort < 0.5 ? ['pine', 'olive', 'pine'] : sort < 0.74 ? ['cypress', 'cypress', 'cypress'] : ['olive', 'olive', 'pine'];
+    const count = 1 + Math.floor(dice(i, 4, 4) * 1.9);
+    // A crown may lean over a wall; a trunk never stands in one.
+    const reachM = Math.min(4.5, roomM - 1.6);
     for (let k = 0; k < count; k += 1) {
       const turn = dice(i, k, 5) * Math.PI * 2;
-      const reach = 1.5 + dice(i, k, 6) * 4.5;
+      const reach = (0.25 + dice(i, k, 6) * 0.75) * reachM;
       planted.push({ kind: kinds[k % kinds.length]!, ...near(Math.cos(turn) * reach, Math.sin(turn) * reach), bearingDeg: dice(i, k, 7) * 360, scale: 0.8 + dice(i, k, 8) * 0.45 });
     }
   });
@@ -103,37 +111,47 @@ function sheet(rows: readonly (readonly Vec3[])[]): THREE.BufferGeometry {
 }
 
 const BARK = '#5b4636';
+const UP = new THREE.Vector3(0, 1, 0);
 
-/** A stone pine: a bare trunk and a flat, wide crown. */
+/** A trunk or a bough: a tapering tube from one point to another, open at both ends, which are always buried or in leaf. */
+function limb(from: Vec3, to: Vec3, radiusFrom: number, radiusTo: number, sides: number): THREE.BufferGeometry {
+  const [a, b] = [new THREE.Vector3(...from), new THREE.Vector3(...to)];
+  const along = b.clone().sub(a);
+  const geometry = new THREE.CylinderGeometry(radiusTo, radiusFrom, along.length(), sides, 1, true);
+  geometry.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(UP, along.normalize()));
+  return geometry.translate((a.x + b.x) / 2, (a.y + b.y) / 2, (a.z + b.z) / 2);
+}
+
+/** A stone pine: a bare trunk and a flat, wide crown. A whole hillside of them is drawn at once, so each is a few hundred triangles. */
 export function pine(): THREE.BufferGeometry {
   const b = new GeoBatch();
-  b.add('part', capsule([0, -ROOT_M, 0], [0.25, 5.9, 0.1], 0.2, 7), [0, 0, 0], BARK);
-  b.add('part', capsule([0.2, 5.2, 0.1], [-1.2, 6.9, 0.7], 0.1, 5), [0, 0, 0], BARK);
-  b.add('part', capsule([0.2, 5.4, 0.1], [1.4, 7.1, -0.6], 0.1, 5), [0, 0, 0], BARK);
-  b.add('part', ellipsoid(3.3, 1.15, 3.1, 10), [0.3, 7.6, 0.1], '#2f4a2b');
-  b.add('part', ellipsoid(2.1, 0.85, 2), [-1.3, 7.15, 0.9], '#38552f');
-  b.add('part', ellipsoid(2, 0.8, 1.9, 10), [1.5, 7.75, -0.7], '#294226');
+  b.add('part', limb([0, -ROOT_M, 0], [0.25, 6.6, 0.1], 0.24, 0.15, 6), [0, 0, 0], BARK);
+  b.add('part', limb([0.2, 5.2, 0.1], [-1.2, 7, 0.7], 0.11, 0.07, 4), [0, 0, 0], BARK);
+  b.add('part', limb([0.2, 5.4, 0.1], [1.4, 7.3, -0.6], 0.11, 0.07, 4), [0, 0, 0], BARK);
+  b.add('part', ellipsoid(3.3, 1.15, 3.1, 8), [0.3, 7.6, 0.1], '#2f4a2b');
+  b.add('part', ellipsoid(2.1, 0.85, 2, 7), [-1.3, 7.15, 0.9], '#38552f');
+  b.add('part', ellipsoid(2, 0.8, 1.9, 7), [1.5, 7.75, -0.7], '#294226');
   return single(b);
 }
 
 /** A cypress: a dark spindle. */
 export function cypress(): THREE.BufferGeometry {
   const b = new GeoBatch();
-  b.add('part', capsule([0, -ROOT_M, 0], [0, 1.2, 0], 0.16, 6), [0, 0, 0], BARK);
-  b.add('part', ellipsoid(0.85, 4.1, 0.85, 9), [0, 4.6, 0], '#22382a');
-  b.add('part', ellipsoid(0.46, 1.7, 0.46, 8), [0.05, 8.1, 0], '#1c3024');
+  b.add('part', limb([0, -ROOT_M, 0], [0, 1.6, 0], 0.18, 0.14, 5), [0, 0, 0], BARK);
+  b.add('part', ellipsoid(0.85, 4.1, 0.85, 7), [0, 4.6, 0], '#22382a');
+  b.add('part', ellipsoid(0.46, 1.7, 0.46, 6), [0.05, 8.1, 0], '#1c3024');
   return single(b);
 }
 
 /** An olive: a short twisted trunk under a silver-green head. */
 export function olive(): THREE.BufferGeometry {
   const b = new GeoBatch();
-  b.add('part', capsule([0, -ROOT_M, 0], [0.18, 1.1, 0.05], 0.22, 6), [0, 0, 0], '#6b5d4c');
-  b.add('part', capsule([0.18, 1.1, 0.05], [-0.35, 2.3, 0.2], 0.14, 5), [0, 0, 0], '#6b5d4c');
-  b.add('part', capsule([0.18, 1.1, 0.05], [0.7, 2.2, -0.25], 0.13, 5), [0, 0, 0], '#6b5d4c');
-  b.add('part', ellipsoid(1.5, 1.1, 1.4, 9), [-0.4, 3.1, 0.2], '#6f7f5c');
-  b.add('part', ellipsoid(1.3, 0.95, 1.3, 9), [0.9, 3, -0.3], '#7d8c68');
-  b.add('part', ellipsoid(1.1, 0.8, 1.1, 8), [0.2, 3.8, 0.1], '#5f7050');
+  b.add('part', limb([0, -ROOT_M, 0], [0.18, 1.2, 0.05], 0.26, 0.2, 6), [0, 0, 0], '#6b5d4c');
+  b.add('part', limb([0.18, 1.1, 0.05], [-0.35, 2.6, 0.2], 0.15, 0.1, 4), [0, 0, 0], '#6b5d4c');
+  b.add('part', limb([0.18, 1.1, 0.05], [0.7, 2.5, -0.25], 0.14, 0.1, 4), [0, 0, 0], '#6b5d4c');
+  b.add('part', ellipsoid(1.5, 1.1, 1.4, 7), [-0.4, 3.1, 0.2], '#6f7f5c');
+  b.add('part', ellipsoid(1.3, 0.95, 1.3, 7), [0.9, 3, -0.3], '#7d8c68');
+  b.add('part', ellipsoid(1.1, 0.8, 1.1, 6), [0.2, 3.8, 0.1], '#5f7050');
   return single(b);
 }
 
@@ -141,19 +159,20 @@ export function olive(): THREE.BufferGeometry {
 export function palm(): THREE.BufferGeometry {
   const b = new GeoBatch();
   const HEAD = 7.2;
-  b.add('part', capsule([0, -ROOT_M, 0], [0, HEAD, 0], 0.36, 9), [0, 0, 0], '#6a5a48');
-  for (let ring = 0; ring < 5; ring += 1) b.cylinder('part', [0.4, 0.42, 0.22], [0, 1 + ring * 1.35, 0], '#57493a', 9);
-  b.add('part', ellipsoid(0.62, 0.8, 0.62, 9), [0, HEAD + 0.15, 0], '#8a6a3c');
-  const FRONDS = 16;
+  b.add('part', limb([0, -ROOT_M, 0], [0, HEAD + 0.2, 0], 0.4, 0.33, 8), [0, 0, 0], '#6a5a48');
+  // The scars of old fronds, ring upon ring.
+  for (let ring = 0; ring < 4; ring += 1) b.add('part', limb([0, 1 + ring * 1.7, 0], [0, 1.24 + ring * 1.7, 0], 0.44, 0.42, 8), [0, 0, 0], '#57493a');
+  b.add('part', ellipsoid(0.62, 0.8, 0.62, 7), [0, HEAD + 0.15, 0], '#8a6a3c');
+  const FRONDS = 14;
   for (let k = 0; k < FRONDS; k += 1) {
     const turn = (k / FRONDS) * Math.PI * 2 + (k % 2) * 0.2;
     // Every other frond stands up; the rest hang.
     const [lift, droop, reach] = k % 2 === 0 ? [2.1, 2.3, 3.5] : [0.9, 3.4, 3.9];
     const rows: Vec3[][] = [];
-    for (let s = 0; s <= 5; s += 1) {
-      const t = s / 5;
+    for (let s = 0; s <= 4; s += 1) {
+      const t = s / 4;
       const [out, y] = [0.25 + reach * t, HEAD + 0.5 + lift * Math.sin(t * Math.PI * 0.6) - droop * t * t];
-      const wide = 0.6 * Math.sin(Math.PI * Math.min(1, t * 0.92 + 0.1));
+      const wide = 0.66 * Math.sin(Math.PI * Math.min(1, t * 0.92 + 0.1));
       const at = (side: number, sag: number): Vec3 => [Math.cos(turn) * out - Math.sin(turn) * side * wide, y - sag, Math.sin(turn) * out + Math.cos(turn) * side * wide];
       // Folded along its rib, like a roof.
       rows.push([at(-1, 0.22), at(0, 0), at(1, 0.22)]);
@@ -297,20 +316,25 @@ export function surfRuns(): SurfRun[] {
 /** How far across the surf each line of its ribbon lies from the shore: a little way up the beach, then out to sea. */
 const SURF_LINES_M = [-7, 12, 42, SURF_M.breakers, SURF_M.reach] as const;
 
-/** A ribbon of water along a run of shore: `uv` is metres along it and metres out to sea, `shore` how sandy the beach is. */
+/**
+ * A ribbon of water along a run of shore: `uv` is metres along it and metres out to sea, `shore` how sandy the beach is and
+ * how many metres it is to the nearer end of the run, where the surf dies away in the lee of a mole.
+ */
 export function surfGeometry({ shore }: SurfRun): THREE.BufferGeometry {
   const positions: number[] = [];
   const uvs: number[] = [];
   const sandy: number[] = [];
   const index: number[] = [];
+  let length = 0;
+  for (let i = 1; i < shore.length; i += 1) length += Math.hypot(shore[i]![0] - shore[i - 1]![0], shore[i]![1] - shore[i - 1]![1]);
   let along = 0;
   shore.forEach(([x, z, sand], i) => {
     const [before, after] = [shore[Math.max(0, i - 1)]!, shore[Math.min(shore.length - 1, i + 1)]!];
     if (i > 0) along += Math.hypot(x - before[0], z - before[1]);
     // The shore runs north; the sea lies on its left hand.
     const [tx, tz] = [after[0] - before[0], after[1] - before[1]];
-    const length = Math.hypot(tx, tz) || 1;
-    let [nx, nz] = [tz / length, -tx / length];
+    const span = Math.hypot(tx, tz) || 1;
+    let [nx, nz] = [tz / span, -tx / span];
     if (nx > 0) [nx, nz] = [-nx, -nz];
     // The open sea is to the west whichever way a cove turns: the ribbon leans that way and never folds over itself.
     const lean = Math.hypot(nx - 1, nz);
@@ -318,7 +342,7 @@ export function surfGeometry({ shore }: SurfRun): THREE.BufferGeometry {
     for (const out of SURF_LINES_M) {
       positions.push(x + nx * out, WATER_LEVEL_M + 0.07, z + nz * out);
       uvs.push(along, out);
-      sandy.push(sand);
+      sandy.push(sand, Math.min(along, length - along));
     }
     if (i === 0) return;
     const across = SURF_LINES_M.length;
@@ -330,7 +354,7 @@ export function surfGeometry({ shore }: SurfRun): THREE.BufferGeometry {
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geometry.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
-  geometry.setAttribute('shore', new THREE.Float32BufferAttribute(sandy, 1));
+  geometry.setAttribute('shore', new THREE.Float32BufferAttribute(sandy, 2));
   geometry.setIndex(index);
   return geometry;
 }
@@ -345,17 +369,17 @@ function surfMaterial(uniforms: { uTime: { value: number }; uFoam: { value: THRE
     polygonOffsetFactor: -2,
     polygonOffsetUnits: -4,
     vertexShader: /* glsl */ `
-      attribute float shore;
-      varying vec2 vUv; varying float vSandy; varying float vFar;
+      attribute vec2 shore;
+      varying vec2 vUv; varying float vSandy; varying float vEnd; varying float vFar;
       void main() {
-        vUv = uv; vSandy = shore;
+        vUv = uv; vSandy = shore.x; vEnd = shore.y;
         vec4 seen = modelViewMatrix * vec4(position, 1.0);
         vFar = -seen.z;
         gl_Position = projectionMatrix * seen;
       }`,
     fragmentShader: /* glsl */ `
       uniform float uTime; uniform vec3 uFoam;
-      varying vec2 vUv; varying float vSandy; varying float vFar;
+      varying vec2 vUv; varying float vSandy; varying float vEnd; varying float vFar;
       float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
       float noise(vec2 p) {
         vec2 i = floor(p), f = fract(p);
@@ -371,7 +395,7 @@ function surfMaterial(uniforms: { uTime: { value: number }; uFoam: { value: THRE
         float wave = floor(phase);
         // It breaks as the water shoals: a bright front, a lace of foam trailing behind it.
         float breaking = smoothstep(${SURF_M.breakers.toFixed(1)}, 34.0, out_);
-        float front = smoothstep(0.8, 0.97, crest) * step(crest, 0.995);
+        float front = smoothstep(0.8, 0.97, crest) * smoothstep(1.0, 0.985, crest);
         float lace = smoothstep(0.5, 0.0, crest) * 0.55 * noise(vec2(along * 0.5 + wave * 3.1, out_ * 0.45 - uTime * 0.5));
         float torn = smoothstep(0.22, 0.6, noise(vec2(along * 0.07 + wave * 7.3, uTime * 0.06 + wave)));
         float surf = (front * torn + lace) * breaking;
@@ -379,9 +403,11 @@ function surfMaterial(uniforms: { uTime: { value: number }; uFoam: { value: THRE
         float swell = smoothstep(0.86, 1.0, crest) * 0.16 * (1.0 - breaking) * smoothstep(${SURF_M.reach.toFixed(1)}, ${(SURF_M.reach * 0.7).toFixed(1)}, out_);
         // And where it meets the shore it runs up and slides back, white.
         float reach = 5.0 + 4.0 * sin(uTime * 0.55 + along * 0.045) + 3.0 * noise(vec2(along * 0.2, uTime * 0.3));
-        float wash = smoothstep(reach + 9.0, reach - 2.0, out_) * (0.55 + 0.45 * noise(vec2(along * 0.6, out_ * 0.7 + uTime * 0.8)));
+        float wash = smoothstep(reach + 9.0, reach - 2.0, out_) * (0.4 + 0.6 * noise(vec2(along * 0.6, out_ * 0.7 + uTime * 0.8)));
         float foam = clamp(surf + wash, 0.0, 1.0) * mix(0.7, 1.0, vSandy) + swell;
-        float alpha = foam * smoothstep(-7.0, -2.0, out_) * smoothstep(2600.0, 1500.0, vFar);
+        // A mole shelters the water behind it: the surf dies away towards either end of its run.
+        float sheltered = smoothstep(0.0, ${SURF_M.breakers.toFixed(1)}, vEnd + noise(vec2(out_ * 0.05, wave)) * 30.0 - 12.0);
+        float alpha = foam * sheltered * smoothstep(-7.0, -2.0, out_) * smoothstep(2600.0, 1500.0, vFar);
         if (alpha < 0.004) discard;
         gl_FragColor = vec4(uFoam, alpha * 0.94);
         #include <tonemapping_fragment>

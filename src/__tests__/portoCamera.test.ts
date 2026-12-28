@@ -3,10 +3,52 @@ import * as fc from 'fast-check';
 import * as THREE from 'three';
 import { GTAOPass } from 'three/examples/jsm/postprocessing/GTAOPass.js';
 import { describe, expect, it } from 'vitest';
-import { AWNING_BAND_M, AWNING_REACH_M, awningShift, speedFov, type Sightline } from '../games/porto/cameraRig';
+import { AWNING_BAND_M, AWNING_REACH_M, EYE_CLEARANCE_M, awningShift, blendPose, clearOfGround, eyeOf, speedFov, type CameraPose, type Sightline } from '../games/porto/cameraRig';
 import { METERS_PER_DEG_LNG } from '../games/porto/geoPhysics';
 import type { LngLat } from '../games/porto/types';
 import { castsNoOcclusion } from '../games/porto/worldScene';
+
+describe('a camera in flight', () => {
+  const river: CameraPose = { lng: -8.6131, lat: 41.1402, altitudeM: 6, distanceM: 7, pitch: 74, bearing: 250 };
+  const ridge: CameraPose = { lng: -8.6105, lat: 41.1432, altitudeM: 62, distanceM: 7, pitch: 74, bearing: 20 };
+  /** A hill that climbs from the quay to the ridge and stays there. */
+  const hill = ([, lat]: LngLat): number => Math.min(60, Math.max(4, (lat - 41.1402) * 40_000));
+
+  it('is left alone where its eye is already in the open, and where nobody knows the ground', () => {
+    expect(clearOfGround(river, hill)).toBe(river);
+    expect(clearOfGround(ridge, hill)).toBe(ridge);
+    expect(clearOfGround({ ...ridge, altitudeM: -40 }, () => null)).toEqual({ ...ridge, altitudeM: -40 });
+  });
+
+  it('would pass through the hillside on its way up to the ridge, and is lifted over it', () => {
+    let buried = 0;
+    for (let t = 0; t <= 1.0001; t += 0.02) {
+      const pose = blendPose(river, ridge, Math.min(1, t), 1);
+      const eye = eyeOf(pose);
+      if (eye.altitudeM < hill(eye.at)) buried += 1;
+      const clear = eyeOf(clearOfGround(pose, hill));
+      expect(clear.altitudeM).toBeGreaterThanOrEqual(hill(clear.at) + EYE_CLEARANCE_M - 1e-9);
+    }
+    expect(buried).toBeGreaterThan(5);
+  });
+
+  it('lifts the view whole: it looks the same way from the same distance, and never lower than it was', () => {
+    fc.assert(
+      fc.property(
+        fc.record({ lng: fc.double({ min: -8.7, max: -8.55, noNaN: true }), lat: fc.double({ min: 41.12, max: 41.19, noNaN: true }), altitudeM: fc.double({ min: -20, max: 160, noNaN: true }), distanceM: fc.double({ min: 0.5, max: 700, noNaN: true }), pitch: fc.double({ min: 8, max: 125, noNaN: true }), bearing: fc.double({ min: 0, max: 360, noNaN: true }) }),
+        fc.double({ min: -5, max: 200, noNaN: true }),
+        (pose, ground) => {
+          const lifted = clearOfGround(pose, () => ground);
+          expect(lifted).toMatchObject({ lng: pose.lng, lat: pose.lat, distanceM: pose.distanceM, pitch: pose.pitch, bearing: pose.bearing });
+          expect(lifted.altitudeM).toBeGreaterThanOrEqual(pose.altitudeM);
+          expect(eyeOf(lifted).altitudeM).toBeGreaterThanOrEqual(ground + EYE_CLEARANCE_M - 1e-6);
+          // Lifted twice is lifted once.
+          expect(clearOfGround(lifted, () => ground).altitudeM).toBeCloseTo(lifted.altitudeM, 6);
+        },
+      ),
+    );
+  });
+});
 
 describe('the lens at speed', () => {
   it('is the lens it always was at a town pace', () => {

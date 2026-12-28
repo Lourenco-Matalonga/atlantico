@@ -9,6 +9,7 @@ import { BLOCKS, CHUNKS, boundsOf, bridgeCeiling, bridgeFloor, inRect, levelled,
 import { MeshSink, buffersOf, rgb, type MeshData } from './meshSink';
 import { isOldTown, seedAt } from './osmTiles';
 import type { SignalJunction } from './signals';
+import { buildSeaWall, seaWallSolids } from './seaWall';
 import { buildStairs } from './stairs';
 import { CLUTTER } from './streetFurniture';
 import { StreetField, alongArm, buildPaint, buildSurface, buildTerrain, fieldFor, findJunctions, rankOf, walkLine, type Arm, type Junction } from './streetSurface';
@@ -117,6 +118,7 @@ export function buildChunk(tile: PreparedTile, cx: number, cz: number, natural: 
   for (const house of houses) if (!isHeroPlot(house.source.center, house.source.areaM2)) buildHouse(house, context, sinks);
   buildShore(tile, rect, height, cover, sinks.trim);
   buildStairs(tile.paths, rect, height, sinks.trim);
+  const seaWall = buildSeaWall(tile, rect, height, sinks.trim);
 
   const furniture = furnish(tile, rect, field, height, cover, sinks.signs);
   const clutter = new Float32Array([...furniture.clutter, ...hangLaundry(sinks.balconies, tile, height)]);
@@ -137,7 +139,7 @@ export function buildChunk(tile: PreparedTile, cx: number, cz: number, natural: 
     signs: sinks.signs,
     zebras: new Float32Array(zebras.flatMap(({ at, direction, halfM }) => [...at, ...direction, halfM])),
     underfoot: field.underfoot(height),
-    solids: houses.map(({ source: { rings, heightM, minHeightM } }) => ({ rings, heightM, minHeightM })),
+    solids: [...houses.map(({ source: { rings, heightM, minHeightM } }) => ({ rings, heightM, minHeightM })), ...seaWallSolids(tile, seaWall)],
   };
 }
 

@@ -184,3 +184,44 @@ describe('the lamps of every machine', () => {
     }
   });
 });
+
+describe('number plates', () => {
+  it('letters a plate at the nose and at the tail of every car, each facing whoever reads it', () => {
+    for (const kind of CARS) {
+      const plate = part(kind, 'plate');
+      const [position, normal, uv] = [plate.geometry.getAttribute('position'), plate.geometry.getAttribute('normal'), plate.geometry.getAttribute('uv')];
+      const ends = { front: [] as number[], rear: [] as number[] };
+      for (let i = 0; i < position.count; i += 1) (position.getZ(i) > 0 ? ends.front : ends.rear).push(i);
+      expect(ends.front.length, kind).toBeGreaterThanOrEqual(4);
+      expect(ends.rear.length, kind).toBe(ends.front.length);
+      for (const [end, facing] of [[ends.front, 1], [ends.rear, -1]] as const) {
+        const xs = end.map((i) => position.getX(i));
+        const [left, right] = [Math.min(...xs), Math.max(...xs)];
+        // Thirty-seven centimetres of lettering beside the band.
+        expect(right - left, kind).toBeCloseTo(0.37, 3);
+        for (const i of end) {
+          expect(normal.getZ(i) * facing, kind).toBeGreaterThan(0.99);
+          // It reads from left to right for someone standing in front of it: +x is the car's left.
+          const across = (position.getX(i) - left) / (right - left);
+          expect(uv.getX(i), kind).toBeCloseTo(facing > 0 ? across : 1 - across, 5);
+        }
+      }
+    }
+  });
+
+  it('keeps the blue band of the Union at the reader’s left, clear of the lettering', () => {
+    for (const kind of CARS) {
+      const plate = reach(part(kind, 'plate'));
+      const position = part(kind, 'plate').geometry.getAttribute('position');
+      let [frontX, rearX, front, rear] = [0, 0, 0, 0];
+      for (let i = 0; i < position.count; i += 1) {
+        if (position.getZ(i) > 0) [frontX, front] = [frontX + position.getX(i), front + 1];
+        else [rearX, rear] = [rearX + position.getX(i), rear + 1];
+      }
+      // The band takes the car's right at the nose and its left at the tail, so the letters sit the other way.
+      expect(frontX / front, kind).toBeGreaterThan(0.01);
+      expect(rearX / rear, kind).toBeLessThan(-0.01);
+      expect(plate.max.x - plate.min.x, kind).toBeLessThan(0.46);
+    }
+  });
+});

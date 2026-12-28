@@ -6,6 +6,7 @@ import { rideSurface } from './bridges';
 import {
   RideCameraRig,
   blendPose,
+  clearOfGround,
   dragDrone,
   droneMoved,
   dronePose,
@@ -1377,7 +1378,8 @@ export class PortoEngine {
     }
     this.blend.time += dt;
     const t = Math.min(1, this.blend.time / this.blend.duration);
-    this.pose = blendPose(this.blend.from, live, t, this.blend.hump);
+    // The flight keeps above whatever hill lies between the two.
+    this.pose = clearOfGround(blendPose(this.blend.from, live, t, this.blend.hump), this.flightGround);
     if (t >= 1) this.blend = null;
   }
 
@@ -1386,6 +1388,9 @@ export class PortoEngine {
     const { pose, inRiver } = this.game;
     return inRiver && pose.elevationM < WATER_LEVEL_M ? { ...pose, elevationM: WATER_LEVEL_M } : pose;
   }
+
+  /** The ground under a camera in flight: the city where it is built, the bare hill where it is not yet. */
+  private readonly flightGround = ([lng, lat]: LngLat): number | null => this.city.surface.at(lng, lat) ?? this.dem.sampleElevation(lng, lat);
 
   /** The camera keeps above the bridge it is on, too. */
   private readonly cameraGround = ([lng, lat]: LngLat): number | null => rideSurface(lng, lat, this.game.pose.elevationM - 1, this.surfaceAt([lng, lat]));

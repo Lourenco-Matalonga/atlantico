@@ -18,9 +18,9 @@ export type Firearm = Exclude<GearId, 'unarmed'>;
 const SKIN = '#b88364';
 const SKIN_SHADE = '#99694f';
 const NAIL = '#d8b5a0';
-const STEEL = '#2c3037';
+const STEEL = '#3a3f47';
 const STEEL_WORN = '#4b515a';
-const POLYMER = '#141518';
+const POLYMER = '#1c1e22';
 const BLACK = '#07080a';
 const DOT = '#e8e6da';
 const PULSE = '#47e4ff';
@@ -384,7 +384,7 @@ export class ViewModel {
     skin: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.62 }),
     cloth: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.93 }),
     steel: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.34, metalness: 0.78 }),
-    polymer: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.74, metalness: 0.05 }),
+    polymer: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.58, metalness: 0.05 }),
     glow: new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: false }),
   };
   private readonly flash = new THREE.Mesh(flashStar(), new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, toneMapped: false, fog: false }));
