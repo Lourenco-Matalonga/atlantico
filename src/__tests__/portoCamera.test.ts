@@ -3,7 +3,7 @@ import * as fc from 'fast-check';
 import * as THREE from 'three';
 import { GTAOPass } from 'three/examples/jsm/postprocessing/GTAOPass.js';
 import { describe, expect, it } from 'vitest';
-import { AWNING_BAND_M, AWNING_REACH_M, EYE_CLEARANCE_M, awningShift, blendPose, clearOfGround, eyeOf, speedFov, type CameraPose, type Sightline } from '../games/porto/cameraRig';
+import { AWNING_BAND_M, AWNING_REACH_M, DRONE_CLEARANCE_M, EYE_CLEARANCE_M, awningShift, blendPose, clearOfGround, eyeOf, overTheRoofs, speedFov, type CameraPose, type Sightline } from '../games/porto/cameraRig';
 import { METERS_PER_DEG_LNG } from '../games/porto/geoPhysics';
 import type { LngLat } from '../games/porto/types';
 import { castsNoOcclusion } from '../games/porto/worldScene';
@@ -30,20 +30,6 @@ describe('a camera in flight', () => {
       expect(clear.altitudeM).toBeGreaterThanOrEqual(hill(clear.at) + EYE_CLEARANCE_M - 1e-9);
     }
     expect(buried).toBeGreaterThan(5);
-  });
-
-  it('keeps a drone out of the cliff behind it when it is tilted flat over the quay', () => {
-    // Over the river bank looking south, away from the hill: the flatter the tilt, the further back and lower the eye.
-    for (const pitch of [30, 48, 62, 74, 82]) {
-      const drone: CameraPose = { ...river, altitudeM: 4, distanceM: 140, pitch, bearing: 180 };
-      const eye = eyeOf(drone);
-      const clear = eyeOf(clearOfGround(drone, hill));
-      expect(clear.altitudeM).toBeGreaterThanOrEqual(hill(clear.at) + EYE_CLEARANCE_M - 1e-9);
-      // Steep enough, it was in the open all along and nothing changes.
-      if (eye.altitudeM >= hill(eye.at) + EYE_CLEARANCE_M) expect(clearOfGround(drone, hill)).toBe(drone);
-    }
-    const flat = eyeOf({ ...river, altitudeM: 4, distanceM: 140, pitch: 82, bearing: 180 });
-    expect(flat.altitudeM).toBeLessThan(hill(flat.at));
   });
 
   it('lifts the view whole: it looks the same way from the same distance, and never lower than it was', () => {
@@ -182,5 +168,62 @@ describe('what the shade in the crevices is drawn from', () => {
     const pass = GTAOPass.prototype as unknown as Record<string, unknown>;
     expect(typeof pass._overrideVisibility).toBe('function');
     expect(typeof pass._restoreVisibility).toBe('function');
+  });
+});
+
+describe('a drone over the roofs', () => {
+  /** A quay at the river, and a cliff a hundred metres north of it with a terrace of houses on top. */
+  const cliff = ([, lat]: LngLat): number => (lat > 41.1411 ? 75 : 4);
+  const overQuay = (pitch: number, distanceM = 190): CameraPose => ({ lng: -8.6131, lat: 41.1402, altitudeM: 4, distanceM, pitch, bearing: 180 });
+
+  it('is left alone where its eye is well above whatever lies under it', () => {
+    const steep = overQuay(20);
+    expect(overTheRoofs(steep, cliff)).toBe(steep);
+    const flat = overQuay(80);
+    expect(overTheRoofs(flat, () => 4)).toBe(flat);
+    expect(overTheRoofs(flat, () => null)).toBe(flat);
+  });
+
+  it('would take off into the houses on the cliff behind the quay, and looks down more steeply instead', () => {
+    // Up and back from the avenue under the cliff: where the drone takes off from on the Ribeira.
+    const takeOff = overQuay(62);
+    const buried = eyeOf(takeOff);
+    expect(buried.altitudeM).toBeLessThan(cliff(buried.at) + DRONE_CLEARANCE_M);
+    const seen = overTheRoofs(takeOff, cliff);
+    const eye = eyeOf(seen);
+    expect(eye.altitudeM).toBeGreaterThanOrEqual(cliff(eye.at) + DRONE_CLEARANCE_M - 1e-6);
+    expect(seen.pitch).toBeLessThan(takeOff.pitch);
+    // The spot under the crosshair is the same one, from as far, on the same heading.
+    expect(seen).toEqual({ ...takeOff, pitch: seen.pitch });
+  });
+
+  it('tilts no further than it has to: a little flatter and it would be among the roofs again', () => {
+    for (const pitch of [50, 62, 74, 84]) {
+      const seen = overTheRoofs(overQuay(pitch), cliff);
+      const flatter = eyeOf({ ...seen, pitch: seen.pitch + 0.25 });
+      if (seen.pitch < pitch) expect(flatter.altitudeM).toBeLessThan(cliff(flatter.at) + DRONE_CLEARANCE_M);
+    }
+  });
+
+  it('never tilts flatter than it was asked to, whatever the ground, and is clear of it unless straight down is not', () => {
+    fc.assert(
+      fc.property(
+        fc.double({ min: 8, max: 84, noNaN: true }),
+        fc.double({ min: 25, max: 1600, noNaN: true }),
+        fc.double({ min: 0, max: 360, noNaN: true }),
+        fc.double({ min: 0, max: 120, noNaN: true }),
+        fc.double({ min: 41.139, max: 41.143, noNaN: true }),
+        (pitch, distanceM, bearing, heightM, edgeLat) => {
+          const ground = ([, lat]: LngLat): number => (lat > edgeLat ? heightM : 4);
+          const pose: CameraPose = { ...overQuay(pitch, distanceM), bearing };
+          const seen = overTheRoofs(pose, ground);
+          expect(seen.pitch).toBeLessThanOrEqual(pose.pitch);
+          expect(seen.pitch).toBeGreaterThanOrEqual(8);
+          expect({ ...seen, pitch: 0 }).toEqual({ ...pose, pitch: 0 });
+          const eye = eyeOf(seen);
+          if (seen.pitch > 8) expect(eye.altitudeM).toBeGreaterThanOrEqual(ground(eye.at) + DRONE_CLEARANCE_M - 1e-6);
+        },
+      ),
+    );
   });
 });

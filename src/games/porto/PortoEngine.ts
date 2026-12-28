@@ -10,6 +10,7 @@ import {
   dragDrone,
   droneMoved,
   dronePose,
+  overTheRoofs,
   fittingPose,
   fovForAspect,
   introPose,
@@ -1361,15 +1362,14 @@ export class PortoEngine {
   private moveCamera(dt: number): void {
     if (this.phase === 'drone' && !this.blend) {
       this.flyDrone(dt);
-      // Tilted flat with a cliff behind it, the drone's eye would back into the hill: it looks from above it instead.
-      this.pose = clearOfGround(this.drone, this.flightGround);
+      this.pose = overTheRoofs(this.drone, this.flightGround);
       return;
     }
     const live =
       this.phase === 'intro'
         ? introPose(this.elapsed)
         : this.phase === 'drone'
-          ? this.drone
+          ? overTheRoofs(this.drone, this.flightGround)
           : this.fitting
             ? this.fittingRoom(this.fitting)
             : this.rig.follow(this.poseToFollow(), this.rigId(), dt, this.subject(), this.cameraGround, this.sightline);

@@ -414,6 +414,36 @@ export function dragDrone(pose: CameraPose, dxPx: number, dyPx: number, viewHeig
 }
 
 /** Moving a drone further than this means the player wants to be there. */
+/** A drone flies over the roofs, never among them: at least this far above the ground under its eye. */
+export const DRONE_CLEARANCE_M = 24;
+
+/**
+ * The drone's view of the same spot, from where that spot can be seen. Tilted flat with a hill or a terrace of houses
+ * behind it, its eye would back into them: it looks down more steeply instead, by as much as it takes and no more.
+ * The spot under the crosshair, the distance and the heading stay what they were.
+ */
+export function overTheRoofs(pose: CameraPose, groundAt: (at: LngLat) => number | null): CameraPose {
+  const clear = (pitch: number): boolean => {
+    const eye = eyeOf({ ...pose, pitch });
+    const ground = groundAt(eye.at);
+    return ground === null || eye.altitudeM >= ground + DRONE_CLEARANCE_M;
+  };
+  if (clear(pose.pitch)) return pose;
+  let buried = pose.pitch;
+  let open = pose.pitch;
+  do open -= 2;
+  while (open > DRONE.steepest && !clear(open));
+  if (open <= DRONE.steepest) return { ...pose, pitch: Math.min(pose.pitch, DRONE.steepest) };
+  buried = Math.min(pose.pitch, open + 2);
+  // Between the last tilt that was buried and the first that was not: close enough that flying along a ridge is smooth.
+  for (let k = 0; k < 5; k += 1) {
+    const middle = (open + buried) / 2;
+    if (clear(middle)) open = middle;
+    else buried = middle;
+  }
+  return { ...pose, pitch: open };
+}
+
 const DRONE_MOVED_M = 25;
 
 /** Did the player fly somewhere, or only look around? */
