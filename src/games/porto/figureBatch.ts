@@ -103,6 +103,17 @@ diffuseColor = vec4(worn, painted.a);`;
 const DYE_ROUGHNESS = /* glsl */ `
 float roughnessFactor = vRegion < 0.5 || (vRegion > 5.5 && vRegion < 6.5) ? 0.58 : vRegion > 2.5 && vRegion < 4.5 ? 0.5 : vStyle > 2.5 && vStyle < 3.5 && vRegion < 1.5 ? 0.36 : roughness;`;
 
+/**
+ * Skin lets light through at its edges and cloth has a nap that catches it: neither is paint. Where a body turns away
+ * from the eye, lit skin warms towards red and lit cloth lifts a little.
+ */
+export const FIGURE_EDGE = /* glsl */ `
+float figureEdge = pow(1.0 - saturate(dot(normal, geometryViewDir)), 3.0);
+vec3 figureLit = reflectedLight.directDiffuse + reflectedLight.indirectDiffuse;
+bool figureSkin = vRegion < 0.5 || (vRegion > 5.5 && vRegion < 6.5);
+outgoingLight += figureSkin ? figureLit * vec3(0.55, 0.16, 0.1) * figureEdge * 0.9 : vRegion < 2.5 ? figureLit * figureEdge * 0.35 : vec3(0.0);
+#include <opaque_fragment>`;
+
 export class FigureBatch {
   readonly mesh: THREE.InstancedMesh;
   /** `POSE_FLOATS` numbers for each figure, in the order `Skeleton.pose` writes them. */
@@ -143,6 +154,7 @@ export class FigureBatch {
         ['#include <map_fragment>', DYE_MAP],
         ['#include <roughnessmap_fragment>', DYE_ROUGHNESS],
         ['#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += figureGlow;'],
+        ['#include <opaque_fragment>', FIGURE_EDGE],
       ],
     });
     this.mesh = new THREE.InstancedMesh(own, material, size);
