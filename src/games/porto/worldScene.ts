@@ -12,6 +12,8 @@ import { eyeOf, type CameraPose } from './cameraRig';
 import { CharacterMesh, easeAngle, type CharacterMotion } from './characterMesh';
 import { Cockpit } from './cockpit';
 import { ViewModel } from './viewModel';
+import { LINE_22, TRAM_BODY } from './tram';
+import { Rails, TramCar, type RailSpan } from './tramMesh';
 import { CrowdMesh, contactShadow, type CrowdBody, type CrowdRider } from './crowdMesh';
 import { WATER_LEVEL_M } from './demLoader';
 import { Effects, HeistBeacons, Skidmarks } from './effects';
@@ -122,6 +124,9 @@ export class WorldScene implements CitySink {
   private readonly cockpit = new Cockpit();
   /** The hands and the weapon of someone on foot, seen through their own eyes: they hang from the camera. */
   private readonly hands = new ViewModel();
+  /** The Eléctrico 22 and the track it keeps to. */
+  private readonly tramCar = new TramCar();
+  private readonly rails = new Rails(LINE_22);
   private readonly people: People;
   private readonly crowd: CrowdMesh;
   private readonly sea: THREE.Mesh;
@@ -178,7 +183,8 @@ export class WorldScene implements CitySink {
     scene.add(this.headlight, this.headlight.target, ...this.lampLights, ...this.sirenLights, this.skids.mesh, this.sea, this.crowd.mesh, this.effects.group, this.beacons.group, this.cockpit.group, ...this.bridges.map(({ group }) => group), ...this.landmarks.map(({ group }) => group));
     // What hangs from the camera is drawn only if the camera itself is in the scene.
     this.camera.add(this.hands.group);
-    scene.add(this.camera);
+    this.tramCar.group.visible = false;
+    scene.add(this.camera, this.tramCar.group);
     this.settle();
 
     if (post) {
@@ -300,6 +306,7 @@ export class WorldScene implements CitySink {
     for (const { piece, origin } of [...this.chunks.values(), ...this.blocks.values()]) this.stand(piece.group, origin);
     for (const { group, origin } of this.bridges) this.stand(group, origin);
     for (const { group, at } of this.landmarks) this.stand(group, at, group.position.y);
+    for (const { group, origin } of this.rails.laid) this.stand(group, origin);
     this.materials.setSeaShift((this.zero[0] - HOME[0]) * METERS_PER_DEG_LNG, (HOME[1] - this.zero[1]) * METERS_PER_DEG_LAT);
   }
 
@@ -378,6 +385,7 @@ export class WorldScene implements CitySink {
       }
     }
     if (car?.kind === 'police') wailing = pose;
+    this.updateTram(game, groundAt);
     this.flashSirens(wailing);
     this.lightLamps(here, pose.elevationM, dt);
     for (const [id, mesh] of this.vehicles) {
@@ -512,6 +520,24 @@ export class WorldScene implements CitySink {
     if (car && firstPerson) this.cockpit.update({ kind: car.kind, paint: car.paint, look, steer: pose.steer || steer * 0.4, speedKmh, boosting });
   }
 
+  /** The tram stands on its rails, nose up the hill it is climbing; the rails are laid as the streets under them arrive. */
+  private updateTram({ tram, tramM }: Sandbox, groundAt: (at: LngLat) => number | null): void {
+    const { group } = this.tramCar;
+    this.rails.update(groundAt, (span: RailSpan) => {
+      this.scene.add(span.group);
+      this.stand(span.group, span.origin);
+    });
+    this.rails.shine(this.night);
+    group.visible = tram !== null && tramM !== null;
+    if (!tram || tramM === null) return;
+    const { at, bearingDeg } = tram.pose;
+    const [nose, tail] = [groundAt(travel(at, bearingDeg, TRAM_BODY.truckM)), groundAt(travel(at, bearingDeg, -TRAM_BODY.truckM))];
+    const slope = nose !== null && tail !== null ? Math.atan2(nose - tail, TRAM_BODY.truckM * 2) : 0;
+    this.place(at, nose !== null && tail !== null ? (nose + tail) / 2 : tramM, group.position);
+    group.rotation.set(-clamp(slope, -0.3, 0.3), Math.PI - bearingDeg * DEG, 0, 'YXZ');
+    this.tramCar.light(this.night);
+  }
+
   /** Whoever has just lost their car runs off with the rest of the crowd. */
   private fleeing(game: Sandbox): CrowdBody[] {
     const seen = new Set<number>();
@@ -602,6 +628,8 @@ export class WorldScene implements CitySink {
     for (const key of [...this.blocks.keys()]) this.removeBlock(key);
     this.cockpit.dispose();
     this.hands.dispose();
+    this.tramCar.dispose();
+    this.rails.dispose();
     this.beacons.dispose();
     this.skids.dispose();
     this.crowd.dispose();

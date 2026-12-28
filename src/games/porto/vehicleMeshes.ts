@@ -9,6 +9,7 @@ import { GeoBatch, capsule, disposeTree, ellipsoid, loft } from './geometry';
 import type { VehicleId } from './types';
 import { CarBody, SKIN, within, type Region } from './carBody';
 import { patched } from './pbrMaterials';
+import { finishOf, type PaintFinish } from './workshop';
 
 type Vec3 = THREE.Vector3Tuple;
 
@@ -17,7 +18,20 @@ const CHROME = '#d6dade';
 const RUBBER = '#1c1c1e';
 const TRIM = '#16181b';
 /** Car paint: a coloured, faintly metallic base under a mirror-smooth clear coat. */
-const LACQUER = { roughness: 0.34, metalness: 0.22, clearcoat: 1, clearcoatRoughness: 0.03 } as const;
+/**
+ * How a body is lacquered. Metallic is the factory's: flakes of aluminium under a deep clear coat, each catching the
+ * light its own way. Matte has no clear coat at all. Pearl is a white that turns colour as the light moves round it.
+ * `flake` is how far each flake leans from the panel it lies in.
+ */
+export const LACQUERS: Readonly<Record<PaintFinish, { roughness: number; metalness: number; clearcoat: number; clearcoatRoughness: number; flake: number; iridescence: number }>> = {
+  metallic: { roughness: 0.32, metalness: 0.36, clearcoat: 1, clearcoatRoughness: 0.03, flake: 0.26, iridescence: 0 },
+  matte: { roughness: 0.8, metalness: 0.1, clearcoat: 0, clearcoatRoughness: 0.6, flake: 0, iridescence: 0 },
+  pearl: { roughness: 0.28, metalness: 0.16, clearcoat: 1, clearcoatRoughness: 0.02, flake: 0.14, iridescence: 0.55 },
+};
+/** Flakes to the metre. They are drawn a few times life size, and fade out before they are smaller than a pixel. */
+const FLAKES_PER_M = 300;
+/** The hexagons of a grille, across their flats. Metres. */
+const COMB_M = 0.026;
 /** What is seen through a wheel arch behind the wheel. */
 const LINER = '#060607';
 const CABIN = '#131416';
@@ -26,9 +40,17 @@ const CABIN = '#131416';
  * roughness, metalness, how brightly it glows by day, and how much more once the lamps are lit; then its colour, where
  * the part does not bring its own.
  */
-const FINISH: Readonly<Record<string, readonly [roughness: number, metalness: number, glow: number, lit: number, color?: string]>> = {
+export const FINISH: Readonly<Record<string, readonly [roughness: number, metalness: number, glow: number, lit: number, color?: string]>> = {
   matte: [0.72, 0, 0, 0],
   chrome: [0.2, 0.9, 0, 0],
+  // A honeycomb: the shader draws the cells. Metalness above one is how it is told.
+  grille: [0.5, 2, 0, 0],
+  // The glass eye of a projector: dark and deep by day, the brightest thing on the car at night.
+  lens: [0.05, 0.9, 0.03, 3.8, '#b9c5d3'],
+  // Running lights are lit whenever the engine is.
+  drl: [0.3, 0, 1.5, 1.6, '#f2f6ff'],
+  // The smoked housing the tail's LEDs sit in.
+  smoke: [0.06, 0.35, 0, 0, '#170809'],
   cabin: [0.86, 0, 0, 0],
   seam: [0.95, 0, 0, 0],
   liner: [1, 0, 0, 0, LINER],
@@ -64,7 +86,7 @@ interface WheelSpec {
 }
 
 /** What a model builder hands back. Bodies face +z; +x is the driver's left. */
-interface Model {
+export interface Model {
   body: GeoBatch;
   /** Handlebars, forks and mudguard, around a raked pivot. */
   steering?: { batch: GeoBatch; pivot: Vec3; rake: number };
@@ -100,13 +122,14 @@ export class VehicleFactory {
     key: 'car-trim',
     uniforms: { lampsOn: this.lampsOn },
     vertex: [
-      ['#include <common>', '#include <common>\nattribute vec4 finish;\nvarying vec4 vFinish;'],
-      ['#include <begin_vertex>', '#include <begin_vertex>\nvFinish = finish;'],
+      ['#include <common>', '#include <common>\nattribute vec4 finish;\nvarying vec4 vFinish;\nvarying vec3 vOnBody;\nvarying vec3 vFacing;'],
+      ['#include <begin_vertex>', '#include <begin_vertex>\nvFinish = finish;\nvOnBody = position;\nvFacing = normal;'],
     ],
     fragment: [
-      ['#include <common>', '#include <common>\nvarying vec4 vFinish;\nuniform float lampsOn;'],
-      ['#include <roughnessmap_fragment>', 'float roughnessFactor = vFinish.x;'],
-      ['#include <metalnessmap_fragment>', 'float metalnessFactor = vFinish.y;'],
+      ['#include <common>', '#include <common>\nvarying vec4 vFinish;\nvarying vec3 vOnBody;\nvarying vec3 vFacing;\nuniform float lampsOn;'],
+      ['#include <color_fragment>', COMB_GLSL],
+      ['#include <roughnessmap_fragment>', 'float roughnessFactor = mix(vFinish.x, 0.32, comb);'],
+      ['#include <metalnessmap_fragment>', 'float metalnessFactor = vFinish.y > 1.5 ? 0.0 : vFinish.y;'],
       ['#include <emissivemap_fragment>', 'totalEmissiveRadiance = diffuseColor.rgb * (vFinish.z + vFinish.w * lampsOn);'],
     ],
   });
@@ -200,7 +223,7 @@ export class VehicleFactory {
   private painted(color: string): THREE.Material {
     let material = this.paints.get(color);
     if (!material) {
-      material = lacquer(color);
+      material = lacquer(color, finishOf(color));
       this.paints.set(color, material);
     }
     return material;
@@ -450,18 +473,56 @@ export class VehicleMesh {
   }
 }
 
+/**
+ * The honeycomb of a grille, drawn in the plane the panel faces: black holes between bars of gloss plastic. Seen from
+ * far enough that a cell is smaller than a pixel, it is the even grey of the two.
+ */
+const COMB_GLSL = /* glsl */ `
+  #include <color_fragment>
+  float comb = 0.0;
+  if (vFinish.y > 1.5) {
+    vec3 facing = abs(vFacing);
+    vec2 onPanel = (facing.x > max(facing.y, facing.z) ? vOnBody.zy : facing.y > facing.z ? vOnBody.xz : vOnBody.xy) / ${COMB_M.toFixed(4)};
+    vec2 pitch = vec2(1.0, 1.7320508);
+    vec4 cell = floor(vec4(onPanel, onPanel - vec2(0.5, 1.0)) / pitch.xyxy) + 0.5;
+    vec4 from = vec4(onPanel - cell.xy * pitch, onPanel - (cell.zw + 0.5) * pitch);
+    vec2 inCell = abs(dot(from.xy, from.xy) < dot(from.zw, from.zw) ? from.xy : from.zw);
+    float toEdge = max(inCell.x, dot(inCell, pitch * 0.5));
+    float blur = fwidth(toEdge);
+    comb = mix(smoothstep(0.35 - blur, 0.35 + blur, toEdge), 0.4, clamp(blur * 2.2, 0.0, 1.0));
+    diffuseColor.rgb = mix(vec3(0.002), vec3(0.045), comb);
+  }
+`;
+
+/** A flake's own lean, from the cell of the panel it lies in. */
+const FLAKE_GLSL = /* glsl */ `
+  #include <normal_fragment_maps>
+  {
+    vec3 flakeAt = vOnPanel * ${FLAKES_PER_M.toFixed(1)};
+    float shown = clamp(1.5 - length(fwidth(flakeAt)) * 0.8, 0.0, 1.0) * uFlake;
+    if (shown > 0.0) {
+      vec3 seed = fract(floor(flakeAt) * vec3(0.1031, 0.1030, 0.0973));
+      seed += dot(seed, seed.yxz + 33.33);
+      normal = normalize(normal + (fract((seed.xxy + seed.yxx) * seed.zyx) - 0.5) * shown);
+    }
+  }
+`;
+
 /** Car paint in one colour. Parts fused into it in a colour of their own (a roof, a stripe) keep it. */
-function lacquer(color: string): THREE.Material {
-  return patched(new THREE.MeshPhysicalMaterial({ color, vertexColors: true, ...LACQUER }), {
+export function lacquer(color: string, finish: PaintFinish = 'metallic'): THREE.MeshPhysicalMaterial {
+  const { flake, iridescence, ...surface } = LACQUERS[finish];
+  return patched(new THREE.MeshPhysicalMaterial({ color, vertexColors: true, ...surface, ...(iridescence > 0 ? { iridescence, iridescenceIOR: 1.7 } : {}) }), {
     key: 'car-paint',
-    uniforms: {},
+    // Under the clear coat only: the coat itself stays as smooth as glass, and the flakes glitter beneath it.
+    uniforms: { uFlake: { value: flake } },
     vertex: [
-      ['#include <common>', '#include <common>\nattribute float own;\nvarying float vOwn;'],
-      ['#include <begin_vertex>', '#include <begin_vertex>\nvOwn = own;'],
+      ['#include <common>', '#include <common>\nattribute float own;\nvarying float vOwn;\nvarying vec3 vOnPanel;'],
+      ['#include <begin_vertex>', '#include <begin_vertex>\nvOwn = own;\nvOnPanel = position;'],
     ],
     fragment: [
-      ['#include <common>', '#include <common>\nvarying float vOwn;'],
+      ['#include <common>', '#include <common>\nvarying float vOwn;\nvarying vec3 vOnPanel;\nuniform float uFlake;'],
       ['#include <color_fragment>', 'diffuseColor.rgb = mix(diffuseColor.rgb, vec3(1.0), vOwn) * vColor;'],
+      ['#include <normal_fragment_maps>', FLAKE_GLSL],
     ],
   });
 }
@@ -635,7 +696,7 @@ function cabin(b: GeoBatch, { deck, eye, seat: [x, z], bench, halfWidth, dash, u
 // ------------------------------------------------------------------------------ models
 
 /** Each takes how finely to draw it: 1 for a desktop, less for a phone. */
-const MODELS: Record<VehicleId, (detail: number) => Model> = {
+export const MODELS: Record<VehicleId, (detail: number) => Model> = {
   scooter: vespa,
   supercar,
   taxi: (detail) => sedan('taxi', detail),
@@ -678,7 +739,9 @@ function vespa(): Model {
   b.add('nata', new THREE.PlaneGeometry(0.34, 0.09), [0, 0.95, -1.002], white, [0, Math.PI, 0]);
   for (const s of [-1, 1]) b.add('nata', new THREE.PlaneGeometry(0.29, 0.08), [s * 0.192, 0.95, -0.84], white, [0, (s * Math.PI) / 2, 0]);
   // Tail light, plate, exhaust, stand
-  b.add('tail', ellipsoid(0.06, 0.045, 0.03, 10), [0, 0.6, -1.015]);
+  b.add('smoke', ellipsoid(0.066, 0.05, 0.026, 12), [0, 0.6, -1.008]);
+  // Three LED bars behind the smoked lens.
+  for (const y of [0.578, 0.6, 0.622]) b.box('tail', [0.085 - Math.abs(y - 0.6) * 1.4, 0.012, 0.012], [0, y, -1.034]);
   b.box('chrome', [0.15, 0.02, 0.05], [0, 0.65, -1], CHROME);
   b.box('matte', [0.2, 0.12, 0.015], [0, 0.48, -0.93], '#f7f7f2');
   b.box('matte', [0.03, 0.12, 0.018], [-0.085, 0.48, -0.932], '#2450a8');
@@ -696,6 +759,9 @@ function vespa(): Model {
   f.add('paint', ellipsoid(0.15, 0.1, 0.14), local(0, 1.03, 0.5), white);
   f.add('chrome', new THREE.TorusGeometry(0.085, 0.014, 8, 20), local(0, 1.035, 0.635), CHROME, [0.2, 0, 0]);
   f.add('lamp', ellipsoid(0.08, 0.08, 0.03, 14), local(0, 1.035, 0.63));
+  // A projector in its middle, and a halo of running light round its rim.
+  f.add('lens', ellipsoid(0.036, 0.036, 0.016, 12), local(0, 1.035, 0.652));
+  f.add('drl', new THREE.TorusGeometry(0.067, 0.0055, 6, 24), local(0, 1.035, 0.648), '#ffffff', [0.2, 0, 0]);
   f.add('matte', new THREE.CylinderGeometry(0.06, 0.06, 0.02, 14), local(0, 1.12, 0.46), '#f4f1e6', [0.5, 0, 0]);
   for (const s of [-1, 1]) {
     f.beam('chrome', local(s * 0.1, 1.05, 0.48), local(s * 0.27, 1.07, 0.4), 0.032, CHROME);
@@ -747,7 +813,9 @@ function superbike(): Model {
   // Titanium silencer, tail light, plate
   b.cylinder('chrome', [0.055, 0.065, 0.42], [-0.17, 0.52, -0.66], '#b6b2a6', 14, [Math.PI / 2 + 0.25, 0, 0]);
   b.cylinder('matte', [0.04, 0.04, 0.012], [-0.17, 0.5755, -0.868], '#060606', 12, [Math.PI / 2 + 0.25, 0, 0]);
-  b.box('tail', [0.1, 0.03, 0.03], [0, 0.92, -1.02]);
+  b.box('smoke', [0.13, 0.04, 0.028], [0, 0.92, -1.016]);
+  // A row of LEDs under the point of the tail.
+  for (const x of [-0.045, -0.015, 0.015, 0.045]) b.box('tail', [0.022, 0.018, 0.012], [x, 0.92, -1.034]);
   b.box('matte', [0.17, 0.11, 0.012], [0, 0.66, -0.98], '#f7f7f2');
   b.beam('matte', [0, 0.84, -0.86], [0, 0.68, -0.98], 0.03, TRIM);
   b.add('matte', new THREE.SphereGeometry(0.36, 14, 6, 0, Math.PI * 2, 0, 0.62).scale(0.24, 1, 1), [0, 0.34, -0.7], '#17181b', [0.35, 0, 0]);
@@ -761,6 +829,9 @@ function superbike(): Model {
     f.beam('chrome', local(s * 0.14, 1.0, 0.56), local(s * 0.27, 1.1, 0.46), 0.014, '#17181b');
     f.add('gloss', ellipsoid(0.055, 0.03, 0.02, 10), local(s * 0.3, 1.11, 0.45), '#17181b');
     f.add('lamp', ellipsoid(0.055, 0.022, 0.03, 12), local(s * 0.062, 0.84, 0.76), '#ffffff', [0.3, s * 0.35, s * 0.2]);
+    // The projector in each eye, and a brow of running light over it.
+    f.add('lens', ellipsoid(0.017, 0.015, 0.012, 10), local(s * 0.058, 0.84, 0.786), '#ffffff', [0.3, s * 0.35, s * 0.2]);
+    f.add('drl', ellipsoid(0.05, 0.0045, 0.008, 8), local(s * 0.064, 0.866, 0.766), '#ffffff', [0.3, s * 0.35, s * 0.2]);
   }
   // Nose fairing, screen and mudguard turn with the bars, which reads better than a fixed nose at this size
   const nose = loft([[0.84, 0.03, 0.8, 0.86], [0.74, 0.11, 0.72, 0.95], [0.56, 0.17, 0.7, 1.04], [0.42, 0.17, 0.74, 1.02]], 2.8);
@@ -860,17 +931,27 @@ function supercar(detail: number): Model {
   );
   cutArches(skin, AXLES, AXLE_Y, ARCH);
   glaze(skin, { cowl: 0.95, header: 0.1, rear: [-0.5, -1.02], side: [0.84, -0.78], pillars: [] });
-  // Slim lamps swept back over the wings: a dark bed, a blade of light and an amber tip.
+  // Slim lamps swept back over the wings: a dark bed, two projectors in bright rings, a blade of running light under
+  // them and an amber tip.
   const FINE = { grain: 0.03 };
-  const lampAt = (x: number, y: number, z: number, x0: number, x1: number, inset: number): number => Math.min(z - 1.78, within(Math.abs(x), y - (2.0 - z) * 0.28, x0, x1, 0.47 + inset, 0.555 - inset, 0.022));
-  skin.cut('paint', 'chrome', (x, y, z) => lampAt(x, y, z, 0.42, 0.88, 0), '#3b3f44', { grain: 0.03 });
-  skin.cut('chrome', 'lamp', (x, y, z) => lampAt(x, y, z, 0.47, 0.73, 0.02), '#ffffff', FINE);
-  skin.cut('chrome', 'amber', (x, y, z) => lampAt(x, y, z, 0.765, 0.855, 0.022), '#ffffff', FINE);
-  // The mouth under the nose, and the intakes in the flanks ahead of the rear wheels.
-  skin.cut('paint', 'matte', (x, y, z) => Math.min(z - 1.95, within(x, y, -0.6, 0.6, 0.2, 0.33, 0.03)), '#08090a', { grain: 0.045, sink: 0.05 });
-  skin.cut('paint', 'matte', (_x, y, z, part) => (part !== SKIN.side ? -1 : Math.min(within(z, y, -0.96, -0.5, 0.36, 0.66, 0.03), (z + 0.5) * -0.55 + 0.3 - Math.abs(y - 0.52))), '#08090a', { grain: 0.045, sink: 0.07 });
-  // One bar of light across the tail, the reversing lamps under its ends, and the black diffuser.
-  skin.cut('paint', 'tail', (x, y, z) => Math.min(-2.02 - z, within(x, y, -0.82, 0.82, 0.715, 0.76, 0.012)), '#ffffff', FINE);
+  const ROUND = { grain: 0.012 };
+  const swept = (y: number, z: number): number => y - (2.0 - z) * 0.28;
+  const lampAt = (x: number, y: number, z: number, x0: number, x1: number, inset: number): number => Math.min(z - 1.78, within(Math.abs(x), swept(y, z), x0, x1, 0.452 + inset, 0.566 - inset, 0.022));
+  skin.cut('paint', 'matte', (x, y, z) => lampAt(x, y, z, 0.42, 0.88, 0), '#101214', { grain: 0.03 });
+  for (const eye of [0.535, 0.652]) {
+    const round = (x: number, y: number, z: number, radius: number): number => Math.min(z - 1.78, radius - Math.hypot(Math.abs(x) - eye, swept(y, z) - 0.523));
+    skin.cut('matte', 'chrome', (x, y, z) => round(x, y, z, 0.041), '#d3d8dd', ROUND);
+    skin.cut('chrome', 'lens', (x, y, z) => round(x, y, z, 0.031), '#ffffff', { ...ROUND, sink: 0.01 });
+  }
+  skin.cut('matte', 'drl', (x, y, z) => lampAt(x, y, z, 0.455, 0.86, 0) < 0 ? -1 : Math.min(0.0065 - Math.abs(swept(y, z) - 0.468), Math.abs(x) - 0.455, 0.86 - Math.abs(x)), '#ffffff', ROUND);
+  skin.cut('matte', 'amber', (x, y, z) => Math.min(lampAt(x, y, z, 0.775, 0.862, 0.02), swept(y, z) - 0.5), '#ffffff', ROUND);
+  // The mouth under the nose, and the intakes in the flanks ahead of the rear wheels: honeycomb, let into the body.
+  skin.cut('paint', 'grille', (x, y, z) => Math.min(z - 1.95, within(x, y, -0.6, 0.6, 0.2, 0.33, 0.03)), '#08090a', { grain: 0.045, sink: 0.05 });
+  skin.cut('paint', 'grille', (_x, y, z, part) => (part !== SKIN.side ? -1 : Math.min(within(z, y, -0.96, -0.5, 0.36, 0.66, 0.03), (z + 0.5) * -0.55 + 0.3 - Math.abs(y - 0.52))), '#08090a', { grain: 0.045, sink: 0.07 });
+  // A smoked bar across the tail with its LEDs in a row, the reversing lamps under its ends, and the black diffuser.
+  const LED_M = 0.092;
+  skin.cut('paint', 'smoke', (x, y, z) => Math.min(-2.02 - z, within(x, y, -0.86, 0.86, 0.7, 0.776, 0.016)), '#ffffff', FINE);
+  skin.cut('smoke', 'tail', (x, y, z) => Math.min(-2.02 - z, within(x, y, -0.83, 0.83, 0.722, 0.755, 0.006), (LED_M - 0.018) / 2 - Math.abs(((((x + LED_M / 2) % LED_M) + LED_M) % LED_M) - LED_M / 2)), '#ffffff', { grain: 0.014 });
   skin.cut('paint', 'reverse', (x, y, z) => Math.min(-2.02 - z, within(Math.abs(x), y, 0.5, 0.68, 0.655, 0.69, 0.008)), '#ffffff', FINE);
   skin.cut('paint', 'matte', (x, y, z) => Math.min(-2.0 - z, within(x, y, -0.78, 0.78, 0.2, 0.5, 0.04)), TRIM, { grain: 0.045, sink: 0.03 });
   // Bonnet, doors, engine cover.
@@ -942,17 +1023,26 @@ function sedan(livery: 'taxi' | 'police', detail: number): Model {
   // Headlamps: a dark bed let into the wing, two projectors and an amber corner.
   const FINE = { grain: 0.03 };
   const lampAt = (x: number, y: number, z: number, inset: number): number => Math.min(z - 1.93, within(Math.abs(x), y, 0.38 + inset, 0.87 - inset, 0.585 + inset, 0.735 - inset, 0.04));
-  skin.cut('paint', 'chrome', (x, y, z) => lampAt(x, y, z, 0), '#8e949a', { grain: 0.03 });
-  skin.cut('chrome', 'lamp', (x, y, z) => Math.min(lampAt(x, y, z, 0.022), 0.725 - Math.abs(x)), '#ffffff', FINE);
-  skin.cut('chrome', 'amber', (x, y, z) => Math.min(lampAt(x, y, z, 0.022), Math.abs(x) - 0.745), '#ffffff', FINE);
+  const ROUND = { grain: 0.014 };
+  skin.cut('paint', 'matte', (x, y, z) => lampAt(x, y, z, 0), '#15171a', { grain: 0.03 });
+  for (const eye of [0.495, 0.628]) {
+    const round = (x: number, y: number, z: number, radius: number): number => Math.min(z - 1.93, radius - Math.hypot(Math.abs(x) - eye, y - 0.676));
+    skin.cut('matte', 'chrome', (x, y, z) => round(x, y, z, 0.056), '#cfd4d9', ROUND);
+    skin.cut('chrome', 'lens', (x, y, z) => round(x, y, z, 0.044), '#ffffff', { ...ROUND, sink: 0.012 });
+  }
+  // The running light: a blade along the foot of the lamp.
+  skin.cut('matte', 'drl', (x, y, z) => Math.min(z - 1.93, within(Math.abs(x), y, 0.41, 0.735, 0.594, 0.608, 0.004)), '#ffffff', ROUND);
+  skin.cut('matte', 'amber', (x, y, z) => Math.min(lampAt(x, y, z, 0.022), Math.abs(x) - 0.745), '#ffffff', FINE);
   // Grille with bright bars, and the intake under the bumper.
   skin.cut('paint', 'matte', (x, y, z) => Math.min(z - 2.1, within(x, y, -0.33, 0.33, 0.585, 0.725, 0.025)), '#0b0c0e', { grain: 0.03, sink: 0.035 });
   skin.cut('matte', 'chrome', (x, y, z) => (z > 2.1 && Math.abs(x) < 0.3 && y > 0.6 && y < 0.714 ? 0.007 - Math.abs(((y - 0.6) % 0.038) - 0.019) : -1), CHROME, { grain: 0.012 });
-  skin.cut('paint', 'matte', (x, y, z) => Math.min(z - 2.0, within(x, y, -0.62, 0.62, 0.3, 0.43, 0.035)), '#08090a', { grain: 0.045, sink: 0.05 });
-  // Tail lamps wrapped round the corners: brake lamp outboard, reverse lamp and amber inboard.
-  skin.cut('paint', 'tail', (x, y, z) => Math.min(-1.98 - z, within(Math.abs(x), y, 0.4, 0.9, 0.735, 0.895, 0.03)), '#ffffff', FINE);
-  skin.cut('tail', 'reverse', (x, y, z) => Math.min(-1.98 - z, within(Math.abs(x), y, 0.43, 0.56, 0.75, 0.81, 0.012)), '#ffffff', FINE);
-  skin.cut('tail', 'amber', (x, y, z) => Math.min(-1.98 - z, within(Math.abs(x), y, 0.43, 0.56, 0.825, 0.88, 0.012)), '#ffffff', FINE);
+  skin.cut('paint', 'grille', (x, y, z) => Math.min(z - 2.0, within(x, y, -0.62, 0.62, 0.3, 0.43, 0.035)), '#08090a', { grain: 0.045, sink: 0.05 });
+  // Tail lamps wrapped round the corners, behind smoked glass: three bars of brake light outboard, reverse lamp and
+  // amber inboard.
+  skin.cut('paint', 'smoke', (x, y, z) => Math.min(-1.98 - z, within(Math.abs(x), y, 0.4, 0.9, 0.735, 0.895, 0.03)), '#ffffff', FINE);
+  skin.cut('smoke', 'tail', (x, y, z) => Math.min(-1.98 - z, within(Math.abs(x), y, 0.59, 0.885, 0.75, 0.882, 0.008), 0.0135 - Math.abs(((y - 0.752) % 0.043) - 0.0215)), '#ffffff', { grain: 0.014 });
+  skin.cut('smoke', 'reverse', (x, y, z) => Math.min(-1.98 - z, within(Math.abs(x), y, 0.43, 0.56, 0.75, 0.81, 0.012)), '#ffffff', FINE);
+  skin.cut('smoke', 'amber', (x, y, z) => Math.min(-1.98 - z, within(Math.abs(x), y, 0.43, 0.56, 0.825, 0.88, 0.012)), '#ffffff', FINE);
   skin.cut('paint', 'matte', (x, y, z) => Math.min(-2.08 - z, within(x, y, -0.7, 0.7, 0.3, 0.42, 0.04)), TRIM, { grain: 0.045, sink: 0.03 });
   // Bonnet, four doors, sills, boot lid and the line of the bumpers.
   skin.seam('paint', (x, _y, z, part) => (part === SKIN.top && z > 1.1 && z < 2.08 ? Math.abs(x) - (skin.at(z)[9] - 0.035) : 1));
@@ -1028,7 +1118,10 @@ function cashVan(detail: number): Model {
   cab.cut('paint', 'matte', (x, y, z) => Math.min(z - 2.5, within(x, y, -0.52, 0.52, 0.68, 0.98, 0.04)), '#0b0c0e', { grain: 0.045, sink: 0.04 });
   cab.cut('matte', 'chrome', (x, y, z) => (z > 2.5 && Math.abs(x) < 0.5 && y > 0.7 && y < 0.96 ? 0.009 - Math.abs(((y - 0.7) % 0.065) - 0.0325) : -1), steel, { grain: 0.016 });
   cab.cut('paint', 'chrome', (x, y, z) => Math.min(z - 2.45, within(Math.abs(x), y, 0.56, 0.92, 0.74, 0.97, 0.04)), '#7d8389', { grain: 0.032 });
-  cab.cut('chrome', 'lamp', (x, y, z) => (z < 2.45 ? -1 : 0.092 - Math.hypot(Math.abs(x) - 0.685, y - 0.855)), '#ffffff', { grain: 0.032 });
+  const eye = (x: number, y: number): number => Math.hypot(Math.abs(x) - 0.685, y - 0.855);
+  cab.cut('chrome', 'drl', (x, y, z) => (z < 2.45 ? -1 : Math.min(0.104 - eye(x, y), eye(x, y) - 0.086)), '#ffffff', { grain: 0.016 });
+  cab.cut('chrome', 'lamp', (x, y, z) => (z < 2.45 ? -1 : 0.08 - eye(x, y)), '#ffffff', { grain: 0.032 });
+  cab.cut('lamp', 'lens', (x, y, z) => (z < 2.45 ? -1 : 0.042 - eye(x, y)), '#ffffff', { grain: 0.014, sink: 0.012 });
   cab.cut('chrome', 'amber', (x, y, z) => Math.min(z - 2.45, within(Math.abs(x), y, 0.81, 0.895, 0.78, 0.93, 0.015)), '#ffffff', { grain: 0.032 });
   cab.seam('paint', (_x, y, z, part) => (SIDES(part) && y > 0.5 ? z - 1.9 : 1));
   cab.seam('paint', (_x, y, z, part) => (SIDES(part) && y > 0.5 ? z - 0.92 : 1));
@@ -1061,7 +1154,8 @@ function cashVan(detail: number): Model {
     b.beam('matte', [s * 0.95, 1.4, 1.75], [s * 1.16, 1.5, 1.72], 0.035, TRIM);
     b.box('matte', [0.06, 0.3, 0.17], [s * 1.18, 1.56, 1.72], TRIM);
     b.box('matte', [0.15, 0.5, 0.03], [s * 0.9, 0.84, -2.772], '#0a0b0c');
-    b.box('tail', [0.12, 0.2, 0.04], [s * 0.9, 0.93, -2.78]);
+    b.box('smoke', [0.14, 0.44, 0.03], [s * 0.9, 0.84, -2.776]);
+    for (let k = 0; k < 4; k += 1) b.box('tail', [0.1, 0.034, 0.02], [s * 0.9, 0.862 + k * 0.045, -2.792]);
     b.box('reverse', [0.12, 0.09, 0.04], [s * 0.9, 0.75, -2.78]);
     b.box('amber', [0.12, 0.07, 0.04], [s * 0.9, 0.655, -2.78]);
     // Barred windows in the rear doors, and their locking bars.
