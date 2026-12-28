@@ -5,6 +5,7 @@ import { MeshSink, pushBox, rgb, type Rgb } from './meshSink';
 import type { ShopKind } from './osmTiles';
 import type { StreetField } from './streetSurface';
 import { SIDEWALK_LIFT_M } from './surfaceMap';
+import { SHOP_LIGHT, shopLightsAlong } from './streetLights';
 
 /** Lettering for the main thread to paint: `yaw` turns the face from +z. */
 export interface SignSpec {
@@ -23,6 +24,8 @@ export interface HouseSinks {
   trim: MeshSink;
   /** x, y, z, yaw, width per balcony. */
   balconies: number[];
+  /** x, y, z per lit shop window: where its light falls from after dark, a step out from the glass. */
+  glows: number[];
   signs: SignSpec[];
 }
 
@@ -33,6 +36,7 @@ export function houseSinks(): HouseSinks {
     roofs: new MeshSink({ slope: { size: 2, kind: 'float' }, roof: { size: 4, kind: 'byte' } }),
     trim: new MeshSink({ color: { size: 3, kind: 'byte' } }),
     balconies: [],
+    glows: [],
     signs: [],
   };
 }
@@ -159,7 +163,9 @@ function raiseWall(wall: Wall, job: WallJob, tile: LocalTile, out: HouseSinks): 
       for (let k = 0; k < bays; k += 1) out.balconies.push(...at((k + 0.5) * bay, groundM + level * storey, 0), yaw, bay * (style === 'modern' ? 0.96 : 0.78));
     }
   }
-  if (shop) dressShop(wall, shops.map(({ source: s }) => s), groundM + storey, bays, bay, seedByte, at, yaw, out);
+  if (!shop) return;
+  dressShop(wall, shops.map(({ source: s }) => s), groundM + storey, bays, bay, seedByte, at, yaw, out);
+  for (const along of shopLightsAlong(length)) out.glows.push(...at(along, groundM + Math.min(storey - 0.4, SHOP_LIGHT.highM), SHOP_LIGHT.outM));
 }
 
 /** Is a map point just inside this wall? */

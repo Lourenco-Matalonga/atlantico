@@ -34,7 +34,7 @@ const MOODS: Record<LightingMood, Mood> = {
   noon: { sun: { azimuth: 196, altitude: 58, color: '#fff1dc', strength: 5.3 }, discAltitude: 58, turbidity: 2.2, rayleigh: 1, mie: 0.003, haze: '#c2ccd2', thickness: 0.9, cloud: '#fbfbf8', skylight: 0.44, bounce: { color: '#f0dcbd', strength: 0.48 }, exposure: 0.76, night: 0, indoors: 0.09, wet: 0, stars: 0 },
   dusk: { sun: { azimuth: 262, altitude: 6, color: '#ff8f52', strength: 1.5 }, discAltitude: 1.4, turbidity: 7.5, rayleigh: 2.7, mie: 0.007, haze: '#8d7078', thickness: 1.25, cloud: '#d98a70', skylight: 0.58, bounce: { color: '#e79c7c', strength: 0.26 }, exposure: 1.22, night: 0.85, indoors: 0.025, wet: 0.55, stars: 0.15 },
   // The moon stands in for the sun; the streets are lit by their own lamps and windows.
-  night: { sun: { azimuth: 148, altitude: 44, color: '#8ea8e6', strength: 0.62 }, discAltitude: -16, turbidity: 2, rayleigh: 0.35, mie: 0.002, haze: '#0c111c', thickness: 1.3, cloud: '#1a2233', skylight: 0.5, bounce: { color: '#2c3a66', strength: 0.3 }, exposure: 1.18, night: 1, indoors: 0.012, wet: 1, stars: 1 },
+  night: { sun: { azimuth: 148, altitude: 44, color: '#8ea8e6', strength: 0.78 }, discAltitude: -16, turbidity: 2, rayleigh: 0.35, mie: 0.002, haze: '#0c111c', thickness: 1.3, cloud: '#1a2233', skylight: 0.62, bounce: { color: '#34447a', strength: 0.5 }, exposure: 1.18, night: 1, indoors: 0.012, wet: 1, stars: 1 },
 };
 
 const SHADOW = { nearM: 46, farM: 360, reachM: 520 } as const;

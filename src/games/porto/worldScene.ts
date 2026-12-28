@@ -30,6 +30,7 @@ import type { CityTextures } from './pbrTextures';
 import type { Walker } from './pedestrians';
 import { People } from './people';
 import { AIM_SECONDS, type Sandbox } from './sandbox';
+import { LIGHT_FROM_M, STREET_LIGHT, lightNearest, type StreetLight } from './streetLights';
 import { LAMP_HEADS, PropKit } from './streetProps';
 import { assembleBlock, assembleChunk, type CityPiece } from './tileMeshBuilder';
 import type { LightingMood, LngLat } from './types';
@@ -93,9 +94,7 @@ const GRADE = {
     }`,
 };
 
-/** Lamps close enough to the player to throw real light, and how far that light carries. */
-const LAMP_LIGHT_M = 46;
-const LAMP_REACH_M = 21;
+/** How many lanterns and shop windows near the player throw real light at once. */
 const LAMP_LIGHTS = { low: 2, medium: 3, high: 5 } as const;
 /** How often the nearest lamps are looked for. */
 const LAMP_SEARCH_S = 0.2;
@@ -107,7 +106,8 @@ interface Piece {
 }
 
 /** Where a chunk's street lamps shine from: metres east, up and south of its origin. */
-type LampHeads = readonly (readonly [x: number, y: number, z: number])[];
+/** Lantern heads and lit shop windows of one piece of the city, in its own metres. */
+type LampHeads = readonly (readonly [x: number, y: number, z: number, shop: boolean])[];
 
 /** What `ambientOcclusion` leaves out of the picture it shades by. */
 export function castsNoOcclusion(object: THREE.Object3D): boolean {
@@ -211,7 +211,7 @@ export class WorldScene implements CitySink {
     this.crowd = new CrowdMesh(crowdSize + 10, this.people, quality.tier);
     this.sea = new THREE.Mesh(new THREE.PlaneGeometry(SEA_REACH_M * 2, SEA_REACH_M * 2).rotateX(-Math.PI / 2), this.materials.sea);
     this.sea.receiveShadow = true;
-    this.lampLights = Array.from({ length: LAMP_LIGHTS[quality.tier] }, () => new THREE.PointLight('#ffad62', 0, LAMP_REACH_M, 1.35));
+    this.lampLights = Array.from({ length: LAMP_LIGHTS[quality.tier] }, () => new THREE.PointLight(STREET_LIGHT.lamp.color, 0, STREET_LIGHT.lamp.reachM, 1.35));
     scene.add(this.headlight, this.headlight.target, ...this.lampLights, ...this.sirenLights, this.skids.mesh, this.sea, this.crowd.mesh, this.effects.group, this.beacons.group, this.cockpit.group, ...this.bridges.map(({ group }) => group), ...this.landmarks.map(({ group }) => group));
     // What hangs from the camera is drawn only if the camera itself is in the scene.
     this.camera.add(this.hands.group);
@@ -267,13 +267,14 @@ export class WorldScene implements CitySink {
 
   addChunk: CitySink['addChunk'] = (key, origin, cell, chunk) => {
     const piece = assembleChunk(chunk, this.materials, this.kit, this.lean);
-    const { lamps } = chunk;
-    const heads: (readonly [number, number, number])[] = [];
+    const { lamps, glows } = chunk;
+    const heads: LampHeads[number][] = [];
     for (let row = 0; row < lamps.length; row += 5) {
       const { y, out } = LAMP_HEADS[lamps[row + 4] === 1 ? 1 : 0];
       const yaw = lamps[row + 3]!;
-      heads.push([lamps[row]! + Math.sin(yaw) * out, lamps[row + 1]! + y - 0.35, lamps[row + 2]! + Math.cos(yaw) * out]);
+      heads.push([lamps[row]! + Math.sin(yaw) * out, lamps[row + 1]! + y - 0.35, lamps[row + 2]! + Math.cos(yaw) * out, false]);
     }
+    for (let row = 0; row < glows.length; row += 3) heads.push([glows[row]!, glows[row + 1]!, glows[row + 2]!, true]);
     this.chunks.set(key, { origin, piece, cell, lamps: heads });
     this.stand(piece.group, origin);
     this.scene.add(piece.group);
@@ -449,7 +450,7 @@ export class WorldScene implements CitySink {
   /** The player's headlights light the street for real. Always in the scene, so dusk needs no new shaders. */
   private shine(car: Vehicle | null, { lng, lat, elevationM, hopHeight, bearingDeg, slipDeg, grade }: Readonly<GeoScooterState>): void {
     const { headlight } = this;
-    headlight.intensity = car ? this.night * 24 : 0;
+    headlight.intensity = car ? this.night * 42 : 0;
     if (!car) return;
     const { halfLengthM } = getVehicle(car.kind);
     const heading = bearingDeg + slipDeg;
@@ -483,26 +484,29 @@ export class WorldScene implements CitySink {
     }
     if (this.lampTimer > 0 && dt > 0) return;
     this.lampTimer = LAMP_SEARCH_S;
-    const nearest: { x: number; y: number; z: number; distance: number }[] = [];
+    const sources: StreetLight[] = [];
     for (const { origin, lamps } of this.chunks.values()) {
       const east = (origin[0] - here[0]) * METERS_PER_DEG_LNG;
       const south = (here[1] - origin[1]) * METERS_PER_DEG_LAT;
-      for (const [x, y, z] of lamps) {
+      for (const [x, y, z, shop] of lamps) {
         const distance = Math.hypot(east + x, south + z, (y - elevationM) * 2);
-        if (distance > LAMP_LIGHT_M) continue;
-        nearest.push({ x: east + x, y, z: south + z, distance });
+        if (distance <= LIGHT_FROM_M) sources.push({ x: east + x, y, z: south + z, distance, shop });
       }
     }
-    nearest.sort((a, b) => a.distance - b.distance);
+    const lit = lightNearest(sources, this.lampLights.length);
     const [hx, , hz] = this.place(here, 0, this.lookAt).toArray();
     this.lampLights.forEach((light, i) => {
-      const lamp = nearest[i];
-      if (!lamp) {
+      const burning = lit[i];
+      if (!burning) {
         light.intensity = 0;
         return;
       }
-      light.position.set(hx + lamp.x, lamp.y, hz + lamp.z);
-      light.intensity = this.night * 34 * THREE.MathUtils.smoothstep(LAMP_LIGHT_M - lamp.distance, 0, 14);
+      const { source, level } = burning;
+      const { color, strength, reachM } = STREET_LIGHT[source.shop ? 'shop' : 'lamp'];
+      light.position.set(hx + source.x, source.y, hz + source.z);
+      light.color.set(color);
+      light.distance = reachM;
+      light.intensity = this.night * strength * level;
     });
   }
 

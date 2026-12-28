@@ -41,6 +41,8 @@ export interface ChunkData {
   ponds: MeshData | null;
   /** x, y, z, yaw, width */
   balconies: Float32Array;
+  /** Lit shop windows: x, y, z of where each throws its light from after dark */
+  glows: Float32Array;
   /** x, y, z, height, yaw, species */
   trees: Float32Array;
   /** x, y, z, yaw, model (0 = cast-iron lantern, 1 = tall avenue light) */
@@ -134,6 +136,7 @@ export function buildChunk(tile: PreparedTile, cx: number, cz: number, natural: 
     trim: sinks.trim.build(),
     ponds: buildPonds(tile, rect, height).build(),
     balconies: new Float32Array(sinks.balconies),
+    glows: new Float32Array(sinks.glows),
     ...furniture,
     clutter,
     signs: sinks.signs,
@@ -144,8 +147,8 @@ export function buildChunk(tile: PreparedTile, cx: number, cz: number, natural: 
 }
 
 export function chunkBuffers(chunk: ChunkData): ArrayBuffer[] {
-  const { terrain, surface, paint, walls, roofs, trim, ponds, cover, balconies, trees, lamps, signals, posts, clutter, zebras, underfoot } = chunk;
-  return [...[terrain, surface, paint, walls, roofs, trim, ponds].flatMap(buffersOf), ...[cover, balconies, trees, lamps, signals, posts, clutter, zebras].map((a) => a.buffer as ArrayBuffer), ...gridBuffers(underfoot)];
+  const { terrain, surface, paint, walls, roofs, trim, ponds, cover, balconies, glows, trees, lamps, signals, posts, clutter, zebras, underfoot } = chunk;
+  return [...[terrain, surface, paint, walls, roofs, trim, ponds].flatMap(buffersOf), ...[cover, balconies, glows, trees, lamps, signals, posts, clutter, zebras].map((a) => a.buffer as ArrayBuffer), ...gridBuffers(underfoot)];
 }
 
 /** Houses this small vanish into their neighbours on the skyline. */
