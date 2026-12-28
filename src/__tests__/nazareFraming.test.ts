@@ -108,8 +108,8 @@ function shoot(camera: SurfCameraMode, width: number, height: number, scene: Sce
 
 describe.each([
   // The helicopter is meant to show the size of the wave; the chase camera, the surfer.
-  { camera: 'chase', size: 0.05, lost: 0.04 },
-  { camera: 'heli', size: 0.035, lost: 0.04 },
+  { camera: 'chase', size: 0.05, lost: 0.02 },
+  { camera: 'heli', size: 0.035, lost: 0.02 },
 ] as const)('$camera camera', ({ camera, size, lost }) => {
   const reels: Reel[] = [];
 

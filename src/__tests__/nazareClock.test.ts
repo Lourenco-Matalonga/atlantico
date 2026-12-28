@@ -32,7 +32,7 @@ function play(): Game {
   const engine = new NazareEngine({
     container: { clientWidth: 1280, clientHeight: 720, append() {} } as unknown as HTMLElement,
     quality: QUALITY,
-    session: { swell: 'nazare22', weather: 'golden', camera: 'chase', ride: createSurfState('nazare22', 3) },
+    session: { swell: 'nazare22', weather: 'golden', camera: 'chase', board: 'gun', ride: createSurfState('nazare22', 3) },
     events: { onHud: (next) => (hud = next), onMoment: () => undefined, onRideEnd: (end) => ends.push(end) },
   });
   engine.start();

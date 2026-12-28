@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { SURF_STEP, climbOf, createSurfState } from '../games/nazare/surfPhysics';
 import type { SurfEvent, SurfState, SwellPreset } from '../games/nazare/types';
-import { SWELL_CONFIGS, SWELL_ORDER, sampleWaveAt, waveCrestZ, waveLineX, waveParams } from '../games/nazare/waveMath';
-import { SIDES, charger, dropped, ended, run, take, trimTo, type Bot, type Dir } from './nazareBots';
+import { SWELL_CONFIGS, SWELL_ORDER } from '../games/nazare/waveMath';
+import { SIDES, charger, dropped, ended, onTheFace, run, take, trimTo, type Bot, type Dir } from './nazareBots';
 
 // Whole rides are simulated here: on a busy machine that takes longer than the usual five seconds.
 vi.setConfig({ testTimeout: 60_000 });
@@ -12,51 +12,6 @@ const { nazare22 } = SWELL_CONFIGS;
 const rock = (s: SurfState, period: number): number => (s.t % period < period / 2 ? 1 : -1);
 const count = (events: readonly SurfEvent[], type: SurfEvent['type']): number => events.filter((e) => e.type === type).length;
 const mean = (values: readonly number[]): number => values.reduce((sum, v) => sum + v, 0) / values.length;
-
-/** A surfer in trim on the open face `q` metres ahead of the break, `u` of the way down it. */
-function onTheFace(preset: SwellPreset, dir: Dir, q: number, u: number, extra: Partial<SurfState> = {}): SurfState {
-  const swell = SWELL_CONFIGS[preset];
-  const t = 14;
-  const p = waveParams(t, swell, 0);
-  const x = waveLineX(p, dir, q);
-  const z = waveCrestZ(x) - u * swell.faceWidth;
-  const wave = sampleWaveAt(p, x, z);
-  return {
-    ...createSurfState(preset),
-    t,
-    rideTime: 7,
-    x,
-    z,
-    y: wave.height,
-    wave,
-    phase: 'riding',
-    inBarrel: false,
-    barrelRun: 0,
-    pendingBarrelScore: 0,
-    direction: dir,
-    rideSide: wave.side,
-    heading: (dir * Math.PI) / 2,
-    headingRate: 0,
-    speed: swell.peelSpeed,
-    crouch: 0.3,
-    turnLoad: 0,
-    rhythm: 0,
-    turnCooldown: 0,
-    dropDepth: 0,
-    climbedFrom: u,
-    // A turn has to cover some face to count: where this one came down from, and where it climbed from.
-    rangeTop: extra.dropDepth ? 0.2 : u,
-    rangeBase: Math.max(extra.climbedFrom ?? u, u),
-    topClimb: 0,
-    topReach: 1,
-    cutbackSwing: 0,
-    cutbackPocket: Infinity,
-    foamExposure: 0,
-    lipExposure: 0,
-    pearlExposure: 0,
-    ...extra,
-  };
-}
 
 /** Rhythmic manual carving weave on the steep face, with or without a push of the legs on each way up. */
 function pumpWeave(dir: Dir, period: number, legs: 'none' | 'timed' | 'held' | 'hammered'): Bot {

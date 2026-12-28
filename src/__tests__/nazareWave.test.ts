@@ -18,7 +18,6 @@ import {
   breakRightX,
   breakingSpeed,
   clamp,
-  describeWave,
   lipLanding,
   lipThrow,
   mix,
@@ -313,15 +312,6 @@ describe('GPU twin', () => {
 
 describe('the set', () => {
   const seeds = Array.from({ length: 40 }, (_, i) => i + 1);
-
-  it('names every wave, and always the same way', () => {
-    const names = new Set<string>();
-    for (let seed = 0; seed < 200; seed += 1) {
-      expect(describeWave(seed)).toBe(describeWave(seed));
-      names.add(describeWave(seed));
-    }
-    expect(names.size).toBeGreaterThan(5);
-  });
 
   it('closes the tube: a fully thrown lip comes all the way down to the water on any wave', () => {
     for (const seed of [0, 3, 8, 21]) {

@@ -6,6 +6,7 @@
  */
 import { cueFor } from '../games/nazare/coaching';
 import { IDLE_INPUT, SURF_STEP, climbOf, createSurfState, stepSurf } from '../games/nazare/surfPhysics';
+import type { BoardId } from '../games/nazare/quiver';
 import type { SurfEvent, SurfInput, SurfState, SwellPreset } from '../games/nazare/types';
 import { SWELL_CONFIGS, clamp, lipThrow, waveParams } from '../games/nazare/waveMath';
 import type { Dir } from './nazareBots';
@@ -371,8 +372,8 @@ export interface Ride {
   final: SurfState;
 }
 
-export function ride(preset: SwellPreset, seed: number, player: Player, each?: (s: SurfState) => void, dt = SURF_STEP, limit = 100): Ride {
-  let s = createSurfState(preset, seed);
+export function ride(preset: SwellPreset, seed: number, player: Player, each?: (s: SurfState) => void, dt = SURF_STEP, limit = 100, board: BoardId = 'gun'): Ride {
+  let s = createSurfState(preset, seed, board);
   const events: SurfEvent[] = [];
   for (let i = 0; i < limit / dt; i += 1) {
     s = stepSurf(s, { ...IDLE_INPUT, ...player(s) }, dt);

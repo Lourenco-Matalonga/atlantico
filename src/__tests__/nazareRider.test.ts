@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import { JOINTS, NECK, Ragdoll, gazeOf, railOf, touchWall, turnHead, type RagJoint } from '../games/nazare/riderPose';
+import { BOARD_ORDER, QUIVER } from '../games/nazare/quiver';
 import { climbOf, createSurfState } from '../games/nazare/surfPhysics';
 import type { SurfState } from '../games/nazare/types';
 import { SWELL_CONFIGS, sampleWaveAt, waveHeight, waveLineX, waveParams, waveCrestZ } from '../games/nazare/waveMath';
@@ -74,6 +75,23 @@ describe('rail', () => {
     // Past forty degrees, and the board further over than the body.
     expect(last.edge).toBeGreaterThan(0.7);
     expect(last.edge).toBeGreaterThan(last.incline);
+  });
+
+  it('never puts the whole deck under: in a hard turn the outside rail stands clear of the water on every board', () => {
+    for (const id of BOARD_ORDER) {
+      for (const g of [1.5, 2, 3, 4]) {
+        for (const lean of [0.3, 0.7, 1]) {
+          for (const load of [0, 0.5, 1]) {
+            const { edge, dig, stomp } = railOf(g, lean, load);
+            const { beam } = QUIVER[id].shape;
+            // The stomp pivots on the front foot, so the middle of the board goes down a little with the tail.
+            const middle = -dig - 0.24 * Math.sin(stomp);
+            expect(middle + beam * Math.sin(edge), `${id} at ${g} g, outside`).toBeGreaterThan(0.05);
+            expect(middle - beam * Math.sin(edge), `${id} at ${g} g, inside`).toBeLessThan(-0.12);
+          }
+        }
+      }
+    }
   });
 
   it('keeps the hips up the wall when the turn falls away downhill, instead of lying down with the board', () => {

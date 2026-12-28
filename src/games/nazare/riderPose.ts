@@ -73,7 +73,7 @@ export interface RailSet {
   edge: number;
   /** Lean of the body over it. */
   incline: number;
-  /** Metres the board is pressed into the water. */
+  /** Metres the board is pressed into the water: the inside rail buries, the outside one stays dry. */
   dig: number;
   /** Nose lifted by weight on the back foot, radians. */
   stomp: number;
@@ -93,7 +93,7 @@ export function railOf(carveG: number, lean: number, load: number, fallAway = 0)
   return {
     edge: side * edge,
     incline: side * edge * mix(0.62, -0.9, fallAway),
-    dig: 0.13 * bite + 0.03 * load,
+    dig: 0.035 * bite + 0.01 * load,
     stomp: 0.05 + 0.13 * Math.max(bite, load),
   };
 }

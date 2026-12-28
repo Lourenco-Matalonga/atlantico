@@ -1,15 +1,17 @@
 /**
- * Surfer, ~1.92m tow board, matte-black rescue jet-ski and rope.
+ * Surfer, the tow boards of the quiver with their leash, matte-black rescue jet-ski and rope.
  * Local axes: +x nose, +y up, +z the right-hand rail. Poses are drawn for a right
  * (wall on +z) and mirrored through `facing` for a left, so the surfer always rides
  * chest to the wall.
  */
 import * as THREE from 'three';
-import { ARM, LEG, SKIN, SoftTube, TRUNK, VEST, aim, footGeometry, handGeometry, headGeometry } from './figure';
-import { KIT, createBoardTexture, createKitTexture } from './gear';
+import { ARM, LEG, SKIN, SoftTube, TRUNK, VEST, aim, footGeometry, handGeometry, headGeometry, visorGeometry } from './figure';
+import { KIT, createBoardTexture, createKitRelief, createKitTexture } from './gear';
+import { Leash } from './leash';
 import { disposeTree, skyLit, type SkyLight } from './meshKit';
+import { QUIVER, type BoardId, type BoardShape } from './quiver';
 import { Ragdoll, turnHead, type Gaze, type RagJoint, type RailSet } from './riderPose';
-import { boardFittings, boardShell, deckY, skiGeometry } from './watercraft';
+import { boardFittings, boardShell, deckY, leashPlug, skiGeometry } from './watercraft';
 
 type V3 = readonly [number, number, number];
 
@@ -41,7 +43,7 @@ const POSES = {
 
 type Joint = 'hip' | 'chest' | 'frontHand' | 'backHand';
 
-/** Stance foot positions matched to the realistic 1.92m Nazaré tow gun. */
+/** Where the straps are screwed down, the same on every board. */
 const FRONT_X = 0.28;
 const BACK_X = -0.34;
 const THIGH = 0.45;
@@ -75,6 +77,8 @@ export interface SurferMotion {
 /** Cold North Atlantic light filtered through the barrel lip. */
 const TUBE_LIGHT = new THREE.Color(0.46, 0.66, 0.64);
 const GLOSS = 0.42;
+/** The visor throws nearly all of the sky back. */
+const MIRROR = 0.8;
 const FOOT_TURN = new THREE.Euler();
 const scratchA = new THREE.Vector3();
 const scratchB = new THREE.Vector3();
@@ -113,14 +117,25 @@ export class SurferMesh {
   readonly hands = new THREE.Vector3();
   readonly fingertips = new THREE.Vector3();
   readonly backShoulder = new THREE.Vector3();
+  /** Hangs in the world and not on the surfer: whoever adds `group` to a scene adds `leash.mesh` too. */
+  readonly leash: Leash;
 
   private readonly roll = new THREE.Group();
   private readonly body = new THREE.Group();
   private readonly board = new THREE.Group();
-  private readonly glass: THREE.MeshPhysicalMaterial;
-  private readonly suit: THREE.MeshStandardMaterial;
+  private readonly glass: Partial<Record<BoardId, THREE.MeshPhysicalMaterial>> = {};
+  private readonly suit: THREE.MeshPhysicalMaterial;
   private readonly paint: THREE.MeshStandardMaterial;
-  private readonly art: readonly THREE.Texture[];
+  private readonly visor: THREE.MeshPhysicalMaterial;
+  /** The kit map and every board painted so far. */
+  private readonly art: THREE.Texture[];
+  private readonly anisotropy: number;
+  /** Boards are built the first time somebody stands on them. */
+  private readonly rack = new Map<BoardId, THREE.Group>();
+  private riding: BoardId | null = null;
+  private shape: BoardShape = QUIVER.gun.shape;
+  private readonly cuff = new THREE.Vector3();
+  private readonly plug = new THREE.Vector3();
   private readonly trunk: SoftTube;
   private readonly vest: SoftTube;
   private readonly head: THREE.Mesh;
@@ -156,31 +171,30 @@ export class SurferMesh {
   private facing = 1;
 
   /** `sky` lights the rider from all round, so there is a person there against the light and not a cut-out. */
-  constructor(scale: number, anisotropy = 4, sky?: SkyLight) {
+  constructor(scale: number, anisotropy = 4, private readonly sky?: SkyLight, board: BoardId = 'gun') {
     const kit = createKitTexture(anisotropy);
-    const deck = createBoardTexture(anisotropy);
-    this.art = [kit, deck];
-    // Sanded pro tow-board finish, matte wet winter neoprene, stealth fittings.
-    this.glass = new THREE.MeshPhysicalMaterial({ map: deck, roughness: 0.42, clearcoat: 0.55, clearcoatRoughness: 0.16, envMapIntensity: GLOSS });
-    this.suit = new THREE.MeshStandardMaterial({ map: kit, roughness: 0.52, metalness: 0.04, envMapIntensity: GLOSS * 0.85 });
+    const relief = createKitRelief();
+    this.anisotropy = anisotropy;
+    this.art = [kit, relief];
+    this.leash = new Leash(sky);
+    // Wet winter neoprene: matte cloth under a film of water that catches the sky, with its seams and pads in relief.
+    this.suit = new THREE.MeshPhysicalMaterial({ map: kit, bumpMap: relief, bumpScale: 1.6, roughness: 0.56, clearcoat: 0.5, clearcoatRoughness: 0.34, envMapIntensity: GLOSS });
     this.paint = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.48, envMapIntensity: GLOSS * 0.85 });
-    if (sky) for (const material of [this.glass, this.suit, this.paint]) skyLit(material, sky);
-    const made = (geometry: THREE.BufferGeometry, material: THREE.Material = this.paint): THREE.Mesh => {
-      const mesh = new THREE.Mesh(geometry, material);
-      mesh.castShadow = true;
-      mesh.receiveShadow = true;
-      return mesh;
-    };
-    this.board.add(made(boardShell(), this.glass), made(boardFittings(FRONT_X, BACK_X)));
+    this.visor = new THREE.MeshPhysicalMaterial({ color: '#59666e', metalness: 0.9, roughness: 0.17, envMapIntensity: MIRROR, side: THREE.DoubleSide });
+    if (sky) for (const material of [this.suit, this.paint, this.visor]) skyLit(material, sky);
+    const made = (geometry: THREE.BufferGeometry, material?: THREE.Material): THREE.Mesh => this.made(geometry, material);
+    this.setBoard(board);
     this.trunk = new SoftTube(TRUNK, 26, KIT.trunk, this.suit, 0.3);
     this.vest = new SoftTube(VEST, 22, KIT.vest, this.suit, 0.3);
     // A white impact helmet over the hood: the first thing the eye finds, and the face inside it.
     this.head = made(headGeometry('#f3f0e8', '#e0432a'));
+    this.head.add(made(visorGeometry(), this.visor));
     // Bare hands, boots.
     const arm = (): Arm => ({ sleeve: new SoftTube(ARM, 24, KIT.arm, this.suit, 0.13), hand: made(handGeometry(SKIN, 0.36)) });
-    const leg = (): Leg => ({ sleeve: new SoftTube(LEG, 30, KIT.leg, this.suit, 0.12), foot: made(footGeometry('#1b212a', '#39424f')) });
+    const leg = (cuff?: string): Leg => ({ sleeve: new SoftTube(LEG, 30, KIT.leg, this.suit, 0.12), foot: made(footGeometry('#1b212a', '#39424f', cuff)) });
     this.arms = { front: arm(), back: arm() };
-    this.legs = { front: leg(), back: leg() };
+    // The leash is worn on the back ankle.
+    this.legs = { front: leg(), back: leg('#e0432a') };
     this.body.add(this.trunk.mesh, this.vest.mesh, this.head);
     for (const { sleeve, hand } of Object.values(this.arms)) this.body.add(sleeve.mesh, hand);
     for (const { sleeve, foot } of Object.values(this.legs)) this.body.add(sleeve.mesh, foot);
@@ -189,8 +203,49 @@ export class SurferMesh {
     this.group.scale.setScalar(scale);
   }
 
+  private made(geometry: THREE.BufferGeometry, material: THREE.Material = this.paint): THREE.Mesh {
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    return mesh;
+  }
+
+  /** Under their feet from the next frame on. */
+  setBoard(id: BoardId): void {
+    if (id === this.riding) return;
+    this.riding = id;
+    this.shape = QUIVER[id].shape;
+    let board = this.rack.get(id);
+    if (!board) {
+      const art = createBoardTexture(this.anisotropy, this.shape);
+      this.art.push(art);
+      // Polished resin over tinted glass: the sun runs along a rail like a wire.
+      const glass = new THREE.MeshPhysicalMaterial({ map: art, roughness: 0.38, clearcoat: 0.8, clearcoatRoughness: 0.1, envMapIntensity: GLOSS, envMap: this.suit.envMap });
+      if (this.sky) skyLit(glass, this.sky);
+      this.glass[id] = glass;
+      board = new THREE.Group();
+      board.name = `board:${id}`;
+      board.add(this.made(boardShell(this.shape), glass), this.made(boardFittings(FRONT_X, BACK_X, this.shape)));
+      this.rack.set(id, board);
+      this.board.add(board);
+    }
+    for (const [other, mesh] of this.rack) mesh.visible = other === id;
+  }
+
+  private get materials(): (THREE.MeshPhysicalMaterial | THREE.MeshStandardMaterial)[] {
+    return [...Object.values(this.glass), this.suit, this.paint, this.visor];
+  }
+
   setSky(sky: THREE.Texture): void {
-    for (const material of [this.glass, this.suit, this.paint]) material.envMap = sky;
+    for (const material of this.materials) material.envMap = sky;
+  }
+
+  /** After `update`, once the group is where it belongs. `flow`: how the water runs past the surfer, metres a second. */
+  trailLeash(flow: THREE.Vector3, surface: (x: number, z: number) => number, lens: THREE.Vector3, clock: number, dt: number): void {
+    const { foot } = this.legs.back;
+    foot.localToWorld(this.cuff.set(0, 0.1, -0.075));
+    this.board.localToWorld(this.plug.set(...leashPlug(this.shape)));
+    this.leash.update(this.cuff, this.plug, flow, surface, lens, clock, dt);
   }
 
   /** Push a hand outside a clearance capsule around the pelvis/trunk so IK never clips the hip/groin. */
@@ -210,10 +265,12 @@ export class SurferMesh {
   }
 
   update(m: SurferMotion): void {
-    for (const material of [this.glass, this.suit, this.paint]) {
+    for (const material of this.materials) {
+      if (material === this.visor) continue;
       material.color.setRGB(1, 1, 1).lerp(TUBE_LIGHT, m.shade);
       material.envMapIntensity = GLOSS * (1 - 0.55 * m.shade);
     }
+    this.visor.envMapIntensity = MIRROR * (1 - 0.6 * m.shade);
     const { stand, tow, tuck, carveUp, carveDown, cheer, fly } = POSES;
     const { smoothstep, lerp } = THREE.MathUtils;
     const carve = smoothstep(Math.abs(m.lean), 0.04, 0.85) * (1 - 0.45 * m.crouch * m.crouch);
@@ -295,8 +352,8 @@ export class SurferMesh {
       this.clearTrunk(this.frontHand, 1);
     }
 
-    this.ankles.front.set(FRONT_X, deckY(FRONT_X) + ANKLE, -0.045 * m.facing).applyMatrix4(this.tilt);
-    this.ankles.back.set(BACK_X, deckY(BACK_X) + ANKLE, -0.045 * m.facing).applyMatrix4(this.tilt);
+    this.ankles.front.set(FRONT_X, deckY(FRONT_X, this.shape) + ANKLE, -0.045 * m.facing).applyMatrix4(this.tilt);
+    this.ankles.back.set(BACK_X, deckY(BACK_X, this.shape) + ANKLE, -0.045 * m.facing).applyMatrix4(this.tilt);
     if (gone > 0) this.fall(m);
     else this.fallen = 0;
 
@@ -325,8 +382,8 @@ export class SurferMesh {
     this.poseArm(this.arms.back, -1, this.backHand, ELBOW_POLE_BACK, m);
 
     // ---- helmeted head
-    this.head.position.copy(this.neck).addScaledVector(this.spine, 0.045);
-    this.head.position.y += 0.02 * (1 - gone);
+    this.head.position.copy(this.neck).addScaledVector(this.spine, 0.018);
+    this.head.position.y += 0.012 * (1 - gone);
     const level = Math.cos(this.eyes.pitch);
     this.pole.set(Math.sin(look.head) * level, Math.sin(this.eyes.pitch) + 0.25 * m.cheering, Math.cos(look.head) * level * m.facing).normalize();
     this.pole.lerp(this.shoulderFront, gone * (1 - 0.6 * m.afloat)).normalize();
@@ -383,6 +440,7 @@ export class SurferMesh {
 
   dispose(): void {
     disposeTree(this.group);
+    this.leash.dispose();
     for (const texture of this.art) texture.dispose();
     this.group.removeFromParent();
   }
@@ -409,7 +467,7 @@ export class SurferMesh {
     this.root.copy(this.hip).addScaledVector(this.hipSide, hipX).addScaledVector(this.spine, 0.035);
     this.end.copy(this.ankles[which]);
     bend(this.root, this.end, THIGH, SHIN, this.mirrored(pole), this.mid);
-    foot.position.set(at, deckY(at) + 0.004, -0.048 * this.facing).applyMatrix4(this.tilt);
+    foot.position.set(at, deckY(at, this.shape) + 0.004, -0.048 * this.facing).applyMatrix4(this.tilt);
     foot.quaternion.setFromEuler(FOOT_TURN.set(0, this.facing < 0 ? Math.PI - splay : splay, 0)).premultiply(this.board.quaternion);
     if (gone > 0) {
       this.bone.subVectors(this.mid, this.end).normalize();

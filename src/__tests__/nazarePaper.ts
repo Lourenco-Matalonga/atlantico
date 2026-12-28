@@ -6,6 +6,7 @@ export class PaperRenderer {
   readonly shadowMap = { enabled: false, type: 0 };
   readonly capabilities = { getMaxAnisotropy: () => 1 };
   readonly domElement = { width: 1, height: 1, className: '', setAttribute() {}, addEventListener() {}, removeEventListener() {}, remove() {} };
+  autoClear = true;
   toneMapping = 0;
   toneMappingExposure = 1;
   loop: ((now: number) => void) | null = null;
@@ -26,10 +27,18 @@ export class PaperRenderer {
     Object.assign(this.domElement, { width, height });
   }
 
+  /** What is drawn on top of the picture without clearing it first is not the picture. */
   render(scene: THREE.Scene, camera: THREE.PerspectiveCamera): void {
+    if (!this.autoClear) return;
     this.scene = scene;
     this.camera = camera;
   }
+
+  getDrawingBufferSize(size: THREE.Vector2): THREE.Vector2 {
+    return size.set(this.domElement.width, this.domElement.height);
+  }
+
+  copyFramebufferToTexture(): void {}
 
   getContext(): { isContextLost(): boolean } {
     return { isContextLost: () => false };

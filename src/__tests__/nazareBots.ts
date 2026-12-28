@@ -1,7 +1,7 @@
-/** Scripted surfers shared by the Surf Nazaré suites. */
+/** Scripted surfers shared by the Giants Nazaré suites. */
 import { IDLE_INPUT, SURF_STEP, climbOf, createSurfState, stepSurf } from '../games/nazare/surfPhysics';
 import type { SurfEvent, SurfInput, SurfState, SwellPreset, WaveSide } from '../games/nazare/types';
-import { clamp, waveCrestZ } from '../games/nazare/waveMath';
+import { SWELL_CONFIGS, clamp, sampleWaveAt, waveCrestZ, waveLineX, waveParams } from '../games/nazare/waveMath';
 
 export type Dir = -1 | 1;
 export const SIDES: readonly (readonly [Dir, WaveSide])[] = [
@@ -103,4 +103,49 @@ export function charger(dir: Dir, wantBarrelSec = 1.6): Bot {
 
 export function dropped(preset: SwellPreset, dir: Dir): SurfState {
   return run(createSurfState(preset), take(dir), 15, (s) => s.phase === 'drop').state;
+}
+
+/** A surfer in trim on the open face `q` metres ahead of the break, `u` of the way down it. */
+export function onTheFace(preset: SwellPreset, dir: Dir, q: number, u: number, extra: Partial<SurfState> = {}): SurfState {
+  const swell = SWELL_CONFIGS[preset];
+  const t = 14;
+  const p = waveParams(t, swell, 0);
+  const x = waveLineX(p, dir, q);
+  const z = waveCrestZ(x) - u * swell.faceWidth;
+  const wave = sampleWaveAt(p, x, z);
+  return {
+    ...createSurfState(preset),
+    t,
+    rideTime: 7,
+    x,
+    z,
+    y: wave.height,
+    wave,
+    phase: 'riding',
+    inBarrel: false,
+    barrelRun: 0,
+    pendingBarrelScore: 0,
+    direction: dir,
+    rideSide: wave.side,
+    heading: (dir * Math.PI) / 2,
+    headingRate: 0,
+    speed: swell.peelSpeed,
+    crouch: 0.3,
+    turnLoad: 0,
+    rhythm: 0,
+    turnCooldown: 0,
+    dropDepth: 0,
+    climbedFrom: u,
+    // A turn has to cover some face to count: where this one came down from, and where it climbed from.
+    rangeTop: extra.dropDepth ? 0.2 : u,
+    rangeBase: Math.max(extra.climbedFrom ?? u, u),
+    topClimb: 0,
+    topReach: 1,
+    cutbackSwing: 0,
+    cutbackPocket: Infinity,
+    foamExposure: 0,
+    lipExposure: 0,
+    pearlExposure: 0,
+    ...extra,
+  };
 }

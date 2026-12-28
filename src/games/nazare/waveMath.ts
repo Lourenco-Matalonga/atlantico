@@ -74,6 +74,11 @@ export function mix(a: number, b: number, t: number): number {
   return a + (b - a) * t;
 }
 
+/** Closes in on the target at the same pace whatever the frame rate. */
+export function damp(current: number, target: number, rate: number, dt: number): number {
+  return current + (target - current) * (1 - Math.exp(-rate * dt));
+}
+
 export function smoothstep(lo: number, hi: number, value: number): number {
   const t = clamp((value - lo) / (hi - lo), 0, 1);
   return t * t * (3 - 2 * t);
@@ -121,17 +126,6 @@ export function waveCharacter(seed: number): WaveCharacter {
   return lastCharacter;
 }
 
-/** What a surfer would call this one from the channel. */
-export function describeWave(seed: number): string {
-  const wave = waveCharacter(seed);
-  if (seed === 0) return 'Textbook peak';
-  if (wave.slab > 0.5) return wave.height > 1 ? 'Heavy slab' : 'Shallow slab';
-  if (wave.bowl > 0.78) return wave.bowlAt < 0.5 ? 'Early bowl' : 'Late bowl';
-  if (wave.hollow > 1.08) return 'Long tube';
-  if (wave.slab < -0.55) return 'Rolling wall';
-  if (wave.height > 1) return 'Set wave';
-  return wave.wind > 1.1 ? 'Wind-combed wall' : 'Clean wall';
-}
 
 // --------------------------------------------------------------- the wave line
 

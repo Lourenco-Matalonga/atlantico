@@ -14,7 +14,7 @@ const THUMBS = /stick|Pump|Tuck In/;
 
 const summary = (over: Partial<RideSummary>): RideSummary => ({
   outcome: 'wipeout', cause: 'whitewater', lesson: 'slow', exit: null, side: 'right', peakWaveM: 20, topSpeedKmh: 60,
-  distanceM: 200, barrelSec: 0, bestBarrelSec: 0, rideSec: 12, score: 1000, ...over,
+  distanceM: 200, barrelSec: 0, bestBarrelSec: 0, rideSec: 12, score: 1000, swell: 'nazare22', board: 'gun', commitment: 0.6, moves: {}, ...over,
 });
 
 describe('warnings', () => {
