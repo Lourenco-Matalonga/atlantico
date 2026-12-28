@@ -396,6 +396,8 @@ function surfMaterial(uniforms: { uTime: { value: number }; uFoam: { value: THRE
         f = f * f * (3.0 - 2.0 * f);
         return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y);
       }
+      // Foam has no grain: a finer layer turned across the coarse one hides the squares either would show from the air.
+      float froth(vec2 p) { return noise(p) * 0.6 + noise(mat2(0.8, -0.6, 0.6, 0.8) * p * 2.7 + 11.0) * 0.4; }
       void main() {
         float along = vUv.x, out_ = vUv.y;
         // Swell comes in from the open sea in long lines, never quite straight, a breaker every ${SURF_M.apart} metres.
@@ -406,14 +408,14 @@ function surfMaterial(uniforms: { uTime: { value: number }; uFoam: { value: THRE
         // It breaks as the water shoals: a bright front, a lace of foam trailing behind it.
         float breaking = smoothstep(${SURF_M.breakers.toFixed(1)}, 34.0, out_);
         float front = smoothstep(0.8, 0.97, crest) * smoothstep(1.0, 0.985, crest);
-        float lace = smoothstep(0.5, 0.0, crest) * 0.55 * noise(vec2(along * 0.5 + wave * 3.1, out_ * 0.45 - uTime * 0.5));
+        float lace = smoothstep(0.5, 0.0, crest) * 0.55 * froth(vec2(along * 0.5 + wave * 3.1, out_ * 0.45 - uTime * 0.5));
         float torn = smoothstep(0.22, 0.6, noise(vec2(along * 0.07 + wave * 7.3, uTime * 0.06 + wave)));
         float surf = (front * torn + lace) * breaking;
         // Out beyond the breakers the swell only shows as a glint on its back.
         float swell = smoothstep(0.86, 1.0, crest) * 0.16 * (1.0 - breaking) * smoothstep(${SURF_M.reach.toFixed(1)}, ${(SURF_M.reach * 0.7).toFixed(1)}, out_);
         // And where it meets the shore it runs up and slides back, white.
         float reach = 5.0 + 4.0 * sin(uTime * 0.55 + along * 0.045) + 3.0 * noise(vec2(along * 0.2, uTime * 0.3));
-        float wash = smoothstep(reach + 9.0, reach - 2.0, out_) * (0.4 + 0.6 * noise(vec2(along * 0.6, out_ * 0.7 + uTime * 0.8)));
+        float wash = smoothstep(reach + 9.0, reach - 2.0, out_) * (0.4 + 0.6 * froth(vec2(along * 0.6, out_ * 0.7 + uTime * 0.8)));
         float foam = clamp(surf + wash, 0.0, 1.0) * mix(0.7, 1.0, vSandy) + swell;
         // A mole shelters the water behind it: the surf dies away towards either end of its run.
         float sheltered = smoothstep(0.0, ${SURF_M.breakers.toFixed(1)}, vEnd + noise(vec2(out_ * 0.05, wave)) * 30.0 - 12.0);

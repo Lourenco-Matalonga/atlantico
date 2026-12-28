@@ -1361,7 +1361,8 @@ export class PortoEngine {
   private moveCamera(dt: number): void {
     if (this.phase === 'drone' && !this.blend) {
       this.flyDrone(dt);
-      this.pose = this.drone;
+      // Tilted flat with a cliff behind it, the drone's eye would back into the hill: it looks from above it instead.
+      this.pose = clearOfGround(this.drone, this.flightGround);
       return;
     }
     const live =

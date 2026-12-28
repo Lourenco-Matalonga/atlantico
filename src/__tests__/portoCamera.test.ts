@@ -32,6 +32,20 @@ describe('a camera in flight', () => {
     expect(buried).toBeGreaterThan(5);
   });
 
+  it('keeps a drone out of the cliff behind it when it is tilted flat over the quay', () => {
+    // Over the river bank looking south, away from the hill: the flatter the tilt, the further back and lower the eye.
+    for (const pitch of [30, 48, 62, 74, 82]) {
+      const drone: CameraPose = { ...river, altitudeM: 4, distanceM: 140, pitch, bearing: 180 };
+      const eye = eyeOf(drone);
+      const clear = eyeOf(clearOfGround(drone, hill));
+      expect(clear.altitudeM).toBeGreaterThanOrEqual(hill(clear.at) + EYE_CLEARANCE_M - 1e-9);
+      // Steep enough, it was in the open all along and nothing changes.
+      if (eye.altitudeM >= hill(eye.at) + EYE_CLEARANCE_M) expect(clearOfGround(drone, hill)).toBe(drone);
+    }
+    const flat = eyeOf({ ...river, altitudeM: 4, distanceM: 140, pitch: 82, bearing: 180 });
+    expect(flat.altitudeM).toBeLessThan(hill(flat.at));
+  });
+
   it('lifts the view whole: it looks the same way from the same distance, and never lower than it was', () => {
     fc.assert(
       fc.property(
