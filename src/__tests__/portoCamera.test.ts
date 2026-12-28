@@ -4,7 +4,8 @@ import * as THREE from 'three';
 import { GTAOPass } from 'three/examples/jsm/postprocessing/GTAOPass.js';
 import { describe, expect, it } from 'vitest';
 import { AWNING_BAND_M, AWNING_REACH_M, DRONE_CLEARANCE_M, EYE_CLEARANCE_M, awningShift, blendPose, clearOfGround, eyeOf, overTheRoofs, speedFov, type CameraPose, type Sightline } from '../games/porto/cameraRig';
-import { METERS_PER_DEG_LNG } from '../games/porto/geoPhysics';
+import { METERS_PER_DEG_LNG, metersBetween, travel } from '../games/porto/geoPhysics';
+import { TRAM_BODY, TRAM_VIEW_MARGIN_M, clearOfTram, type TramPose } from '../games/porto/tram';
 import type { LngLat } from '../games/porto/types';
 import { OCCLUSION_REACH_M, ambientOcclusion, castsNoOcclusion, occlusionEye } from '../games/porto/worldScene';
 
@@ -336,6 +337,70 @@ describe('a drone over the roofs', () => {
           expect({ ...seen, pitch: 0 }).toEqual({ ...pose, pitch: 0 });
           const eye = eyeOf(seen);
           if (seen.pitch > 8) expect(eye.altitudeM).toBeGreaterThanOrEqual(ground(eye.at) + DRONE_CLEARANCE_M - 1e-6);
+        },
+      ),
+    );
+  });
+});
+
+describe('a camera beside the tram', () => {
+  /** The tram half way up Rua de 31 de Janeiro, climbing east. */
+  const tram: TramPose = { at: [-8.6087, 41.1461], bearingDeg: 89 };
+  /** A point so far along the car and so far to its right, from its middle. */
+  const beside = (alongM: number, rightM: number, pose: TramPose = tram): LngLat => travel(travel(pose.at, pose.bearingDeg, alongM), pose.bearingDeg + 90, rightM);
+  /** Is this point inside the body itself: its panels, without the room a camera keeps from them? */
+  const inside = (at: LngLat, pose: TramPose): boolean => {
+    const [east, north] = [(at[0] - pose.at[0]) * METERS_PER_DEG_LNG, (at[1] - pose.at[1]) * 111_132];
+    const turn = (pose.bearingDeg * Math.PI) / 180;
+    const [along, across] = [east * Math.sin(turn) + north * Math.cos(turn), east * Math.cos(turn) - north * Math.sin(turn)];
+    return Math.abs(along) < TRAM_BODY.halfLengthM && Math.abs(across) < TRAM_BODY.halfWidthM;
+  };
+
+  it('is stopped at the side of the car when the rider is on one side of it and the eye would be on the other', () => {
+    const [rider, eye] = [beside(0, 2.5), beside(0, -4)];
+    const clear = clearOfTram(tram, rider, eye, 1.2, 2.4);
+    // Two and a half metres off the middle of a car 2.24 m wide: a little under 1.4 m to its panels, less the room kept.
+    expect(clear).toBeCloseTo(2.5 - TRAM_BODY.halfWidthM - TRAM_VIEW_MARGIN_M, 2);
+    expect(clear).toBeLessThan(metersBetween(rider, eye));
+  });
+
+  it('is left alone by a tram that is not in the way: beside the line, behind it, or far up the street', () => {
+    const rider = beside(0, 2.5);
+    for (const eye of [beside(-6, 3.5), beside(0, 9), beside(7, 2)]) expect(clearOfTram(tram, rider, eye, 1.2, 2.4)).toBeCloseTo(metersBetween(rider, eye), 6);
+    const far: TramPose = { at: travel(tram.at, 89, 80), bearingDeg: 89 };
+    expect(clearOfTram(far, rider, beside(0, -4), 1.2, 2.4)).toBeCloseTo(6.5, 6);
+  });
+
+  it('looks over the roof from high enough, and not from the height of its windows', () => {
+    const [rider, eye] = [beside(0, 6), beside(0, -6)];
+    const over = TRAM_BODY.heightM + TRAM_VIEW_MARGIN_M + 0.2;
+    expect(clearOfTram(tram, rider, eye, over, over)).toBeCloseTo(12, 6);
+    expect(clearOfTram(tram, rider, eye, 1.8, 1.8)).toBeLessThan(6);
+    // Coming down across it: over the near panel, into the far one.
+    expect(clearOfTram(tram, rider, eye, over + 2, 0.5)).toBeLessThan(6);
+  });
+
+  it('never leaves the eye inside the car, wherever the rider and the eye are, whichever way the tram is going', () => {
+    fc.assert(
+      fc.property(
+        fc.double({ min: 0, max: 360, noNaN: true }),
+        fc.double({ min: -9, max: 9, noNaN: true }),
+        fc.double({ min: -7, max: 7, noNaN: true }),
+        fc.double({ min: -9, max: 9, noNaN: true }),
+        fc.double({ min: -7, max: 7, noNaN: true }),
+        fc.double({ min: 0.4, max: 3, noNaN: true }),
+        fc.double({ min: 0.4, max: 3, noNaN: true }),
+        (bearingDeg, riderAlong, riderRight, eyeAlong, eyeRight, riderHigh, eyeHigh) => {
+          const pose: TramPose = { at: tram.at, bearingDeg };
+          const [rider, eye] = [beside(riderAlong, riderRight, pose), beside(eyeAlong, eyeRight, pose)];
+          // Somebody riding in the street, not through the car.
+          fc.pre(!inside(rider, pose) && (Math.abs(riderAlong) > TRAM_BODY.halfLengthM + TRAM_VIEW_MARGIN_M || Math.abs(riderRight) > TRAM_BODY.halfWidthM + TRAM_VIEW_MARGIN_M));
+          const total = metersBetween(rider, eye);
+          const clear = clearOfTram(pose, rider, eye, riderHigh, eyeHigh);
+          expect(clear).toBeGreaterThanOrEqual(0);
+          expect(clear).toBeLessThanOrEqual(total + 1e-9);
+          // Wherever the camera is let go to, and anywhere short of it, it is in the street.
+          if (total > 1e-6) for (const part of [1, 0.75, 0.5]) expect(inside(travel(rider, (Math.atan2((eye[0] - rider[0]) * METERS_PER_DEG_LNG, (eye[1] - rider[1]) * 111_132) * 180) / Math.PI, clear * part), pose)).toBe(false);
         },
       ),
     );

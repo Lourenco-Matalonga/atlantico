@@ -37,6 +37,7 @@ import { CityStream, nextMapStatus, type StreamBudget } from './osmTileStream';
 import { Pedestrians } from './pedestrians';
 import { Sandbox, type SandboxEvent } from './sandbox';
 import { aspectFor } from './signals';
+import { clearOfTram } from './tram';
 import type { SparkStyle } from './effects';
 import type { GearId, LightingMood, LngLat, Look, MapStatus, OutfitId, PortoHudSnapshot, PortoLandmarkId, PortoPhase, PortoPlaceId, RideCamera, VehicleId } from './types';
 import { clearOfVehicle, getVehicle, type MotorVoice } from './vehicles';
@@ -1307,7 +1308,12 @@ export class PortoEngine {
     const { pose } = this.game;
     const above = this.aboveGround(positionOf(pose), pose.elevationM);
     // Houses, and what stands in the street: no camera sits in a tree's crown or against a lamp post.
-    return Math.min(this.city.walls.clearView(from, to, fromHeightM + above, toHeightM + above), this.city.walls.clearOfPoles(from, to, fromHeightM + above, toHeightM + above));
+    const clear = Math.min(this.city.walls.clearView(from, to, fromHeightM + above, toHeightM + above), this.city.walls.clearOfPoles(from, to, fromHeightM + above, toHeightM + above));
+    // Nor among the seats of the tram, when it is the tram that is passing.
+    const { tram, tramM } = this.game;
+    if (!tram || tramM === null) return clear;
+    const rails = pose.elevationM - tramM;
+    return Math.min(clear, clearOfTram(tram.pose, from, to, fromHeightM + rails, toHeightM + rails));
   };
 
   private readonly redLight = (at: LngLat, headingDeg: number): number | null => {

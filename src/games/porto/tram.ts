@@ -3,7 +3,7 @@
  * Praça da Liberdade, up 31 de Janeiro to Batalha and back by Passos Manuel. The track is the one mapped in the street
  * tiles, so the car runs on the rails drawn in the road. It keeps to its timetable whoever is in the way, but it does brake.
  */
-import { bearingBetween, clamp, metersBetween, travel, type GeoScooterState } from './geoPhysics';
+import { METERS_PER_DEG_LAT, METERS_PER_DEG_LNG, bearingBetween, clamp, metersBetween, travel, type GeoScooterState } from './geoPhysics';
 import type { LngLat, VehicleId } from './types';
 import { getVehicle, type Contact } from './vehicles';
 
@@ -205,4 +205,42 @@ export function tramContact(tram: TramPose, kind: VehicleId | null, body: Readon
     }
   }
   return best;
+}
+
+/** A camera keeps this far off the tram's panels: more than its own near plane. */
+export const TRAM_VIEW_MARGIN_M = 0.4;
+
+/**
+ * Metres from one point towards another before the line runs into the tram's body: the whole way when it does not, or
+ * when it passes over the roof. A camera that follows somebody riding beside the tram stops short of its side instead of
+ * sitting among the seats. Heights are above the rails under the tram.
+ */
+export function clearOfTram(tram: TramPose, from: LngLat, to: LngLat, fromHeightM: number, toHeightM: number): number {
+  const total = metersBetween(from, to);
+  if (total < 1e-6) return total;
+  const turn = (tram.bearingDeg * Math.PI) / 180;
+  /** Along the car and across it, from its middle. */
+  const within = ([lng, lat]: LngLat): [along: number, across: number] => {
+    const [east, north] = [(lng - tram.at[0]) * METERS_PER_DEG_LNG, (lat - tram.at[1]) * METERS_PER_DEG_LAT];
+    return [east * Math.sin(turn) + north * Math.cos(turn), east * Math.cos(turn) - north * Math.sin(turn)];
+  };
+  const [start, end] = [within(from), within(to)];
+  const half = [TRAM_BODY.halfLengthM + TRAM_VIEW_MARGIN_M, TRAM_BODY.halfWidthM + TRAM_VIEW_MARGIN_M];
+  // The part of the line, as fractions of it, that lies inside the car's outline.
+  let [enter, leave] = [0, 1];
+  for (const axis of [0, 1] as const) {
+    const run = end[axis] - start[axis];
+    if (Math.abs(run) < 1e-9) {
+      if (Math.abs(start[axis]) >= half[axis]!) return total;
+      continue;
+    }
+    const [a, b] = [(-half[axis]! - start[axis]) / run, (half[axis]! - start[axis]) / run];
+    enter = Math.max(enter, Math.min(a, b));
+    leave = Math.min(leave, Math.max(a, b));
+    if (enter >= leave) return total;
+  }
+  const heightAt = (fraction: number): number => fromHeightM + (toHeightM - fromHeightM) * fraction;
+  // Over the roof all the way across: the tram is under the line, not in it.
+  if (Math.min(heightAt(enter), heightAt(leave)) > TRAM_BODY.heightM + TRAM_VIEW_MARGIN_M) return total;
+  return total * enter;
 }
