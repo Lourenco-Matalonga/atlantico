@@ -1,4 +1,5 @@
 /** What stands on the pavements besides lamps and trees: bollards, bins, pillar boxes, café tables, and washing overhead. */
+import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import { buildChunk, hangLaundry, prepareTile } from '../games/porto/chunkBuilder';
 import { METERS_PER_DEG_LAT, METERS_PER_DEG_LNG, metersBetween } from '../games/porto/geoPhysics';
@@ -7,6 +8,7 @@ import { CHUNKS, levelled, tileFrame, toLocalTile, type Ground } from '../games/
 import { ROAD_SPECS, emptyTile, isOldTown, type CityTile } from '../games/porto/osmTiles';
 import type { RoadKind, Street } from '../games/porto/roads';
 import { CLUTTER, CLUTTER_BODY, CLUTTER_ROW, polesOf } from '../games/porto/streetFurniture';
+import { clutterGeometry, type ClutterModels } from '../games/porto/tileMeshBuilder';
 import type { LngLat } from '../games/porto/types';
 
 /** The tile the Ribeira and the cathedral hill lie in. */
@@ -144,5 +146,51 @@ describe('washing', () => {
     const boavista: LngLat = [-8.632, 41.1445];
     expect(isOldTown(boavista)).toBe(false);
     expect(hangLaundry(balconies(boavista), tile, FLAT)).toEqual([]);
+  });
+});
+
+describe('the clutter of a chunk as the picture has it', () => {
+  /** A white box of its own size for each model, so each can be told from the others by its vertices. */
+  const model = (size: number): THREE.BufferGeometry => {
+    const box = new THREE.BoxGeometry(size, size, size).toNonIndexed();
+    box.setAttribute('color', new THREE.BufferAttribute(new Float32Array(box.getAttribute('position').count * 3).fill(1), 3));
+    return box;
+  };
+  const models: ClutterModels = { bollard: model(0.3), litterBin: model(0.5), pillarBox: model(0.6), cafeTable: model(0.8), parasol: model(2.4), laundry: model(1.1) };
+  const each = model(1).getAttribute('position').count;
+  const row = (x: number, kind: number, tone = 0): number[] => [x, 30, 5, 0, kind, tone];
+
+  it('is two draw calls at most: stone, cane and cloth in one mesh, cast iron in the other', () => {
+    const clutter = new Float32Array([...row(0, CLUTTER.bollard), ...row(4, CLUTTER.bollard), ...row(8, CLUTTER.bin), ...row(12, CLUTTER.postbox), ...row(16, CLUTTER.table, 0.3), ...row(20, CLUTTER.laundry)]);
+    const { matte, metal } = clutterGeometry(clutter, models);
+    // Two bollards, a table with its parasol, and a washing line; a bin and a pillar box.
+    expect(matte!.getAttribute('position').count).toBe(each * 5);
+    expect(metal!.getAttribute('position').count).toBe(each * 2);
+  });
+
+  it('is nothing at all where the pavement is bare', () => {
+    expect(clutterGeometry(new Float32Array(), models)).toEqual({ matte: null, metal: null });
+    expect(clutterGeometry(new Float32Array(row(0, CLUTTER.bin)), models).matte).toBeNull();
+  });
+
+  it('stands each thing where the chunk put it, turned as it was turned', () => {
+    const { matte } = clutterGeometry(new Float32Array([40, 31, -7, Math.PI / 2, CLUTTER.bollard, 0]), models);
+    matte!.computeBoundingBox();
+    const middle = matte!.boundingBox!.getCenter(new THREE.Vector3());
+    expect(middle.x).toBeCloseTo(40, 5);
+    expect(middle.y).toBeCloseTo(31, 5);
+    expect(middle.z).toBeCloseTo(-7, 5);
+  });
+
+  it('dyes each café’s parasol its own colour and leaves its chairs alone', () => {
+    const shades = new Set<string>();
+    for (const tone of [0.05, 0.25, 0.45, 0.65, 0.85]) {
+      const color = clutterGeometry(new Float32Array(row(0, CLUTTER.table, tone)), models).matte!.getAttribute('color');
+      // The table comes first, and stays white; the parasol after it is dyed.
+      expect([color.getX(0), color.getY(0), color.getZ(0)]).toEqual([1, 1, 1]);
+      shades.add([color.getX(each), color.getY(each), color.getZ(each)].map((v) => v.toFixed(2)).join());
+    }
+    expect(shades.size).toBe(5);
+    expect(shades.has('1.00,1.00,1.00')).toBe(false);
   });
 });
