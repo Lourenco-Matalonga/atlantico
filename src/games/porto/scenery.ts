@@ -50,6 +50,16 @@ const east = (lng: number): number => (lng - SCENERY_ORIGIN[0]) * METERS_PER_DEG
 const south = (lat: number): number => (SCENERY_ORIGIN[1] - lat) * METERS_PER_DEG_LAT;
 
 /** A terrace is fourteen metres of wall: one is only built where the hill is clear that far about, and no steeper than a wall can hold. */
+/**
+ * The names on the lodge roofs are read from the other bank, four hundred metres off: letters the height of a storey.
+ * They look north, so the sun is never on them; whitewash stays white in the shade, and after dark they are lit.
+ */
+export const ROOF_SIGN = { tallM: 3.3, perLetterM: 1.8, shadeGlow: 0.3, litGlow: 0.62 } as const;
+
+export function roofSignGlow(night: number): number {
+  return ROOF_SIGN.shadeGlow + (ROOF_SIGN.litGlow - ROOF_SIGN.shadeGlow) * Math.min(1, Math.max(0, night));
+}
+
 export const TERRACE = { roomM: 9, gentlest: 0.1, steepest: 0.4 } as const;
 
 /** What grows where: the same every time. */
@@ -513,7 +523,7 @@ export class Scenery {
   update(timeS: number, night: number, eye: THREE.Vector3 | null, groundAt: (at: LngLat) => number | null): void {
     this.uniforms.uTime.value = timeS % 4096;
     this.uniforms.uFoam.value.copy(WHITE_DAY).lerp(WHITE_NIGHT, night);
-    for (const material of this.letters) material.emissiveIntensity = 0.04 + night * 0.5;
+    for (const material of this.letters) material.emissiveIntensity = roofSignGlow(night);
     if (eye) this.eye.copy(eye).sub(this.group.position);
     for (const bed of this.beds) bed.mesh.visible = !eye || bed.middle.distanceTo(this.eye) < SEEN_M + CELL_M;
 
@@ -591,7 +601,7 @@ export class Scenery {
   /** Tall white letters on an iron frame, looking north over the river at the city. */
   private roofSign({ at, footM, lettersM, text }: (typeof LODGE_SIGNS)[number]): THREE.Group {
     const group = new THREE.Group();
-    const [wide, tall] = [text.length * 1.5, 2.7];
+    const [wide, tall] = [text.length * ROOF_SIGN.perLetterM, ROOF_SIGN.tallM];
     const b = new GeoBatch();
     const IRON = '#2a2d2f';
     const posts = Math.max(3, Math.round(wide / 3.2));
@@ -614,7 +624,7 @@ export class Scenery {
         ctx.fillText(text, 512, 86, 1004);
       });
       map.anisotropy = 8;
-      const material = new THREE.MeshStandardMaterial({ map, alphaTest: 0.45, roughness: 0.7, emissive: '#fff4dc', emissiveMap: map, emissiveIntensity: 0.04 });
+      const material = new THREE.MeshStandardMaterial({ map, alphaTest: 0.45, roughness: 0.7, emissive: '#fff4dc', emissiveMap: map, emissiveIntensity: roofSignGlow(0) });
       this.letters.push(material);
       // North is −z: the letters are turned to face it.
       const face = new THREE.Mesh(new THREE.PlaneGeometry(wide, tall).rotateY(Math.PI), material);

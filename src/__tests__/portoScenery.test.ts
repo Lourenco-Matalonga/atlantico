@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { WATER_LEVEL_M } from '../games/porto/demLoader';
 import { METERS_PER_DEG_LAT, METERS_PER_DEG_LNG, metersBetween } from '../games/porto/geoPhysics';
 import { HERO_SITES } from '../games/porto/heroSites';
-import { FLOCKS, SCENERY_ORIGIN, SURF_M, Scenery, TERRACE, cypress, gull, gullAt, olive, palm, pine, plantings, rabelo, surfGeometry, surfRuns, terrace } from '../games/porto/scenery';
+import { FLOCKS, ROOF_SIGN, SCENERY_ORIGIN, SURF_M, Scenery, TERRACE, cypress, gull, gullAt, olive, palm, pine, plantings, rabelo, roofSignGlow, surfGeometry, surfRuns, terrace } from '../games/porto/scenery';
 import { BERTHS, COAST, HILLSIDE, LODGE_SIGNS, PALMS } from '../games/porto/sceneryData';
 import type { LngLat } from '../games/porto/types';
 
@@ -313,5 +313,16 @@ describe('the scenery in the scene', () => {
 
   it('stands a frame for every roof sign', () => {
     expect(scenery.signs.children.length).toBe(LODGE_SIGNS.length);
+  });
+
+  it('letters them to be read from the other bank, white in the shade and lit after dark', () => {
+    // Four hundred metres of river: a letter must stand a storey tall to be more than a speck from the Ribeira.
+    expect(ROOF_SIGN.tallM).toBeGreaterThanOrEqual(3);
+    expect(ROOF_SIGN.tallM).toBeLessThan(5);
+    for (const { text } of LODGE_SIGNS) expect(text.length * ROOF_SIGN.perLetterM).toBeLessThan(28);
+    expect(roofSignGlow(0)).toBeGreaterThan(0.25);
+    expect(roofSignGlow(1)).toBeGreaterThan(roofSignGlow(0));
+    expect(roofSignGlow(1)).toBeLessThan(1);
+    fc.assert(fc.property(fc.double({ min: -2, max: 3, noNaN: true }), fc.double({ min: -2, max: 3, noNaN: true }), (a, b) => roofSignGlow(Math.min(a, b)) <= roofSignGlow(Math.max(a, b))));
   });
 });
