@@ -316,8 +316,8 @@ function pistol(sleeve: string): Built {
 function smg(sleeve: string): Built {
   const fixed = new GeoBatch();
   const moving = new GeoBatch();
-  // A compact machine pistol: boxy receiver, rail along the top, stick magazine ahead of the guard, stub of a stock.
-  fixed.box('steel', [0.042, 0.058, 0.265], [0, 0.03, -0.092], STEEL);
+  // A compact machine pistol: a receiver bevelled along the top, a rail on it, a stick magazine ahead of the guard.
+  fixed.add('steel', bar([[-0.021, 0.001], [0.021, 0.001], [0.021, 0.047], [0.0135, 0.059], [-0.0135, 0.059], [-0.021, 0.047]], 0.0405, -0.2245), [0, 0, 0], STEEL);
   fixed.box('polymer', [0.024, 0.008, 0.2], [0, 0.063, -0.09], BLACK);
   for (let k = 0; k < 10; k += 1) fixed.box('steel', [0.026, 0.0045, 0.008], [0, 0.0692, -0.002 - k * 0.0195], STEEL_WORN);
   fixed.box('polymer', [0.047, 0.052, 0.112], [0, 0.021, -0.176], POLYMER);
@@ -328,7 +328,9 @@ function smg(sleeve: string): Built {
   fixed.add('polymer', new THREE.BoxGeometry(0.027, 0.16, 0.036), [0, -0.085, -0.108], '#0e0f12', [0.1, 0, 0]);
   fixed.add('steel', new THREE.BoxGeometry(0.03, 0.008, 0.04), [0, -0.166, -0.116], STEEL, [0.1, 0, 0]);
   fixed.box('polymer', [0.031, 0.082, 0.031], [0, -0.046, -0.196], POLYMER);
-  fixed.box('steel', [0.03, 0.034, 0.046], [0, 0.03, 0.062], STEEL_WORN);
+  // The end cap, with the loop a sling clips to.
+  fixed.box('polymer', [0.036, 0.046, 0.006], [0, 0.027, 0.0435], POLYMER);
+  fixed.add('steel', new THREE.TorusGeometry(0.0075, 0.0017, 6, 14), [0, 0.012, 0.0505], STEEL_WORN, [0, Math.PI / 2, 0]);
   fixed.box('polymer', [0.0015, 0.014, 0.036], [0.0214, 0.042, -0.06], BLACK);
   pistolGrip(fixed, 0.031);
   // Hooded front sight.
