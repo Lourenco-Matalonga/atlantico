@@ -3,6 +3,7 @@ import { WATER_LEVEL_M } from './demLoader';
 import { CoverageMap } from './coverage';
 import { bearingBetween } from './geoPhysics';
 import { gradeGround, type Profile } from './grading';
+import { isHeroPlot } from './heroSites';
 import { belongsTo, belowDeck, buildHouse, houseSinks, triangulate, type HouseContext, type SignSpec } from './houses';
 import { BLOCKS, CHUNKS, boundsOf, bridgeCeiling, bridgeFloor, inRect, levelled, nearestOnLine, overlaps, type Ground, type LocalTile, type Point, type Rect } from './localTile';
 import { MeshSink, buffersOf, rgb, type MeshData } from './meshSink';
@@ -108,7 +109,8 @@ export function buildChunk(tile: PreparedTile, cx: number, cz: number, natural: 
   const sinks = houseSinks();
   const context: HouseContext = { tile, rect, field, height, detailed: true };
   const houses = tile.houses.filter((house) => belongsTo(house, rect)).flatMap((house) => belowDeck(house, height) ?? []);
-  for (const house of houses) buildHouse(house, context, sinks);
+  // A hero building is modelled by hand: its plot keeps its walls for whoever runs into them, and gets no generic façade.
+  for (const house of houses) if (!isHeroPlot(house.source.center, house.source.areaM2)) buildHouse(house, context, sinks);
   buildShore(tile, rect, height, cover, sinks.trim);
 
   const furniture = furnish(tile, rect, field, height, cover, sinks.signs);
@@ -158,7 +160,7 @@ export function buildBlock(tile: PreparedTile, bx: number, bz: number, height: G
       const part = chunkRect(tile, cx, cz);
       distantGround(terrain, part, rect, height, BLOCK_TERRAIN, cell);
       for (const house of tile.houses) {
-        if (house.source.areaM2 < SKYLINE_MIN_M2 || !belongsTo(house, part)) continue;
+        if (house.source.areaM2 < SKYLINE_MIN_M2 || !belongsTo(house, part) || isHeroPlot(house.source.center, house.source.areaM2)) continue;
         const [w, r] = [sinks.walls.count, sinks.roofs.count];
         const kept = belowDeck(house, height);
         if (kept) buildHouse(kept, context, sinks);

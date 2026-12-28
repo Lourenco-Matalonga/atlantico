@@ -5,6 +5,7 @@
 import { keepOffDeck, keepOnDeck, onAnyDeck, rideSurface } from './bridges';
 import type { DemLoader } from './demLoader';
 import { METERS_PER_DEG_LAT, METERS_PER_DEG_LNG, trustedElevation, type GroundSampler, type Obstacles, type SlideResult } from './geoPhysics';
+import { slidePastPosts } from './heroSites';
 import type { CityStream } from './osmTileStream';
 import { ROAD_SPECS } from './osmTiles';
 import type { SegmentSpot } from './roads';
@@ -54,8 +55,14 @@ export class CityWorld {
     return Math.max(0, elevationM - (this.surfaceAt(at) ?? elevationM));
   }
 
-  /** Houses, trees, posts, railings and the river block the way, unless one is above them. */
+  /** Houses, trees, posts, railings and the river block the way, unless one is above them. So do the hero buildings no map calls a house. */
   readonly obstacles: Obstacles = (from, to, elevationM, clearanceM) => {
+    const free = this.throughCity(from, to, elevationM, clearanceM);
+    const post = slidePastPosts(from, free.at, clearanceM);
+    return post ? { ...free, at: post.at, kept: free.kept * post.kept, hit: free.hit ?? { kind: 'wall', normal: post.normal } } : free;
+  };
+
+  private readonly throughCity: Obstacles = (from, to, elevationM, clearanceM) => {
     const railed = keepOnDeck(from, to, elevationM, clearanceM);
     if (railed) return railed;
     // The railings turn away whoever comes at a deck from the side. A street that runs level beside one is its slip lane, and merges.

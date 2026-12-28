@@ -391,6 +391,7 @@ export class WorldScene implements CitySink {
       const ground = groundAt(landmark.at);
       landmark.group.visible = landmark.grounded && (ground !== null || landmark.group.position.y > 0);
       if (ground !== null && Math.abs(ground - landmark.group.position.y) > 0.05) this.stand(landmark.group, landmark.at, ground);
+      if (landmark.group.visible) landmark.tick?.(this.clock, this.night);
     }
   }
 
