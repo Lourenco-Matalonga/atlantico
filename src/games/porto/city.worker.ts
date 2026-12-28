@@ -2,7 +2,7 @@
 import { blockBuffers, buildBlock, buildChunk, chunkBuffers, describeSignal, prepareTile, type PreparedTile } from './chunkBuilder';
 import { BLOCK_PATCH, CHUNK_PATCH, TILE_PATCH, type CityJobs, type JobName, type Request } from './cityProtocol';
 import { gradeStreets, type Profile } from './grading';
-import { BLOCKS, CHUNKS, HeightPatch, PATCH_MARGIN, bridgePins, levelled, localStreets, tileFrame, toLocalTile } from './localTile';
+import { BLOCKS, CHUNKS, HeightPatch, PATCH_MARGIN, levelled, localStreets, streetPins, tileFrame, toLocalTile } from './localTile';
 import { DEM_TILE_PX } from './demLoader';
 import { METERS_PER_DEG_LAT, METERS_PER_DEG_LNG } from './geoPhysics';
 import { buffersOf } from './meshSink';
@@ -56,10 +56,10 @@ const handlers: Handlers = {
       const updated: PreparedTile = { ...tile, streets, junctions: findJunctions(streets) };
       tiles.set(keyOf(id), updated);
       rawStreets.delete(keyOf(id));
-      profiles.set(keyOf(id), gradeStreets(levelled(updated), natural, { x0: 0, z0: 0, x1: updated.widthM, z1: updated.depthM }, bridgePins(id)));
+      profiles.set(keyOf(id), gradeStreets(levelled(updated), natural, { x0: 0, z0: 0, x1: updated.widthM, z1: updated.depthM }, streetPins(id)));
       return [null, []];
     }
-    profiles.set(keyOf(id), gradeStreets(levelled(tile), natural, { x0: 0, z0: 0, x1: tile.widthM, z1: tile.depthM }, bridgePins(id)));
+    profiles.set(keyOf(id), gradeStreets(levelled(tile), natural, { x0: 0, z0: 0, x1: tile.widthM, z1: tile.depthM }, streetPins(id)));
     return [null, []];
   },
   chunk({ id, cx, cz, heights, options }) {

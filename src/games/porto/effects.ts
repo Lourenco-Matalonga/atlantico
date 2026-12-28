@@ -4,6 +4,7 @@ import { halo } from './decals';
 import { METERS_PER_DEG_LAT, METERS_PER_DEG_LNG } from './geoPhysics';
 import { HEISTS, type HeistTarget } from './heists';
 import { patched } from './pbrMaterials';
+import { RaceGates } from './raceGates';
 import type { GearId, HeistId, LngLat } from './types';
 import type { TrailMark } from './wayfinding';
 
@@ -25,7 +26,7 @@ const SMOKE: Record<SmokeStyle, { color: string; count: number; life: number; fr
   dust: { color: '#b3a590', count: 4, life: 1.15, from: 0.5, to: 1.9, rise: 0.5, drift: 1.4, alpha: 0.38 },
 };
 
-export type SparkStyle = 'metal' | 'scrape' | 'stone' | 'bark' | 'leaves' | 'splash' | 'dust' | 'emp' | 'cash';
+export type SparkStyle = 'metal' | 'scrape' | 'stone' | 'bark' | 'leaves' | 'splash' | 'dust' | 'emp' | 'cash' | 'backfire';
 
 interface SparkLook {
   colors: readonly string[];
@@ -54,6 +55,8 @@ const SPARKS: Record<SparkStyle, SparkLook> = {
   stone: { colors: ['#e9dcc4', '#ffd9a0', '#c9b99c'], count: 8, speed: 5, life: 0.4, size: 0.1 },
   emp: { colors: ['#6ff0ff', '#3f9bff', '#ffd76a'], count: 26, speed: 9, life: 0.75, size: 0.13 },
   cash: { colors: ['#f5bd60', '#ffe6a8', '#22c4a8'], count: 34, speed: 7, life: 1.1, size: 0.14 },
+  // A lick of flame at the tailpipe: blue at the root, orange where it tears off.
+  backfire: { colors: ['#ffb45a', '#ff7a2a', '#8fc4ff', '#ffe2a8'], count: 9, speed: 2.6, life: 0.14, size: 0.12, weight: 0.05, spread: 0.06 },
 };
 
 /** A bullet is a streak a finger wide, seen for a frame or two; only the EMP bolt is something to look at. */
@@ -121,6 +124,8 @@ export class Effects {
   private flashPower = 0;
   /** The way to the job in hand. */
   readonly wayfinder = new Wayfinder();
+  /** The gantries of a race, and the grids to start one from. */
+  readonly gates = new RaceGates();
   /** Which way the camera faces, so smoke can face it. */
   readonly face = new THREE.Quaternion();
   private readonly dummy = new THREE.Object3D();
@@ -151,7 +156,7 @@ export class Effects {
     }
     this.muzzleGlow = new THREE.Sprite(new THREE.SpriteMaterial({ map: halo(0.25), color: '#ffd9a0', transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false }));
     this.muzzleGlow.scale.setScalar(0.34);
-    this.group.add(this.muzzle, this.muzzleGlow, this.wayfinder.group);
+    this.group.add(this.muzzle, this.muzzleGlow, this.wayfinder.group, this.gates.group);
   }
 
   get isIdle(): boolean {
@@ -240,6 +245,7 @@ export class Effects {
   update(dt: number): void {
     const { dummy } = this;
     this.wayfinder.update(dt, (at, elevationM) => this.local(at, elevationM));
+    this.gates.update(dt, (at, elevationM) => this.local(at, elevationM));
     for (let i = this.sparks.length - 1; i >= 0; i -= 1) {
       const spark = this.sparks[i]!;
       spark.age += dt;

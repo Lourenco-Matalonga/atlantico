@@ -1,6 +1,7 @@
 /** The scene: the streamed city, everyone in its streets, the light it stands in and the picture it makes. */
 import * as THREE from 'three';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { GTAOPass } from 'three/examples/jsm/postprocessing/GTAOPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
@@ -11,6 +12,10 @@ import { buildBridges, type PlacedBridge } from './bridgeMesh';
 import { eyeOf, type CameraPose } from './cameraRig';
 import { CharacterMesh, easeAngle, type CharacterMotion } from './characterMesh';
 import { Cockpit } from './cockpit';
+import { ViewModel } from './viewModel';
+import { LINE_22, TRAM_BODY } from './tram';
+import { Scenery } from './scenery';
+import { Rails, TramCar, type RailSpan } from './tramMesh';
 import { CrowdMesh, contactShadow, type CrowdBody, type CrowdRider } from './crowdMesh';
 import { WATER_LEVEL_M } from './demLoader';
 import { Effects, HeistBeacons, Skidmarks } from './effects';
@@ -25,6 +30,7 @@ import type { CityTextures } from './pbrTextures';
 import type { Walker } from './pedestrians';
 import { People } from './people';
 import { AIM_SECONDS, type Sandbox } from './sandbox';
+import { LIGHT_FROM_M, STREET_LIGHT, lightNearest, type StreetLight } from './streetLights';
 import { LAMP_HEADS, PropKit } from './streetProps';
 import { assembleBlock, assembleChunk, type CityPiece } from './tileMeshBuilder';
 import type { LightingMood, LngLat } from './types';
@@ -88,9 +94,7 @@ const GRADE = {
     }`,
 };
 
-/** Lamps close enough to the player to throw real light, and how far that light carries. */
-const LAMP_LIGHT_M = 46;
-const LAMP_REACH_M = 21;
+/** How many lanterns and shop windows near the player throw real light at once. */
 const LAMP_LIGHTS = { low: 2, medium: 3, high: 5 } as const;
 /** How often the nearest lamps are looked for. */
 const LAMP_SEARCH_S = 0.2;
@@ -102,7 +106,70 @@ interface Piece {
 }
 
 /** Where a chunk's street lamps shine from: metres east, up and south of its origin. */
-type LampHeads = readonly (readonly [x: number, y: number, z: number])[];
+/** Lantern heads and lit shop windows of one piece of the city, in its own metres. */
+type LampHeads = readonly (readonly [x: number, y: number, z: number, shop: boolean])[];
+
+/** What `ambientOcclusion` leaves out of the picture it shades by. */
+export function castsNoOcclusion(object: THREE.Object3D): boolean {
+  if (object instanceof THREE.Points || object instanceof THREE.Line) return true;
+  const material = (object as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
+  if (!material || Array.isArray(material)) return false;
+  // Light, glass, leaves and foam are not walls: a beam of light or a card of leaves would shade the street as a solid slab.
+  return material.transparent || material.alphaTest > 0 || !material.depthWrite;
+}
+
+/**
+ * Crevice shade is worked out from a second, plain picture of the scene's solid shapes. Further off than this the shade is
+ * finer than a pixel of that picture, so the far city is left out of it: only the streets around the camera are drawn twice.
+ */
+export const OCCLUSION_REACH_M = 240;
+
+/** The eye the crevice shade looks through: the camera's own place, turn and lens, short-sighted. */
+export function occlusionEye(camera: THREE.PerspectiveCamera, eye: THREE.PerspectiveCamera): THREE.PerspectiveCamera {
+  eye.position.copy(camera.position);
+  eye.quaternion.copy(camera.quaternion);
+  eye.fov = camera.fov;
+  eye.aspect = camera.aspect;
+  eye.near = camera.near;
+  eye.far = Math.min(camera.far, OCCLUSION_REACH_M);
+  eye.updateProjectionMatrix();
+  eye.updateMatrixWorld();
+  return eye;
+}
+
+/**
+ * Shade where stone meets stone: under balconies and cornices, in doorways, between a kerb and a wheel.
+ * The pass draws the scene once more in plain normals; whatever is not solid is hidden from that drawing, and so is
+ * whatever stands beyond `OCCLUSION_REACH_M`.
+ */
+export function ambientOcclusion(scene: THREE.Scene, camera: THREE.PerspectiveCamera): GTAOPass {
+  const eye = new THREE.PerspectiveCamera();
+  const pass = new GTAOPass(scene, eye, 1, 1);
+  pass.updateGtaoMaterial({ radius: 0.85, distanceExponent: 1.5, thickness: 1.3, scale: 1.2, samples: 8, screenSpaceRadius: false });
+  pass.updatePdMaterial({ lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 4, radiusExponent: 1, rings: 2, samples: 8 });
+  pass.blendIntensity = 0.8;
+  const inner = pass as unknown as { _overrideVisibility(): void; _visibilityCache: Map<THREE.Object3D, boolean> };
+  inner._overrideVisibility = (): void => {
+    scene.traverse((object) => {
+      inner._visibilityCache.set(object, object.visible);
+      if (castsNoOcclusion(object)) object.visible = false;
+    });
+  };
+  const draw = pass.render.bind(pass);
+  pass.render = (renderer, ...rest): void => {
+    occlusionEye(camera, eye);
+    // The sun's shadows were drawn for the picture itself a moment ago. Plain normals need none, and every drawing of the
+    // scene would otherwise draw the shadow maps over again.
+    const { autoUpdate } = renderer.shadowMap;
+    renderer.shadowMap.autoUpdate = false;
+    try {
+      draw(renderer, ...rest);
+    } finally {
+      renderer.shadowMap.autoUpdate = autoUpdate;
+    }
+  };
+  return pass;
+}
 
 export class WorldScene implements CitySink {
   readonly effects = new Effects();
@@ -119,6 +186,12 @@ export class WorldScene implements CitySink {
   private readonly bridges: PlacedBridge[];
   private readonly landmarks: PlacedLandmark[];
   private readonly cockpit = new Cockpit();
+  /** The hands and the weapon of someone on foot, seen through their own eyes: they hang from the camera. */
+  private readonly hands = new ViewModel();
+  /** The Eléctrico 22 and the track it keeps to. */
+  private readonly tramCar = new TramCar();
+  private readonly rails = new Rails(LINE_22);
+  private readonly scenery = new Scenery();
   private readonly people: People;
   private readonly crowd: CrowdMesh;
   private readonly sea: THREE.Mesh;
@@ -139,6 +212,7 @@ export class WorldScene implements CitySink {
   private readonly sirenLights = [new THREE.PointLight('#ff2a2a', 0, 34, 1.5), new THREE.PointLight('#2a55ff', 0, 34, 1.5)] as const;
   private readonly skids = new Skidmarks();
   private readonly grade: ShaderPass | null = null;
+  private occlusion: GTAOPass | null = null;
   private smokeTimer = 0;
   private clock = 0;
   private night = 0;
@@ -171,8 +245,12 @@ export class WorldScene implements CitySink {
     this.crowd = new CrowdMesh(crowdSize + 10, this.people, quality.tier);
     this.sea = new THREE.Mesh(new THREE.PlaneGeometry(SEA_REACH_M * 2, SEA_REACH_M * 2).rotateX(-Math.PI / 2), this.materials.sea);
     this.sea.receiveShadow = true;
-    this.lampLights = Array.from({ length: LAMP_LIGHTS[quality.tier] }, () => new THREE.PointLight('#ffad62', 0, LAMP_REACH_M, 1.35));
+    this.lampLights = Array.from({ length: LAMP_LIGHTS[quality.tier] }, () => new THREE.PointLight(STREET_LIGHT.lamp.color, 0, STREET_LIGHT.lamp.reachM, 1.35));
     scene.add(this.headlight, this.headlight.target, ...this.lampLights, ...this.sirenLights, this.skids.mesh, this.sea, this.crowd.mesh, this.effects.group, this.beacons.group, this.cockpit.group, ...this.bridges.map(({ group }) => group), ...this.landmarks.map(({ group }) => group));
+    // What hangs from the camera is drawn only if the camera itself is in the scene.
+    this.camera.add(this.hands.group);
+    this.tramCar.group.visible = false;
+    scene.add(this.camera, this.tramCar.group, this.scenery.group);
     this.settle();
 
     if (post) {
@@ -187,6 +265,7 @@ export class WorldScene implements CitySink {
     const target = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 });
     const composer = new EffectComposer(this.renderer, target);
     composer.addPass(new RenderPass(this.scene, this.camera));
+    composer.addPass(this.occlusion = ambientOcclusion(this.scene, this.camera));
     composer.addPass(new UnrealBloomPass(new THREE.Vector2(1, 1), 0.2, 0.5, 1.15));
     composer.addPass(new OutputPass());
     composer.addPass(grade);
@@ -213,6 +292,8 @@ export class WorldScene implements CitySink {
     this.renderer.setSize(width, height, false);
     this.composer?.setPixelRatio(pixelRatio);
     this.composer?.setSize(width, height);
+    // Shade in the crevices is soft by nature: half the picture's sharpness is plenty for it.
+    this.occlusion?.setSize(Math.ceil((width * pixelRatio) / 2), Math.ceil((height * pixelRatio) / 2));
     this.camera.aspect = width / Math.max(1, height);
   }
 
@@ -220,13 +301,14 @@ export class WorldScene implements CitySink {
 
   addChunk: CitySink['addChunk'] = (key, origin, cell, chunk) => {
     const piece = assembleChunk(chunk, this.materials, this.kit, this.lean);
-    const { lamps } = chunk;
-    const heads: (readonly [number, number, number])[] = [];
+    const { lamps, glows } = chunk;
+    const heads: LampHeads[number][] = [];
     for (let row = 0; row < lamps.length; row += 5) {
       const { y, out } = LAMP_HEADS[lamps[row + 4] === 1 ? 1 : 0];
       const yaw = lamps[row + 3]!;
-      heads.push([lamps[row]! + Math.sin(yaw) * out, lamps[row + 1]! + y - 0.35, lamps[row + 2]! + Math.cos(yaw) * out]);
+      heads.push([lamps[row]! + Math.sin(yaw) * out, lamps[row + 1]! + y - 0.35, lamps[row + 2]! + Math.cos(yaw) * out, false]);
     }
+    for (let row = 0; row < glows.length; row += 3) heads.push([glows[row]!, glows[row + 1]!, glows[row + 2]!, true]);
     this.chunks.set(key, { origin, piece, cell, lamps: heads });
     this.stand(piece.group, origin);
     this.scene.add(piece.group);
@@ -294,6 +376,8 @@ export class WorldScene implements CitySink {
     for (const { piece, origin } of [...this.chunks.values(), ...this.blocks.values()]) this.stand(piece.group, origin);
     for (const { group, origin } of this.bridges) this.stand(group, origin);
     for (const { group, at } of this.landmarks) this.stand(group, at, group.position.y);
+    for (const { group, origin } of this.rails.laid) this.stand(group, origin);
+    this.stand(this.scenery.group, this.scenery.origin);
     this.materials.setSeaShift((this.zero[0] - HOME[0]) * METERS_PER_DEG_LNG, (HOME[1] - this.zero[1]) * METERS_PER_DEG_LAT);
   }
 
@@ -372,6 +456,7 @@ export class WorldScene implements CitySink {
       }
     }
     if (car?.kind === 'police') wailing = pose;
+    this.updateTram(game, groundAt);
     this.flashSirens(wailing);
     this.lightLamps(here, pose.elevationM, dt);
     for (const [id, mesh] of this.vehicles) {
@@ -383,7 +468,7 @@ export class WorldScene implements CitySink {
 
     this.shine(car, pose);
     this.updatePlayer(game, dt, action, ridden);
-    this.updateCockpit(game, action);
+    this.updateCockpit(game, action, dt);
     this.crowd.update([...walkers, ...this.fleeing(game)], this.place, this.camera.position, this.riders);
     this.beacons.update(dt, here, (id) => (!game.heists.isReady(id) ? 'spent' : game.heists.isSilenced(id) ? 'silent' : 'ready'), groundAt, this.night);
     this.effects.update(dt);
@@ -391,13 +476,15 @@ export class WorldScene implements CitySink {
       const ground = groundAt(landmark.at);
       landmark.group.visible = landmark.grounded && (ground !== null || landmark.group.position.y > 0);
       if (ground !== null && Math.abs(ground - landmark.group.position.y) > 0.05) this.stand(landmark.group, landmark.at, ground);
+      if (landmark.group.visible) landmark.tick?.(this.clock, this.night);
     }
+    this.scenery.update(this.clock, this.night, this.camera.position, groundAt);
   }
 
   /** The player's headlights light the street for real. Always in the scene, so dusk needs no new shaders. */
   private shine(car: Vehicle | null, { lng, lat, elevationM, hopHeight, bearingDeg, slipDeg, grade }: Readonly<GeoScooterState>): void {
     const { headlight } = this;
-    headlight.intensity = car ? this.night * 24 : 0;
+    headlight.intensity = car ? this.night * 42 : 0;
     if (!car) return;
     const { halfLengthM } = getVehicle(car.kind);
     const heading = bearingDeg + slipDeg;
@@ -431,26 +518,29 @@ export class WorldScene implements CitySink {
     }
     if (this.lampTimer > 0 && dt > 0) return;
     this.lampTimer = LAMP_SEARCH_S;
-    const nearest: { x: number; y: number; z: number; distance: number }[] = [];
+    const sources: StreetLight[] = [];
     for (const { origin, lamps } of this.chunks.values()) {
       const east = (origin[0] - here[0]) * METERS_PER_DEG_LNG;
       const south = (here[1] - origin[1]) * METERS_PER_DEG_LAT;
-      for (const [x, y, z] of lamps) {
+      for (const [x, y, z, shop] of lamps) {
         const distance = Math.hypot(east + x, south + z, (y - elevationM) * 2);
-        if (distance > LAMP_LIGHT_M) continue;
-        nearest.push({ x: east + x, y, z: south + z, distance });
+        if (distance <= LIGHT_FROM_M) sources.push({ x: east + x, y, z: south + z, distance, shop });
       }
     }
-    nearest.sort((a, b) => a.distance - b.distance);
+    const lit = lightNearest(sources, this.lampLights.length);
     const [hx, , hz] = this.place(here, 0, this.lookAt).toArray();
     this.lampLights.forEach((light, i) => {
-      const lamp = nearest[i];
-      if (!lamp) {
+      const burning = lit[i];
+      if (!burning) {
         light.intensity = 0;
         return;
       }
-      light.position.set(hx + lamp.x, lamp.y, hz + lamp.z);
-      light.intensity = this.night * 34 * THREE.MathUtils.smoothstep(LAMP_LIGHT_M - lamp.distance, 0, 14);
+      const { source, level } = burning;
+      const { color, strength, reachM } = STREET_LIGHT[source.shop ? 'shop' : 'lamp'];
+      light.position.set(hx + source.x, source.y, hz + source.z);
+      light.color.set(color);
+      light.distance = reachM;
+      light.intensity = this.night * strength * level;
     });
   }
 
@@ -497,12 +587,30 @@ export class WorldScene implements CitySink {
     player.update(motion, dt);
   }
 
-  private updateCockpit(game: Sandbox, { firstPerson, steer, boosting, speedKmh }: PlayerAction): void {
-    const { group } = this.cockpit;
-    group.visible = firstPerson;
-    if (!firstPerson) return;
+  private updateCockpit(game: Sandbox, { firstPerson, steer, boosting, speedKmh }: PlayerAction, dt: number): void {
     const { pose, car, look, gear, sinceShotS } = game;
-    this.cockpit.update({ kind: car?.kind ?? null, paint: car?.paint ?? '#ffffff', look, gear, sinceShotS, steer: car ? pose.steer || steer * 0.4 : 0, speedKmh, boosting, distanceM: pose.distanceM, speedMs: pose.speedMs });
+    const { group } = this.cockpit;
+    group.visible = firstPerson && car !== null;
+    this.hands.update({ shown: firstPerson && car === null, gear, look, aiming: game.aiming, sinceShotS, speedMs: pose.speedMs, distanceM: pose.distanceM, timeS: this.clock, reloading: game.reloading, rounds: game.roundsLeft, night: this.night }, dt);
+    if (car && firstPerson) this.cockpit.update({ kind: car.kind, paint: car.paint, look, steer: pose.steer || steer * 0.4, speedKmh, boosting });
+  }
+
+  /** The tram stands on its rails, nose up the hill it is climbing; the rails are laid as the streets under them arrive. */
+  private updateTram({ tram, tramM }: Sandbox, groundAt: (at: LngLat) => number | null): void {
+    const { group } = this.tramCar;
+    this.rails.update(groundAt, (span: RailSpan) => {
+      this.scene.add(span.group);
+      this.stand(span.group, span.origin);
+    });
+    this.rails.shine(this.night);
+    group.visible = tram !== null && tramM !== null;
+    if (!tram || tramM === null) return;
+    const { at, bearingDeg } = tram.pose;
+    const [nose, tail] = [groundAt(travel(at, bearingDeg, TRAM_BODY.truckM)), groundAt(travel(at, bearingDeg, -TRAM_BODY.truckM))];
+    const slope = nose !== null && tail !== null ? Math.atan2(nose - tail, TRAM_BODY.truckM * 2) : 0;
+    this.place(at, nose !== null && tail !== null ? (nose + tail) / 2 : tramM, group.position);
+    group.rotation.set(-clamp(slope, -0.3, 0.3), Math.PI - bearingDeg * DEG, 0, 'YXZ');
+    this.tramCar.light(this.night);
   }
 
   /** Whoever has just lost their car runs off with the rest of the crowd. */
@@ -594,6 +702,10 @@ export class WorldScene implements CitySink {
     for (const key of [...this.chunks.keys()]) this.removeChunk(key);
     for (const key of [...this.blocks.keys()]) this.removeBlock(key);
     this.cockpit.dispose();
+    this.hands.dispose();
+    this.tramCar.dispose();
+    this.rails.dispose();
+    this.scenery.dispose();
     this.beacons.dispose();
     this.skids.dispose();
     this.crowd.dispose();

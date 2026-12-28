@@ -1,12 +1,17 @@
 /** Built city data in, three.js objects out: a handful of merged meshes and instanced props per piece, freed as one. */
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { shortShadowsOnly } from './atmosphere';
 import type { BlockData, ChunkData } from './chunkBuilder';
 import type { MeshData } from './meshSink';
 import type { CityMaterials } from './pbrMaterials';
 import type { SignSheet } from './signPainter';
 import { aspectFor, type SignalJunction } from './signals';
+import { CLUTTER, CLUTTER_ROW } from './streetFurniture';
 import { LAMP_HEADS, LENS_COLORS, SIGNAL_LENSES, type PropKit } from './streetProps';
+
+/** What cafés shade their tables with: cream, Port red, bottle green, navy, mustard. */
+const PARASOLS = ['#efe6d2', '#9c2f2b', '#2f5a45', '#2a3d5c', '#d9a441'].map((color) => new THREE.Color(color));
 
 export interface CityPiece {
   group: THREE.Group;
@@ -29,6 +34,49 @@ function geometryOf(data: MeshData, names: Readonly<Record<string, string>> = {}
   return geometry;
 }
 
+/** The models a chunk's clutter is baked from. */
+export type ClutterModels = Pick<PropKit, 'bollard' | 'litterBin' | 'pillarBox' | 'cafeTable' | 'parasol' | 'laundry'>;
+
+/**
+ * Everything small that stands on a chunk's pavements, baked into one geometry for each finish: stone, cane and cloth
+ * in one, cast iron in the other. Two draw calls, whether the chunk has three bollards or a square full of café tables.
+ */
+export function clutterGeometry(clutter: Float32Array, models: ClutterModels): { matte: THREE.BufferGeometry | null; metal: THREE.BufferGeometry | null } {
+  const parts: { matte: THREE.BufferGeometry[]; metal: THREE.BufferGeometry[] } = { matte: [], metal: [] };
+  const dummy = new THREE.Object3D();
+  const add = (finish: 'matte' | 'metal', model: THREE.BufferGeometry, dye: THREE.Color | null = null): void => {
+    const part = model.clone().applyMatrix4(dummy.matrix);
+    if (dye) {
+      const color = part.getAttribute('color');
+      for (let i = 0; i < color.count; i += 1) color.setXYZ(i, color.getX(i) * dye.r, color.getY(i) * dye.g, color.getZ(i) * dye.b);
+    }
+    parts[finish].push(part);
+  };
+  for (let row = 0; row < clutter.length; row += CLUTTER_ROW) {
+    dummy.position.set(clutter[row]!, clutter[row + 1]!, clutter[row + 2]!);
+    dummy.rotation.y = clutter[row + 3]!;
+    dummy.updateMatrix();
+    const [kind, tone] = [clutter[row + 4]!, clutter[row + 5]!];
+    if (kind === CLUTTER.bollard) add('matte', models.bollard);
+    else if (kind === CLUTTER.bin) add('metal', models.litterBin);
+    else if (kind === CLUTTER.postbox) add('metal', models.pillarBox);
+    else if (kind === CLUTTER.laundry) add('matte', models.laundry);
+    else if (kind === CLUTTER.table) {
+      add('matte', models.cafeTable);
+      // Every café has its own colour of parasol.
+      add('matte', models.parasol, PARASOLS[Math.floor(tone * PARASOLS.length) % PARASOLS.length]!);
+    }
+  }
+  const fuse = (list: THREE.BufferGeometry[]): THREE.BufferGeometry | null => {
+    if (list.length === 0) return null;
+    const fused = mergeGeometries(list, false);
+    for (const part of list) part.dispose();
+    fused.computeBoundingSphere();
+    return fused;
+  };
+  return { matte: fuse(parts.matte), metal: fuse(parts.metal) };
+}
+
 class Assembly implements CityPiece {
   readonly group = new THREE.Group();
   private readonly undo: (() => void)[] = [];
@@ -42,6 +90,18 @@ class Assembly implements CityPiece {
     this.place(mesh);
     this.undo.push(() => mesh.geometry.dispose());
     return mesh;
+  }
+
+  /** A geometry made for this piece alone. */
+  solid(geometry: THREE.BufferGeometry | null, material: THREE.Material, cast: boolean): void {
+    if (!geometry) return;
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.castShadow = cast;
+    mesh.receiveShadow = true;
+    // A bollard's shadow is lost in a house's a street away.
+    if (cast) shortShadowsOnly(mesh);
+    this.place(mesh);
+    this.undo.push(() => geometry.dispose());
   }
 
   own(...things: { dispose(): void }[]): void {
@@ -177,6 +237,11 @@ export function assembleChunk(chunk: ChunkData & { sheet: SignSheet | null }, ma
     dummy.position.set(posts[i * 4]!, posts[i * 4 + 1]!, posts[i * 4 + 2]!);
     dummy.rotation.y = posts[i * 4 + 3]!;
   }, !lean, true);
+
+  // A café's chairs and a street's bollards are one mesh to the picture, however many of them there are.
+  const { matte, metal } = clutterGeometry(chunk.clutter, kit);
+  piece.solid(matte, kit.matte, !lean);
+  piece.solid(metal, kit.metal, !lean);
 
   kit.trees.forEach(({ trunk, crown }, species) => {
     const own: number[] = [];

@@ -3,11 +3,15 @@ import { WATER_LEVEL_M } from './demLoader';
 import { CoverageMap } from './coverage';
 import { bearingBetween } from './geoPhysics';
 import { gradeGround, type Profile } from './grading';
+import { isHeroPlot } from './heroSites';
 import { belongsTo, belowDeck, buildHouse, houseSinks, triangulate, type HouseContext, type SignSpec } from './houses';
 import { BLOCKS, CHUNKS, boundsOf, bridgeCeiling, bridgeFloor, inRect, levelled, nearestOnLine, overlaps, type Ground, type LocalTile, type Point, type Rect } from './localTile';
 import { MeshSink, buffersOf, rgb, type MeshData } from './meshSink';
-import { seedAt } from './osmTiles';
+import { isOldTown, seedAt } from './osmTiles';
 import type { SignalJunction } from './signals';
+import { buildSeaWall, seaWallSolids } from './seaWall';
+import { buildStairs } from './stairs';
+import { CLUTTER } from './streetFurniture';
 import { StreetField, alongArm, buildPaint, buildSurface, buildTerrain, fieldFor, findJunctions, rankOf, walkLine, type Arm, type Junction } from './streetSurface';
 import { SIDEWALK_LIFT_M, gridBuffers, type SurfaceGrid } from './surfaceMap';
 import type { Solid } from './walls';
@@ -37,6 +41,8 @@ export interface ChunkData {
   ponds: MeshData | null;
   /** x, y, z, yaw, width */
   balconies: Float32Array;
+  /** Lit shop windows: x, y, z of where each throws its light from after dark */
+  glows: Float32Array;
   /** x, y, z, height, yaw, species */
   trees: Float32Array;
   /** x, y, z, yaw, model (0 = cast-iron lantern, 1 = tall avenue light) */
@@ -47,6 +53,8 @@ export interface ChunkData {
   signs: SignSpec[];
   /** Name-plate posts: x, y, z, yaw */
   posts: Float32Array;
+  /** Bollards, bins, pillar boxes, café tables and washing lines: x, y, z, yaw, kind (see `CLUTTER`), tone */
+  clutter: Float32Array;
   /** Zebra crossings: x, z, direction of the street (x, z), half its width */
   zebras: Float32Array;
   solids: Solid[];
@@ -108,10 +116,14 @@ export function buildChunk(tile: PreparedTile, cx: number, cz: number, natural: 
   const sinks = houseSinks();
   const context: HouseContext = { tile, rect, field, height, detailed: true };
   const houses = tile.houses.filter((house) => belongsTo(house, rect)).flatMap((house) => belowDeck(house, height) ?? []);
-  for (const house of houses) buildHouse(house, context, sinks);
+  // A hero building is modelled by hand: its plot keeps its walls for whoever runs into them, and gets no generic façade.
+  for (const house of houses) if (!isHeroPlot(house.source.center, house.source.areaM2)) buildHouse(house, context, sinks);
   buildShore(tile, rect, height, cover, sinks.trim);
+  buildStairs(tile.paths, rect, height, sinks.trim);
+  const seaWall = buildSeaWall(tile, rect, height, sinks.trim);
 
   const furniture = furnish(tile, rect, field, height, cover, sinks.signs);
+  const clutter = new Float32Array([...furniture.clutter, ...hangLaundry(sinks.balconies, tile, height)]);
   const { paint, zebras } = buildPaint(tile, tile.junctions, rect, height);
   return {
     terrain: buildTerrain(field, height).build(),
@@ -124,17 +136,19 @@ export function buildChunk(tile: PreparedTile, cx: number, cz: number, natural: 
     trim: sinks.trim.build(),
     ponds: buildPonds(tile, rect, height).build(),
     balconies: new Float32Array(sinks.balconies),
+    glows: new Float32Array(sinks.glows),
     ...furniture,
+    clutter,
     signs: sinks.signs,
     zebras: new Float32Array(zebras.flatMap(({ at, direction, halfM }) => [...at, ...direction, halfM])),
     underfoot: field.underfoot(height),
-    solids: houses.map(({ source: { rings, heightM, minHeightM } }) => ({ rings, heightM, minHeightM })),
+    solids: [...houses.map(({ source: { rings, heightM, minHeightM } }) => ({ rings, heightM, minHeightM })), ...seaWallSolids(tile, seaWall)],
   };
 }
 
 export function chunkBuffers(chunk: ChunkData): ArrayBuffer[] {
-  const { terrain, surface, paint, walls, roofs, trim, ponds, cover, balconies, trees, lamps, signals, posts, zebras, underfoot } = chunk;
-  return [...[terrain, surface, paint, walls, roofs, trim, ponds].flatMap(buffersOf), ...[cover, balconies, trees, lamps, signals, posts, zebras].map((a) => a.buffer as ArrayBuffer), ...gridBuffers(underfoot)];
+  const { terrain, surface, paint, walls, roofs, trim, ponds, cover, balconies, glows, trees, lamps, signals, posts, clutter, zebras, underfoot } = chunk;
+  return [...[terrain, surface, paint, walls, roofs, trim, ponds].flatMap(buffersOf), ...[cover, balconies, glows, trees, lamps, signals, posts, clutter, zebras].map((a) => a.buffer as ArrayBuffer), ...gridBuffers(underfoot)];
 }
 
 /** Houses this small vanish into their neighbours on the skyline. */
@@ -158,7 +172,7 @@ export function buildBlock(tile: PreparedTile, bx: number, bz: number, height: G
       const part = chunkRect(tile, cx, cz);
       distantGround(terrain, part, rect, height, BLOCK_TERRAIN, cell);
       for (const house of tile.houses) {
-        if (house.source.areaM2 < SKYLINE_MIN_M2 || !belongsTo(house, part)) continue;
+        if (house.source.areaM2 < SKYLINE_MIN_M2 || !belongsTo(house, part) || isHeroPlot(house.source.center, house.source.areaM2)) continue;
         const [w, r] = [sinks.walls.count, sinks.roofs.count];
         const kept = belowDeck(house, height);
         if (kept) buildHouse(kept, context, sinks);
@@ -276,8 +290,23 @@ const dice = ([x, z]: Point, salt: number): number => {
   return h - Math.floor(h);
 };
 
-function furnish(tile: PreparedTile, rect: Rect, field: StreetField, height: Ground, cover: CoverageMap, signs: SignSpec[]): Pick<ChunkData, 'trees' | 'lamps' | 'signals' | 'junctions' | 'posts'> {
+/** Washing hangs from one balcony in five of the old town, above the heads of the street. */
+export function hangLaundry(balconies: readonly number[], tile: Pick<LocalTile, 'toLngLat'>, height: Ground): number[] {
+  const lines: number[] = [];
+  for (let row = 0; row < balconies.length; row += 5) {
+    const [x, y, z, yaw] = [balconies[row]!, balconies[row + 1]!, balconies[row + 2]!, balconies[row + 3]!];
+    if (dice([x, z + y], 21) > 0.2 || y - height.at(x, z) < 4.5 || !isOldTown(tile.toLngLat([x, z]))) continue;
+    lines.push(x, y, z, yaw, CLUTTER.laundry, dice([x + y, z], 22));
+  }
+  return lines;
+}
+
+/** Where people sit outside: the trades that put tables on the pavement. */
+const TERRACED: ReadonlySet<string> = new Set(['cafe', 'restaurant', 'bakery']);
+
+function furnish(tile: PreparedTile, rect: Rect, field: StreetField, height: Ground, cover: CoverageMap, signs: SignSpec[]): Pick<ChunkData, 'trees' | 'lamps' | 'signals' | 'junctions' | 'posts'> & { clutter: number[] } {
   const trees: number[] = [];
+  const clutter: number[] = [];
   const lamps: number[] = [];
   const signals: number[] = [];
   const posts: number[] = [];
@@ -308,6 +337,55 @@ function furnish(tile: PreparedTile, rect: Rect, field: StreetField, height: Gro
         if (!free(at, 2) || nearJunction(at, 5) || dice(at, 2) > 0.82) continue;
         trees.push(at[0], height.at(...at) + SIDEWALK_LIFT_M, at[1], 6.5 + dice(at, 3) * 3, dice(at, 4) * 6.28, 0);
       }
+    }
+  }
+
+  // Bollards, litter bins and pillar boxes
+  for (const street of tile.streets) {
+    const rank = rankOf(street);
+    if (rank < 1 || rank > 5 || !overlaps(boundsOf(street.points), rect, 8)) continue;
+    const { halfM, sidewalkM, points, cobbled } = street;
+    const stand = (at: Point, yaw: number, kind: number): void => void clutter.push(at[0], height.at(...at) + SIDEWALK_LIFT_M, at[1], yaw, kind, dice(at, 10));
+    // Granite bollards keep wheels off the pavements of the old town.
+    if (cobbled && sidewalkM >= 1.2 && dice(points[0]!, 11) < 0.55) {
+      const side = dice(points[0]!, 12) < 0.5 ? -1 : 1;
+      for (const spot of walkLine(points, 4.5, 3)) {
+        const at = beside(spot, side * (halfM + 0.3));
+        if (free(at, 0.5, 0.12) && !nearJunction(at, 2.5)) stand(at, 0, CLUTTER.bollard);
+      }
+    }
+    if (sidewalkM < 1.6) continue;
+    for (const spot of walkLine(points, 64, 21)) {
+      const side = dice(spot.at, 13) < 0.5 ? -1 : 1;
+      const at = beside(spot, side * (halfM + 0.6));
+      if (free(at, 0.5) && !nearJunction(at, 3)) stand(at, Math.atan2(-spot.direction[1] * side, spot.direction[0] * side), CLUTTER.bin);
+    }
+    if (rank < 2 || sidewalkM < 2.3 || dice(points[0]!, 14) > 0.4) continue;
+    for (const spot of walkLine(points, 380, 37)) {
+      const at = beside(spot, halfM + 0.75);
+      // Its slot faces whoever walks past on the pavement.
+      if (free(at, 0.6) && !nearJunction(at, 4)) stand(at, Math.atan2(spot.direction[1], -spot.direction[0]), CLUTTER.postbox);
+    }
+  }
+
+  // Café terraces: tables outside every place that serves, where the pavement has the room
+  const walks = [...tile.streets.filter(({ sidewalkM }) => sidewalkM >= 2.6).map(({ points, halfM, sidewalkM }) => ({ points, edgeM: halfM + sidewalkM - 1, kerbM: 1 })), ...tile.paths.filter(({ halfM, steps }) => halfM >= 2.2 && !steps).map(({ points, halfM }) => ({ points, edgeM: halfM - 1.1, kerbM: 0 }))];
+  for (const { at: door, source } of tile.shops) {
+    if (!TERRACED.has(source.kind) || !inRect({ x0: rect.x0 - 26, z0: rect.z0 - 26, x1: rect.x1 + 26, z1: rect.z1 + 26 }, door)) continue;
+    let best: { near: NonNullable<ReturnType<typeof nearestOnLine>>; edgeM: number; kerbM: number } | null = null;
+    for (const { points, edgeM, kerbM } of walks) {
+      if (!overlaps(boundsOf(points), { x0: door[0], z0: door[1], x1: door[0], z1: door[1] }, 24)) continue;
+      const near = nearestOnLine(points, door);
+      if (near && near.distanceM < 22 && (!best || near.distanceM < best.near.distanceM)) best = { near, edgeM, kerbM };
+    }
+    if (!best) continue;
+    const { near, edgeM, kerbM } = best;
+    const side = near.sideM >= 0 ? 1 : -1;
+    for (const along of [-2.7, 0, 2.7]) {
+      const on: Point = [near.at[0] + near.direction[0] * along, near.at[1] + near.direction[1] * along];
+      const at = beside({ at: on, direction: near.direction }, side * edgeM);
+      if (!free(at, 0.75, kerbM) || nearJunction(at, 2)) continue;
+      clutter.push(at[0], height.at(...at) + (kerbM > 0 ? SIDEWALK_LIFT_M : 0.02), at[1], Math.atan2(near.direction[0], near.direction[1]) + dice(at, 15) * 0.5, CLUTTER.table, dice(door, 16));
     }
   }
 
@@ -368,7 +446,7 @@ function furnish(tile: PreparedTile, rect: Rect, field: StreetField, height: Gro
       }
     }
   }
-  return { trees: new Float32Array(trees), lamps: new Float32Array(lamps), signals: new Float32Array(signals), posts: new Float32Array(posts), junctions };
+  return { trees: new Float32Array(trees), lamps: new Float32Array(lamps), signals: new Float32Array(signals), posts: new Float32Array(posts), junctions, clutter };
 }
 
 function nameAlong(tile: LocalTile, arm: Arm): string | null {

@@ -9,8 +9,20 @@ export const TRUNK_M = 0.48;
 export const LAMP_POST_M = 0.24;
 export const NAME_POST_M = 0.16;
 
-/** Every tree, lamp post, traffic light and name post of a chunk, as pillars to run into. */
-export function polesOf({ trees, lamps, signals, posts }: Pick<ChunkData, 'trees' | 'lamps' | 'signals' | 'posts'>, origin: LngLat): Pole[] {
+/** The small things on a pavement, by the number a chunk gives each: granite bollards, litter bins, pillar boxes, café tables, and washing on a balcony. */
+export const CLUTTER = { bollard: 0, bin: 1, postbox: 2, table: 3, laundry: 4 } as const;
+/** x, y, z, yaw, kind, and a 0..1 that picks its colour. */
+export const CLUTTER_ROW = 6;
+/** How stout each is where a bumper meets it, and how tall. Washing hangs out of reach of anything. */
+export const CLUTTER_BODY: Readonly<Record<number, { radiusM: number; heightM: number }>> = {
+  [CLUTTER.bollard]: { radiusM: 0.17, heightM: 0.85 },
+  [CLUTTER.bin]: { radiusM: 0.26, heightM: 1.05 },
+  [CLUTTER.postbox]: { radiusM: 0.24, heightM: 1.4 },
+  [CLUTTER.table]: { radiusM: 0.5, heightM: 0.78 },
+};
+
+/** Every tree, lamp post, traffic light, name post, bollard, bin and café table of a chunk, as pillars to run into. */
+export function polesOf({ trees, lamps, signals, posts, clutter }: Pick<ChunkData, 'trees' | 'lamps' | 'signals' | 'posts'> & Partial<Pick<ChunkData, 'clutter'>>, origin: LngLat): Pole[] {
   const poles: Pole[] = [];
   const stand = (rows: Float32Array, size: number, kind: PoleKind, radiusM: number, heightAt: (row: number) => number): void => {
     for (let row = 0; row < rows.length; row += size) poles.push({ at: place(origin, rows[row]!, rows[row + 2]!), radiusM, heightM: heightAt(row), kind });
@@ -19,6 +31,10 @@ export function polesOf({ trees, lamps, signals, posts }: Pick<ChunkData, 'trees
   stand(lamps, 5, 'lamp', LAMP_POST_M, (row) => (lamps[row + 4] === 1 ? 8.8 : 4.6));
   stand(signals, 7, 'signal', LAMP_POST_M, () => 5.7);
   stand(posts, 4, 'post', NAME_POST_M, () => 3);
+  for (let row = 0; clutter && row < clutter.length; row += CLUTTER_ROW) {
+    const body = CLUTTER_BODY[clutter[row + 4]!];
+    if (body) poles.push({ at: place(origin, clutter[row]!, clutter[row + 2]!), radiusM: body.radiusM, heightM: body.heightM, kind: 'post' });
+  }
   return poles;
 }
 

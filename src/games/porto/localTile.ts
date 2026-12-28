@@ -1,6 +1,7 @@
 /** One map tile flattened into metres: x runs east and z south from its north-west corner, as in the 3D scene. */
 import { DEM_TILE_PX, bilinear } from './demLoader';
 import { BRIDGES, abutmentPin, alongDeck, deckCeiling, deckFloor, deckHeight, deckOver } from './bridges';
+import { ledgePin } from './ledges';
 import { METERS_PER_DEG_LAT, METERS_PER_DEG_LNG } from './geoPhysics';
 import { ROAD_SPECS, isOldTown, tilePoint, type Building, type CityTile, type GreenKind, type Shop, type TileId } from './osmTiles';
 import type { RoadKind } from './roads';
@@ -39,7 +40,7 @@ export interface LocalTile {
   depthM: number;
   houses: LocalHouse[];
   streets: LocalStreet[];
-  paths: { points: Point[]; halfM: number; old: boolean }[];
+  paths: { points: Point[]; halfM: number; old: boolean; steps: boolean }[];
   plazas: Point[][][];
   water: { rings: Point[][]; open: boolean }[];
   greens: { kind: GreenKind; rings: Point[][] }[];
@@ -88,6 +89,15 @@ export function bridgePins(id: TileId): (at: Point) => { levelM: number; hold: n
   return ([x, z]) => abutmentPin(origin[0] + x / METERS_PER_DEG_LNG, origin[1] - z / METERS_PER_DEG_LAT);
 }
 
+/** Every height a street of a tile must keep: at the ends of the bridges, and along the lanes on their ledges. */
+export function streetPins(id: TileId): (at: Point) => { levelM: number; hold: number } | null {
+  const { origin } = tileFrame(id);
+  return ([x, z]) => {
+    const [lng, lat] = [origin[0] + x / METERS_PER_DEG_LNG, origin[1] - z / METERS_PER_DEG_LAT];
+    return abutmentPin(lng, lat) ?? ledgePin(lng, lat);
+  };
+}
+
 /** The underside of the bridge decks over a tile, for ground that must stay beneath them. */
 export function bridgeCeiling(id: TileId): (x: number, z: number) => number {
   const { origin } = tileFrame(id);
@@ -110,7 +120,7 @@ export function toLocalTile(id: TileId, tile: CityTile, groundM?: (lng: number, 
     depthM,
     houses: tile.buildings.map((source) => ({ rings: source.rings.map((ring) => ring.map(local)), center: local(source.center), deckM: deckOver(source.rings[0]!), source })),
     streets,
-    paths: tile.paths.map(({ path, widthM: width }) => ({ points: path.map(local), halfM: width / 2, old: isOldTown(path[0]!) })),
+    paths: tile.paths.map(({ path, widthM: width, steps }) => ({ points: path.map(local), halfM: width / 2, old: isOldTown(path[0]!), steps })),
     plazas: tile.plazas.map((rings) => rings.map((ring) => ring.map(local))),
     water: tile.water.map(({ rings, open }) => ({ rings: rings.map((ring) => ring.map(local)), open })),
     greens: tile.greens.map(({ kind, rings }) => ({ kind, rings: rings.map((ring) => ring.map(local)) })),

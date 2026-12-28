@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
-import { Camera, CarFront, Info, KeyRound, LifeBuoy, MapPin, Megaphone, Moon, MoonStar, Plane, Search, Shirt, Smartphone, Sun, Sunset } from 'lucide-react';
+import { Camera, CarFront, Flag, Info, KeyRound, LifeBuoy, MapPin, Megaphone, Moon, MoonStar, Plane, Search, Shirt, Smartphone, Sun, Sunset, Wrench } from 'lucide-react';
 import { soundEngine } from '../../shared/audio';
 import { GameShell, GameStage, HudPill, type ControlsHelp } from '../../shared/components/GameShell';
 import { isTouchDevice } from '../../shared/quality';
@@ -8,6 +8,7 @@ import { CitySheet, type CityTab } from './CitySheet';
 import { ArrivalPlate, HintLine, JobLine, MapNote, VerdictScreen } from './Guidance';
 import { PortoEngine, type PortoArrival, type PortoControls, type PortoNotice, type PortoSession, type PortoVerdict } from './PortoEngine';
 import { Minimap } from './Minimap';
+import { DistrictBanner, RaceTower } from './RaceHud';
 import { GEAR_ICONS, GearBar, Notice, PhoneMenu, Prompts, Sights, StatusCorner, Telemetry, type PhoneItem } from './SandboxHud';
 import { TouchPad } from './TouchPad';
 import { WardrobePanel } from './WardrobePanel';
@@ -19,6 +20,7 @@ import { restoreDiscoveries } from './landmarks';
 import { streetEntries, type SearchEntry, type SearchHit } from './streetSearch';
 import type { LightingMood, Look, PortoHudSnapshot, RideCamera, VehicleId } from './types';
 import { restoreLook } from './wardrobe';
+import { loadWorkshop, type Workshop } from './workshop';
 import './porto.css';
 
 const CONTROLS: ControlsHelp = {
@@ -36,6 +38,8 @@ const CONTROLS: ControlsHelp = {
     { keys: ['P'], action: 'Phone: everything below, one tap each' },
     { keys: ['M'], action: 'Map: find any street and house, sights, fast travel' },
     { keys: ['V'], action: 'Garage: call, buy or mend a vehicle' },
+    { keys: ['N'], action: 'Workshop: tune and respray your own vehicle, armour and ammunition' },
+    { keys: ['L'], action: 'Races: three street courses against the clock (or stop on a grid and press Y)' },
     { keys: ['C'], action: 'Camera: chase, first person, wide' },
     { keys: ['O'], action: 'Wardrobe and body armour' },
     { keys: ['T'], action: 'Time of day' },
@@ -102,6 +106,8 @@ const FIRST_FRAME: PortoHudSnapshot = {
   deliveries: 0,
   repairEur: 0,
   deal: null,
+  race: null,
+  ownsRide: true,
 };
 
 const NOTICE_MS = 2600;
@@ -159,6 +165,7 @@ export function PortoGame(props: GameComponentProps) {
     const returning = totalDistanceKm > 0 || cashEur > 0 || discoveredLandmarks.length > 0;
     return restoreHoldings({ vehicles, tried: triedVehicles, outfits, home, garage }, restoreLook(progress.porto).outfit, returning);
   });
+  const [workshop, setWorkshop] = useState<Workshop>(loadWorkshop);
   const [arrival, setArrival] = useState<{ card: PortoArrival; id: number; leaving: boolean } | null>(null);
   const [verdict, setVerdict] = useState<{ card: PortoVerdict; id: number } | null>(null);
   const [hint, setHint] = useState<Hint | null>(null);
@@ -234,6 +241,7 @@ export function PortoGame(props: GameComponentProps) {
         onArrive: (card) => setArrival((last) => ({ card, id: (last?.id ?? 0) + 1, leaving: false })),
         onVerdict: (card) => setVerdict((last) => ({ card, id: (last?.id ?? 0) + 1 })),
         onHoldings: keepHoldings,
+        onWorkshop: setWorkshop,
         onDeliveries: (deliveries) => latest.current.onUpdateProgress((prev) => ({ ...prev, porto: { ...prev.porto, deliveries } })),
         onContextLost: () => setGeneration((n) => n + 1),
       },
@@ -461,6 +469,12 @@ export function PortoGame(props: GameComponentProps) {
         case 'KeyM':
           if (first) showCity('places');
           break;
+        case 'KeyN':
+          if (first) showCity('workshop');
+          break;
+        case 'KeyL':
+          if (first) showCity('races');
+          break;
         case 'KeyT':
           if (first) cycleMood();
           break;
@@ -517,6 +531,8 @@ export function PortoGame(props: GameComponentProps) {
   const apps: PhoneItem[] = [
     { id: 'map', icon: <MapPin size={20} />, label: 'Map', value: `${found}/${PORTO_LANDMARK_COUNT}`, hotkey: 'M', onPick: () => showCity('places') },
     { id: 'garage', icon: <CarFront size={20} />, label: 'Garage', hotkey: 'V', onPick: () => showCity('vehicles') },
+    { id: 'workshop', icon: <Wrench size={20} />, label: 'Workshop', hotkey: 'N', onPick: () => showCity('workshop') },
+    { id: 'races', icon: <Flag size={20} />, label: 'Races', value: hud.race ? 'On' : undefined, hotkey: 'L', onPick: () => showCity('races') },
     { id: 'camera', icon: <Camera size={20} />, label: 'Camera', value: cameraLabel, hotkey: 'C', onPick: () => engineRef.current?.cycleCamera(), cycles: true },
     { id: 'wardrobe', icon: <Shirt size={20} />, label: 'Wardrobe', hotkey: 'O', onPick: () => showWardrobe(true) },
     { id: 'time', icon: moodIcon, label: 'Time', value: MOODS[hud.mood].label, hotkey: 'T', onPick: cycleMood, cycles: true },
@@ -570,7 +586,7 @@ export function PortoGame(props: GameComponentProps) {
       </GameShell>
 
       {hud.phase === 'intro' && (
-        <section className="porto-intro" aria-label="Scooter Porto">
+        <section className="porto-intro" aria-label="Porto Vice">
           <button type="button" className="btn btn--primary porto-cta" onClick={dropIn}>
             <KeyRound size={19} strokeWidth={2.4} aria-hidden="true" />
             {holdings.home ? `Start at home, ${holdings.home.street}` : 'Drop Into Porto'}
@@ -597,6 +613,8 @@ export function PortoGame(props: GameComponentProps) {
             {touch && <Notice hud={hud} notice={notice} />}
           </StatusCorner>
           <Sights hud={hud} />
+          {hud.race && !wardrobeOpen && <RaceTower race={hud.race} />}
+          <DistrictBanner district={hud.district} quiet={hud.held || arrival !== null || wardrobeOpen || cityTab !== null} />
           {arrival && <ArrivalPlate key={arrival.id} arrival={arrival.card} leaving={arrival.leaving} />}
           {hint && !wardrobeOpen && !(arrival && touch) && <HintLine hint={hint} touch={touch} onOpenMap={openMap} />}
           {!touch && (
@@ -663,6 +681,16 @@ export function PortoGame(props: GameComponentProps) {
         onRepair={() => engineRef.current?.repair()}
         onHome={() => leaveFor(() => engineRef.current?.travelHome())}
         onBuyGarage={() => engineRef.current?.buyGarage()}
+        workshop={workshop}
+        ownsRide={hud.ownsRide}
+        armor={hud.armor}
+        racing={hud.race?.id ?? null}
+        onTune={(part) => engineRef.current?.tune(part)}
+        onRespray={(id) => engineRef.current?.respray(id)}
+        onRestock={() => engineRef.current?.restock()}
+        onVest={() => engineRef.current?.buyVest()}
+        onRace={(id) => leaveFor(() => engineRef.current?.startRace(id))}
+        onQuitRace={() => engineRef.current?.quitRace()}
       />
       <WardrobePanel
         open={wardrobeOpen}

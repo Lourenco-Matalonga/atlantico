@@ -24,11 +24,68 @@ export function eyeOf({ lng, lat, altitudeM, distanceM, pitch, bearing }: Camera
   return { at: travel([lng, lat], bearing, -distanceM * Math.sin(pitch * DEG)), altitudeM: altitudeM + distanceM * Math.cos(pitch * DEG) };
 }
 
+/** An eye keeps at least this far above the ground beneath it. */
+export const EYE_CLEARANCE_M = 1.1;
+
+/**
+ * The same view from above the ground: a pose whose eye would be under a hill is lifted, target and all, until it clears it.
+ * A flight from the river to a street up on the ridge would otherwise pass through the hillside between them.
+ * @param groundAt terrain height, or null where it is not known
+ */
+export function clearOfGround(pose: CameraPose, groundAt: (at: LngLat) => number | null): CameraPose {
+  const eye = eyeOf(pose);
+  const ground = groundAt(eye.at);
+  if (ground === null || eye.altitudeM >= ground + EYE_CLEARANCE_M) return pose;
+  return { ...pose, altitudeM: pose.altitudeM + ground + EYE_CLEARANCE_M - eye.altitudeM };
+}
+
 /** Portrait phones need a wider vertical field to see the same street, and eyes a wider one than a lens. */
 export function fovForAspect(aspect: number, firstPerson = false): number {
   const lens = aspect >= 1.2 ? 52 : clamp(52 + (1.2 - aspect) * 22, 52, 68);
   return firstPerson ? lens + 12 : lens;
 }
+
+/** Flat out, the lens opens this much wider; the boost adds a kick on top. Degrees. */
+const SPEED_FOV = 9;
+const BOOST_FOV = 3.5;
+/** Nothing below a town pace, everything by motorway pace. m/s */
+const FOV_FROM_MS = 9;
+const FOV_FULL_MS = 42;
+
+/** How much wider the lens opens with speed, degrees: the street rushes past at the edges while the car stays the size it was. */
+export function speedFov(speedMs: number, boosting: boolean, firstPerson = false): number {
+  const t = clamp((Math.abs(speedMs) - FOV_FROM_MS) / (FOV_FULL_MS - FOV_FROM_MS), 0, 1);
+  // Smooth at both ends: it is felt, never seen to start.
+  const eased = t * t * (3 - 2 * t);
+  return (eased * SPEED_FOV + (boosting ? BOOST_FOV * Math.min(1, Math.abs(speedMs) / FOV_FROM_MS) : 0)) * (firstPerson ? 0.6 : 1);
+}
+
+/** Shop awnings and balconies reach this far out of a wall, and hang in this band of heights above the pavement. */
+export const AWNING_REACH_M = 1.7;
+export const AWNING_BAND_M: readonly [low: number, high: number] = [1.9, 4.2];
+
+/**
+ * How far to the right (+) or left (−) an eye must step to stand clear of whatever hangs off the walls beside it.
+ * An eye running along a shopfront at awning height would otherwise look at the street through striped canvas.
+ * Between two walls too close together for that, it keeps to the middle.
+ */
+export function awningShift(eye: LngLat, bearing: number, heightM: number, sightline: Sightline): number {
+  if (heightM < AWNING_BAND_M[0] || heightM > AWNING_BAND_M[1]) return 0;
+  const [left, right] = [-90, 90].map((side) => sightline(eye, travel(eye, bearing + side, AWNING_REACH_M), heightM, heightM));
+  const [needRight, needLeft] = [AWNING_REACH_M - left!, AWNING_REACH_M - right!];
+  if (needRight <= 0.01 && needLeft <= 0.01) return 0;
+  if (needRight > 0.01 && needLeft > 0.01) return (needRight - needLeft) / 2;
+  if (needRight > 0.01) {
+    // Away from the wall on the left, as far as the street to the right is open.
+    const room = sightline(eye, travel(eye, bearing + 90, needRight + AWNING_REACH_M), heightM, heightM) - AWNING_REACH_M;
+    return clamp(needRight, 0, Math.max(0, (needRight + room) / 2, room));
+  }
+  const room = sightline(eye, travel(eye, bearing - 90, needLeft + AWNING_REACH_M), heightM, heightM) - AWNING_REACH_M;
+  return -clamp(needLeft, 0, Math.max(0, (needLeft + room) / 2, room));
+}
+
+/** Granite setts under the wheels: how far the view shivers at speed, metres and degrees, and how fast. */
+const COBBLE = { eyeM: 0.016, degrees: 0.11, rate: 47 } as const;
 
 /** The part of a player that a camera has to frame. */
 export interface Subject {
@@ -72,7 +129,6 @@ const SHOULDER_HEIGHT_M = 1.52;
 
 /** Furthest the chase camera stretches past its normal reach in the fastest vehicles. */
 const OVERSPEED = 1.5;
-const EYE_CLEARANCE_M = 1.1;
 const CLOSEST_EYE_M = 3.4;
 const CLOSEST_ON_FOOT_M = 1.9;
 const TARGET_HEIGHT_M = 1.25;
@@ -101,6 +157,11 @@ export class RideCameraRig {
   private shockS = 0;
   /** The muzzle climbing after a shot, degrees still to come down. */
   private recoil = 0;
+  /** Metres the eye stands aside to keep out from under an awning. */
+  private aside = 0;
+  /** 0..1: how hard the road is shaking the suspension, and for how long it has. */
+  private rumbling = 0;
+  private rumbleS = 0;
 
   /** Compass bearing the player looks along. */
   get viewBearing(): number {
@@ -114,6 +175,8 @@ export class RideCameraRig {
     this.reach = 1;
     this.shock = 0;
     this.recoil = 0;
+    this.aside = 0;
+    this.rumbling = 0;
     this.orbitBearing = 0;
     this.orbitPitch = 0;
   }
@@ -129,6 +192,21 @@ export class RideCameraRig {
     if (strength < this.shock) return;
     this.shock = clamp(strength, 0, 1);
     this.shockS = 0;
+  }
+
+  /** Setts under the wheels: the view takes the weight of the car over every joint. @param amount 0..1, asked for every frame */
+  rumble(amount: number): void {
+    this.rumbling = clamp(amount, 0, 1);
+  }
+
+  /** A fine, fast shiver with a slower heave under it: what a stiff suspension passes on from a granite road. */
+  private cobbled(pose: CameraPose, dt: number): CameraPose {
+    if (this.rumbling < 0.01) return pose;
+    this.rumbleS += dt;
+    const t = this.rumbleS * COBBLE.rate;
+    const shiver = (Math.sin(t) * 0.6 + Math.sin(t * 1.73 + 1.1) * 0.4) * this.rumbling;
+    const heave = Math.sin(t * 0.21 + 0.4) * this.rumbling;
+    return { ...pose, altitudeM: pose.altitudeM + shiver * COBBLE.eyeM + heave * COBBLE.eyeM * 0.8, pitch: pose.pitch + shiver * COBBLE.degrees, roll: (pose.roll ?? 0) + Math.sin(t * 0.83) * this.rumbling * COBBLE.degrees * 0.6 * DEG };
   }
 
   private shaken(pose: CameraPose, dt: number): CameraPose {
@@ -147,7 +225,7 @@ export class RideCameraRig {
   follow(state: Readonly<GeoScooterState>, camera: RigId, dt: number, subject: Subject, groundAt: (at: LngLat) => number | null, sightline: Sightline | null = null): CameraPose {
     this.recoil = damp(this.recoil, 0, 7.5, dt);
     const steady = this.steady(state, camera, dt, subject, groundAt, sightline);
-    return this.shaken(this.recoil > 0.01 ? { ...steady, pitch: steady.pitch + this.recoil } : steady, dt);
+    return this.shaken(this.cobbled(this.recoil > 0.01 ? { ...steady, pitch: steady.pitch + this.recoil } : steady, dt), dt);
   }
 
   private steady(state: Readonly<GeoScooterState>, camera: RigId, dt: number, subject: Subject, groundAt: (at: LngLat) => number | null, sightline: Sightline | null): CameraPose {
@@ -197,10 +275,20 @@ export class RideCameraRig {
       const eye = travel([lng, lat], bearing, -back);
       const clear = sightline([state.lng, state.lat], eye, height, height + fullDistance * Math.cos(pitch * DEG));
       const wanted = metersBetween([state.lng, state.lat], eye);
-      if (clear < wanted) free = clamp((back - (wanted - clear) - 0.45) / back, (aiming ? 0.9 : rig.onFoot ? CLOSEST_ON_FOOT_M : CLOSEST_EYE_M) / fullDistance, 1);
+      // Stopped short of the wall by more than an awning's reach when the eye is at an awning's height.
+      const eyeHeight = height + fullDistance * Math.cos(pitch * DEG);
+      const standoff = eyeHeight >= AWNING_BAND_M[0] && eyeHeight <= AWNING_BAND_M[1] ? AWNING_REACH_M : 0.45;
+      if (clear < wanted + standoff - 0.45) free = clamp((back - (wanted - clear) - standoff) / back, (aiming ? 0.9 : rig.onFoot ? CLOSEST_ON_FOOT_M : CLOSEST_EYE_M) / fullDistance, 1);
     }
     this.reach = damp(this.reach, free, free < this.reach ? 14 : 1.8, dt);
     const distanceM = fullDistance * this.reach;
+    // Alongside a shopfront: step out from under whatever hangs off it.
+    let step = 0;
+    if (sightline && (camera === 'chase' || camera === 'foot-chase')) {
+      const reachBack = distanceM * Math.sin(pitch * DEG);
+      step = awningShift(travel([lng, lat], bearing, -reachBack), bearing, altitudeM - state.elevationM + distanceM * Math.cos(pitch * DEG), sightline);
+    }
+    this.aside = damp(this.aside, step, Math.abs(step) > Math.abs(this.aside) ? 9 : 2.2, dt);
 
     // Never let the hill behind swallow the camera.
     const ground = groundAt(travel([lng, lat], bearing, -distanceM * Math.sin(pitch * DEG)));
@@ -209,7 +297,9 @@ export class RideCameraRig {
       if (lift > Math.cos(pitch * DEG)) pitch = Math.acos(clamp(lift, 0, 0.9)) / DEG;
     }
     this.pitch = damp(this.pitch, pitch, pitch < this.pitch ? 9 : 3, dt);
-    return { lng, lat, altitudeM, distanceM, pitch: this.pitch, bearing };
+    if (Math.abs(this.aside) < 0.005) return { lng, lat, altitudeM, distanceM, pitch: this.pitch, bearing };
+    const [asideLng, asideLat] = travel([lng, lat], bearing + 90, this.aside);
+    return { lng: asideLng, lat: asideLat, altitudeM, distanceM, pitch: this.pitch, bearing };
   }
 
   /** From the saddle or the driver's seat: the eyes lean, climb and hop with the vehicle. */
@@ -324,6 +414,36 @@ export function dragDrone(pose: CameraPose, dxPx: number, dyPx: number, viewHeig
 }
 
 /** Moving a drone further than this means the player wants to be there. */
+/** A drone flies over the roofs, never among them: at least this far above the ground under its eye. */
+export const DRONE_CLEARANCE_M = 24;
+
+/**
+ * The drone's view of the same spot, from where that spot can be seen. Tilted flat with a hill or a terrace of houses
+ * behind it, its eye would back into them: it looks down more steeply instead, by as much as it takes and no more.
+ * The spot under the crosshair, the distance and the heading stay what they were.
+ */
+export function overTheRoofs(pose: CameraPose, groundAt: (at: LngLat) => number | null): CameraPose {
+  const clear = (pitch: number): boolean => {
+    const eye = eyeOf({ ...pose, pitch });
+    const ground = groundAt(eye.at);
+    return ground === null || eye.altitudeM >= ground + DRONE_CLEARANCE_M;
+  };
+  if (clear(pose.pitch)) return pose;
+  let buried = pose.pitch;
+  let open = pose.pitch;
+  do open -= 2;
+  while (open > DRONE.steepest && !clear(open));
+  if (open <= DRONE.steepest) return { ...pose, pitch: Math.min(pose.pitch, DRONE.steepest) };
+  buried = Math.min(pose.pitch, open + 2);
+  // Between the last tilt that was buried and the first that was not: close enough that flying along a ridge is smooth.
+  for (let k = 0; k < 5; k += 1) {
+    const middle = (open + buried) / 2;
+    if (clear(middle)) open = middle;
+    else buried = middle;
+  }
+  return { ...pose, pitch: open };
+}
+
 const DRONE_MOVED_M = 25;
 
 /** Did the player fly somewhere, or only look around? */

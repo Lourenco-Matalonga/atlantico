@@ -4,21 +4,26 @@
  * happened as events, which the engine turns into pictures and sound.
  */
 import { BLOOM_HOLD_S, BLOOM_RECOVERY, fireShot, fullMagazines, getGear, nextGear, spreadOf, type ShotTarget } from './combat';
-import { COBBLE_GRIP, bearingBetween, bearingDelta, clamp, createScooter, metersBetween, offsetMeters, stepScooter, travel, wrapBearing, type GeoScooterState, type Obstruction } from './geoPhysics';
+import { COBBLE_GRIP, bearingBetween, bearingDelta, clamp, createScooter, metersBetween, offsetMeters, stepScooter, travel, wrapBearing, type GeoScooterState, type Handling, type Obstruction } from './geoPhysics';
 import { GARAGE_EUR, GARAGE_REACH_M, GARAGE_SECONDS, NOTHING, OUTFIT_PRICES, VEHICLE_PRICES, VEST_ARMOR, VEST_EUR, callTerms, repairBill, type Holdings, type Home } from './economy';
 import { HeistDesk, type HeistOffer } from './heists';
 import { HANDOVER_MS, JOB_REACH_M, JobDesk, type JobEvent } from './jobs';
 import { SECOND_WIND, SPRINT_SPEED_MS, nextStamina, stepOnFoot } from './onFoot';
+import { RaceDesk, type RaceEvent, type RaceId } from './races';
 import { OVER_THE_EDGE, PLUNGE_MS, stepPlunge, type Plunge } from './plunge';
 import { BUST_FINE_EUR, PoliceForce, Wanted, cruisersFor, hitCruiser, shunt, type Cruiser, type PoliceShot } from './police';
 import { along, type RoadSegment } from './roads';
 import { Traffic, hitStreetVehicle, type StreetVehicle } from './traffic';
+import { TRAM_BODY, Tram, tramContact } from './tram';
 import type { GearId, LngLat, Look, OutfitId, SandboxHud, VehicleId } from './types';
 import { SMOKING_WEAR, batter, distanceToVehicle, findContact, getVehicle, powerOf, reachableVehicle, stepIn, stepOut, type Vehicle } from './vehicles';
 import { disguiseRelief, getOutfit } from './wardrobe';
+import { AMMO_EUR, EMPTY_WORKSHOP, getRespray, tunePrice, tunedHandling, tuningOf, TUNE_PARTS, type ResprayId, type TunePart, type Workshop } from './workshop';
 import { NO_KNOCK, applyKnock, isKnocked, metresTo, movedTo, positionOf, type Knock, type World } from './world';
 
 const DEG = Math.PI / 180;
+/** What throws sparks when a car is dragged along it. */
+const WALL_LIKE: ReadonlySet<Obstruction> = new Set<Obstruction>(['wall', 'railing', 'pier']);
 /** Height of a gun barrel above the road. */
 const MUZZLE_M = 1.38;
 /** Armoured vans are robbed rolling up, not at full tilt. */
@@ -113,7 +118,7 @@ export type SandboxEvent =
   | { type: 'tyre'; at: LngLat; elevationM: number }
   | { type: 'impact'; with: 'vehicle' | Obstruction; at: LngLat; elevationM: number; strength: number }
   /** Panels grinding along each other, or a bike along the road. */
-  | { type: 'scrape'; at: LngLat; elevationM: number }
+  | { type: 'scrape'; at: LngLat; elevationM: number; against?: 'wall' }
   /** Somebody was knocked over. */
   | { type: 'struck'; at: LngLat; elevationM: number; strength: number }
   | { type: 'honk'; distanceM: number }
@@ -151,6 +156,14 @@ export type SandboxEvent =
   | { type: 'settled'; street: string }
   /** What the player owns changed; save it. */
   | { type: 'holdings'; holdings: Holdings }
+  /** The workshop fitted something, or a race was won faster than ever; save it. */
+  | { type: 'workshop'; workshop: Workshop }
+  | { type: 'tuned'; part: TunePart; name: string; stage: number; priceEur: number }
+  | { type: 'resprayed'; name: string; priceEur: number }
+  | { type: 'restocked'; priceEur: number }
+  /** Eléctrico 22 rang its gong. */
+  | { type: 'tramBell'; distanceM: number }
+  | RaceEvent
   | JobEvent
   /** The balance changed; save it. */
   | { type: 'cash'; totalEur: number }
@@ -159,7 +172,9 @@ export type SandboxEvent =
 
 /** Something to settle with one press: make this street home, buy the garage there, or have the vehicle mended. */
 export interface Deal {
-  kind: 'settle' | 'garage' | 'repair';
+  kind: 'settle' | 'garage' | 'repair' | 'race';
+  /** The race on whose grid the player has stopped. */
+  race?: RaceId;
   street: string | null;
   priceEur: number;
 }
@@ -174,6 +189,10 @@ export interface SandboxOptions {
   holdings?: Holdings;
   /** Deliveries made before; a newcomer starts with their first one in the top box. Left out: no courier work at all. */
   deliveries?: number;
+  /** Parts fitted, colours sprayed and race times set before. */
+  workshop?: Workshop;
+  /** Eléctrico 22 runs its loop of the Baixa. */
+  tram?: boolean;
 }
 
 /** One solid thing in a collision. */
@@ -220,7 +239,12 @@ export class Sandbox {
   readonly wanted = new Wanted();
   readonly heists = new HeistDesk();
   readonly jobs: JobDesk | null;
+  readonly races: RaceDesk;
+  readonly tram: Tram | null;
+  /** Height of the rails under the tram; null where the city has not been built yet. */
+  tramM: number | null = null;
   holdings: Holdings;
+  workshop: Workshop;
 
   private events: SandboxEvent[] = [];
   private ids = 0;
@@ -250,7 +274,7 @@ export class Sandbox {
   /** Sideways slide and spin left over from a collision. */
   private knock: Knock = NO_KNOCK;
 
-  constructor({ start, look, cashEur, trafficSize, holdings = NOTHING, deliveries }: SandboxOptions) {
+  constructor({ start, look, cashEur, trafficSize, holdings = NOTHING, deliveries, workshop = EMPTY_WORKSHOP, tram = false }: SandboxOptions) {
     const nextId = (): number => (this.ids += 1);
     this.traffic = new Traffic(trafficSize, nextId);
     this.police = new PoliceForce(nextId);
@@ -259,6 +283,10 @@ export class Sandbox {
     this.cashEur = cashEur;
     this.holdings = holdings;
     this.jobs = deliveries === undefined ? null : new JobDesk(deliveries);
+    this.workshop = workshop;
+    this.races = new RaceDesk(workshop.bests);
+    // Half a loop away from Carmo, so it comes into view rather than standing in it.
+    this.tram = tram ? new Tram(undefined, 880) : null;
     this.car = this.ownCar('scooter');
   }
 
@@ -407,6 +435,97 @@ export class Sandbox {
     return true;
   }
 
+  // -- the workshop
+
+  /** Is the vehicle under the player one of their own, to be worked on? */
+  get ownsRide(): boolean {
+    return this.car !== null && this.mine.get(this.car.kind) === this.car;
+  }
+
+  private kept(change: Partial<Workshop>): void {
+    this.workshop = { ...this.workshop, ...change };
+    this.events.push({ type: 'workshop', workshop: this.workshop });
+  }
+
+  /** The next stage of a part, on the player's own vehicle and at a standstill. */
+  tune(part: TunePart): boolean {
+    const { car } = this;
+    if (!car || !this.ownsRide || this.isHeld) return false;
+    const fitted = tuningOf(this.workshop, car.kind);
+    const priceEur = tunePrice(car.kind, part, fitted);
+    if (priceEur === null) return false;
+    if (Math.abs(this.pose.speedMs) > 1) {
+      this.events.push({ type: 'refused', why: 'moving', priceEur });
+      return false;
+    }
+    if (!this.allowed(priceEur)) return false;
+    this.pay(priceEur);
+    const stage = fitted[part] + 1;
+    this.kept({ tuning: { ...this.workshop.tuning, [car.kind]: { ...fitted, [part]: stage } } });
+    this.events.push({ type: 'tuned', part, name: TUNE_PARTS.find(({ id }) => id === part)!.name, stage, priceEur });
+    return true;
+  }
+
+  /** A new coat on the player's own vehicle. It is the same car, dents and all, in another colour. */
+  respray(id: ResprayId): boolean {
+    const { car } = this;
+    if (!car || !this.ownsRide || this.isHeld) return false;
+    const { name, paint, priceEur } = getRespray(id);
+    if (this.workshop.resprays[car.kind] === id) return true;
+    if (Math.abs(this.pose.speedMs) > 1) {
+      this.events.push({ type: 'refused', why: 'moving', priceEur });
+      return false;
+    }
+    if (!this.allowed(priceEur)) return false;
+    this.pay(priceEur);
+    // The renderer keeps one mesh per vehicle: a car in a new colour is a new one to it.
+    const painted: Vehicle = { ...car, id: (this.ids += 1), paint };
+    this.owned.add(painted.id);
+    this.mine.set(car.kind, painted);
+    this.car = painted;
+    this.kept({ resprays: { ...this.workshop.resprays, [car.kind]: id } });
+    this.events.push({ type: 'resprayed', name, priceEur });
+    return true;
+  }
+
+  /** Every magazine full again. */
+  restock(): boolean {
+    const full = fullMagazines();
+    if ((Object.keys(full) as GearId[]).every((id) => this.rounds[id] >= full[id])) return true;
+    if (!this.allowed(AMMO_EUR)) return false;
+    this.pay(AMMO_EUR);
+    Object.assign(this.rounds, full);
+    this.reloadS = 0;
+    this.events.push({ type: 'restocked', priceEur: AMMO_EUR });
+    return true;
+  }
+
+  // -- races
+
+  /** Onto the grid. Races are driven: on foot there is nothing to start. */
+  startRace(id: RaceId): boolean {
+    if (this.isHeld || !this.car) return false;
+    this.races.arm(id);
+    this.pose = { ...this.pose, speedMs: 0, slipDeg: 0 };
+    return true;
+  }
+
+  quitRace(): boolean {
+    return this.races.quit();
+  }
+
+  private stepRaces(dt: number): void {
+    const { races } = this;
+    if (races.active) races.step(dt, { at: positionOf(this.pose), elevationM: this.pose.elevationM, driving: this.car !== null, held: this.isHeld });
+    for (const event of races.drainEvents()) {
+      this.events.push(event);
+      if (event.type !== 'raceWon') continue;
+      this.cashEur += event.prizeEur;
+      this.events.push({ type: 'cash', totalEur: this.cashEur });
+      if (event.record) this.kept({ bests: races.bests });
+    }
+  }
+
   /** Where the player lives. Moving house costs nothing; the garage stays behind. */
   settle(home: Home): void {
     const { home: before, garage } = this.holdings;
@@ -433,6 +552,8 @@ export class Sandbox {
     const here = positionOf(this.pose);
     if (visiting && metersBetween(here, visiting.at) < VISIT_M && (!home || metersBetween(home.at, visiting.at) > GARAGE_REACH_M)) return { kind: 'settle', street: visiting.street, priceEur: 0 };
     if (Math.abs(this.pose.speedMs) > 1) return null;
+    const grid = car && !this.races.active ? RaceDesk.gridAt(here) : null;
+    if (grid) return { kind: 'race', street: grid.name, priceEur: 0, race: grid.id };
     if (home && !garage && this.cashEur >= GARAGE_EUR && metersBetween(here, home.at) < GARAGE_REACH_M * 2) return { kind: 'garage', street: home.street, priceEur: GARAGE_EUR };
     if (car && car.wear > WORTH_MENDING && repairEur <= this.cashEur) return { kind: 'repair', street: null, priceEur: repairEur };
     return null;
@@ -443,6 +564,7 @@ export class Sandbox {
     if (!deal) return false;
     if (deal.kind === 'garage') return this.buyGarage();
     if (deal.kind === 'repair') return this.repair();
+    if (deal.kind === 'race') return deal.race !== undefined && this.startRace(deal.race);
     this.settle(this.visiting!);
     this.visiting = null;
     return true;
@@ -590,6 +712,7 @@ export class Sandbox {
   step(dt: number, input: SandboxInput, world: World): void {
     // A frame of no length changes nothing, and must not be divided by.
     if (!(dt > 0)) return;
+    if (this.isHeld) this.stepRaces(dt);
     if (this.heldS > 0) {
       this.heldS -= dt;
       if (this.heldS <= 0) this.release(world);
@@ -605,6 +728,7 @@ export class Sandbox {
     this.shoot(dt, input, world);
     this.stepHeists(dt);
     this.stepJobs(dt, world);
+    this.stepRaces(dt);
     this.stepGarage(dt);
     this.heal(dt);
     this.standingS = Math.abs(this.pose.speedMs) < 0.8 ? this.standingS + dt : 0;
@@ -651,6 +775,8 @@ export class Sandbox {
       deliveries: this.jobs?.done ?? 0,
       repairEur: this.repairEur,
       deal: this.deal(),
+      race: this.races.hud(positionOf(this.pose)),
+      ownsRide: this.ownsRide,
     };
   }
 
@@ -686,6 +812,7 @@ export class Sandbox {
     for (const at of honks) this.events.push({ type: 'honk', distanceM: metersBetween(here, at) });
     for (const { at, elevationM, impact } of crashes) this.events.push({ type: 'impact', with: impact.kind, at, elevationM, strength: clamp(impact.speedMs / 16, 0.15, 1) });
     this.grind(dt);
+    this.stepTram(dt, world);
     this.stepPolice(dt, input, world);
     this.collide(dt / rounds, world);
   }
@@ -694,15 +821,75 @@ export class Sandbox {
   private ownCar(kind: VehicleId): Vehicle {
     const known = this.mine.get(kind);
     if (known) return known;
-    const car = this.newCar(kind);
+    const sprayed = this.workshop.resprays[kind];
+    const car = this.newCar(kind, sprayed ? getRespray(sprayed).paint : undefined);
     this.mine.set(kind, car);
     return car;
   }
 
-  private newCar(kind: VehicleId): Vehicle {
-    const car: Vehicle = { id: (this.ids += 1), kind, paint: getVehicle(kind).paints[0]!, loaded: false, wear: 0 };
+  private newCar(kind: VehicleId, paint: string = getVehicle(kind).paints[0]!): Vehicle {
+    const car: Vehicle = { id: (this.ids += 1), kind, paint, loaded: false, wear: 0 };
     this.owned.add(car.id);
     return car;
+  }
+
+  /** How the vehicle under the player handles: their own with whatever the workshop fitted, anybody else's as it comes. */
+  private handling(car: Vehicle): Handling {
+    const { handling } = getVehicle(car.kind);
+    return this.mine.get(car.kind) === car ? tunedHandling(handling, tuningOf(this.workshop, car.kind)) : handling;
+  }
+
+  /** The tram keeps its timetable; whatever stands on the rails is rung at, waited for, and shouldered aside if it comes too close. */
+  private stepTram(dt: number, world: World): void {
+    const { tram } = this;
+    if (!tram) return;
+    const here = positionOf(this.pose);
+    const before = tram.pose;
+    const level = world.ground(before.at[0], before.at[1], this.tramM ?? this.pose.elevationM);
+    this.tramM = level;
+    let blockedM: number | null = null;
+    if (level !== null && metersBetween(here, before.at) < 80) {
+      const consider = (at: LngLat, halfWidthM: number, elevationM: number): void => {
+        if (Math.abs(elevationM - level) > 4) return;
+        const gap = tram.sees(at, halfWidthM);
+        if (gap !== null) blockedM = Math.min(blockedM ?? Infinity, gap);
+      };
+      consider(here, this.halfWidth(), this.pose.elevationM);
+      for (const { car, pose } of this.traffic.vehicles) consider(positionOf(pose), getVehicle(car.kind).halfWidthM, pose.elevationM);
+      for (const { car, pose } of this.police.cruisers) consider(positionOf(pose), getVehicle(car.kind).halfWidthM, pose.elevationM);
+    }
+    tram.step(dt, blockedM);
+    for (const { at } of tram.drainEvents()) this.events.push({ type: 'tramBell', distanceM: metersBetween(here, at) });
+    if (level === null || Math.abs(this.pose.elevationM + this.pose.hopHeight - level) > 3) return;
+    const pose = tram.pose;
+    const contact = tramContact(pose, this.car?.kind ?? null, this.pose);
+    if (!contact) return;
+    const [east, north] = [Math.sin(contact.bearingDeg * DEG), Math.cos(contact.bearingDeg * DEG)];
+    const player = this.playerBody(world);
+    player.shift([east * (contact.overlapM + 0.02), north * (contact.overlapM + 0.02)]);
+    const [ve, vn] = player.velocity();
+    const [te, tn] = [Math.sin(pose.bearingDeg * DEG) * tram.speedMs, Math.cos(pose.bearingDeg * DEG) * tram.speedMs];
+    // Nine tonnes of tram do not notice: the player takes all of the blow.
+    const closingMs = -((ve - te) * east + (vn - tn) * north);
+    if (closingMs <= 0) return;
+    player.kick([east * closingMs * 1.2, north * closingMs * 1.2], 0);
+    const rubbingMs = Math.abs((ve - te) * north - (vn - tn) * east);
+    const { elevationM } = this.pose;
+    const at = offsetMeters(here, -east * this.halfWidth(), -north * this.halfWidth());
+    if (this.car && rubbingMs > SCRAPE_MS && this.scrapeS === 0) {
+      this.scrapeS = SCRAPE_EVERY_S;
+      this.events.push({ type: 'scrape', at, elevationM, against: 'wall' });
+    }
+    if (closingMs < 3 || this.impactS > 0) return;
+    this.impactS = 0.3;
+    const strength = clamp(closingMs / 18, 0.15, 1);
+    this.events.push({ type: 'impact', with: 'vehicle', at, elevationM, strength });
+    if (!this.car) {
+      this.hurt((closingMs - 4) * 4.5, 'crash');
+      return;
+    }
+    batter(this.car, strength * strength * 0.14 * clamp(TRAM_BODY.massKg / player.massKg, 0.35, 1.6));
+    if (getVehicle(this.car.kind).open) this.hurt((strength - 0.35) * 36, 'crash');
   }
 
   private halfWidth(): number {
@@ -710,7 +897,7 @@ export class Sandbox {
   }
 
   private topSpeed(): number {
-    return this.car ? getVehicle(this.car.kind).handling.boostSpeedMs : SPRINT_SPEED_MS;
+    return this.car ? this.handling(this.car).boostSpeedMs : SPRINT_SPEED_MS;
   }
 
   private movePlayer(dt: number, input: SandboxInput, world: World): void {
@@ -720,7 +907,11 @@ export class Sandbox {
     this.tumbleS = Math.max(0, this.tumbleS - dt);
     if (spec && car) {
       const grip = world.cobbled?.(positionOf(this.pose)) ? COBBLE_GRIP : 1;
-      this.pose = stepScooter(this.pose, { throttle, brake, steer, boost, hop: jump, handbrake: input.handbrake && !spec.open, grip, power: powerOf(car) }, dt, world.ground, world.obstacles, spec.handling);
+      // On the lights: the engine may rev, the wheels may not turn.
+      const held = this.races.holding;
+      const drive = held ? { throttle: 0, brake: 0, boost: false } : { throttle, brake, boost };
+      this.pose = stepScooter(this.pose, { ...drive, steer, hop: jump, handbrake: input.handbrake && !spec.open, grip, power: powerOf(car) }, dt, world.ground, world.obstacles, this.handling(car));
+      if (held) this.pose = { ...this.pose, speedMs: 0 };
       this.stamina = nextStamina(this.stamina, false, dt);
     } else {
       const down = this.tumbleS > 0;
@@ -751,6 +942,12 @@ export class Sandbox {
       return;
     }
     this.fall();
+    // Bodywork dragged along stone or iron at speed: a shower of sparks, and no more than that.
+    if (car && impact && WALL_LIKE.has(impact.kind) && Math.abs(this.pose.speedMs) > SCRAPE_MS && this.scrapeS === 0) {
+      this.scrapeS = SCRAPE_EVERY_S;
+      const side = (spec?.halfWidthM ?? 0) + 0.1;
+      this.events.push({ type: 'scrape', at: offsetMeters(positionOf(this.pose), -impact.normal[0] * side, -impact.normal[1] * side), elevationM: this.pose.elevationM, against: 'wall' });
+    }
     if (!impact || this.impactS > 0) return;
     this.impactS = 0.3;
     const { kind, speedMs, normal } = impact;

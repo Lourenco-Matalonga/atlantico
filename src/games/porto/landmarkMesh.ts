@@ -1,6 +1,7 @@
-/** Hero silhouettes at their real coordinates: the Clérigos bell tower and the crowns of the cathedral's towers. */
+/** Hero silhouettes at their real coordinates: the Clérigos bell tower, the crowns of the cathedral's towers, and the five of `heroLandmarks`. */
 import * as THREE from 'three';
 import { GeoBatch } from './geometry';
+import { buildHeroes } from './heroLandmarks';
 import type { LngLat } from './types';
 
 const GRANITE = '#b9ae9b';
@@ -14,6 +15,8 @@ export interface PlacedLandmark {
   at: LngLat;
   /** Is the city it stands in there yet? */
   grounded: boolean;
+  /** What moves or glows on it. @param night 0..1 */
+  tick?(timeS: number, night: number): void;
 }
 
 export function buildLandmarks(stone: THREE.Material): PlacedLandmark[] {
@@ -32,7 +35,22 @@ export function buildLandmarks(stone: THREE.Material): PlacedLandmark[] {
     group.rotation.y = Math.PI - (bearingDeg * Math.PI) / 180;
     return { group, at, grounded: false };
   };
-  return [place(clerigos(), [-8.614557, 41.145475], 249), place(cathedralCrown(), [-8.61156, 41.14272], 262), place(cathedralCrown(), [-8.61154, 41.14287], 262)];
+  const heroes = buildHeroes().map(({ group, at, bearingDeg, tick }): PlacedLandmark => {
+    group.traverse((node) => {
+      if (!(node instanceof THREE.Mesh)) return;
+      // The city's own granite, with its courses and rain streaks, wherever a model asks for stone.
+      if (node.name === 'stone') {
+        (node.material as THREE.Material).dispose();
+        node.material = stone;
+      }
+      const solid = !(node.material as THREE.Material).transparent;
+      node.castShadow = solid;
+      node.receiveShadow = solid;
+    });
+    group.rotation.y = Math.PI - (bearingDeg * Math.PI) / 180;
+    return { group, at, grounded: false, ...(tick ? { tick } : {}) };
+  });
+  return [place(clerigos(), [-8.614557, 41.145475], 249), place(cathedralCrown(), [-8.61156, 41.14272], 262), place(cathedralCrown(), [-8.61154, 41.14287], 262), ...heroes];
 }
 
 /** A square block with cut corners, standing on `y0`. */

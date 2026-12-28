@@ -48,6 +48,8 @@ export interface Green {
 export interface FootPath {
   path: LngLat[];
   widthM: number;
+  /** A flight of steps, by the map's own word. */
+  steps: boolean;
 }
 
 export type ShopKind = 'cafe' | 'restaurant' | 'bakery' | 'bank' | 'pharmacy' | 'hotel' | 'shop';
@@ -290,7 +292,7 @@ export function decodeTile(data: ArrayBuffer, tile: TileId): CityTile {
       if (path.length < 2) continue;
       if (name === 'path') {
         const widthM = FOOTWAY_WIDTH_M[String(subclass)];
-        if (widthM && brunnel !== 'bridge') out.paths.push({ path, widthM });
+        if (widthM && brunnel !== 'bridge') out.paths.push({ path, widthM, steps: subclass === 'steps' });
         continue;
       }
       if (!isRoadKind(name)) continue;
