@@ -104,6 +104,15 @@ export interface Model {
 }
 
 /** Shared materials, blueprints and paint: one per scene. */
+/**
+ * The halo round a flashing bar. In daylight it is the lenses that are seen to flash, with no more than a blush round
+ * them; after dark the whole bar blooms. 0 = day, 1 = night.
+ */
+export function sirenHalo(night: number): { red: number; blue: number } {
+  const dark = Math.min(1, Math.max(0, night));
+  return { red: 0.24 + dark * 0.61, blue: 0.28 + dark * 0.67 };
+}
+
 export class VehicleFactory {
   private readonly blueprints = new Map<string, THREE.Group>();
   private readonly paints = new Map<string, THREE.Material>();
@@ -137,8 +146,8 @@ export class VehicleFactory {
   private readonly shadow = new THREE.MeshBasicMaterial({ map: halo(0.8), color: '#000000', transparent: true, opacity: 0.88, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -8 });
   private readonly pool = new THREE.MeshBasicMaterial({ map: beams(), color: '#ffdfae', transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -8 });
   private readonly flashes = {
-    red: new THREE.SpriteMaterial({ map: halo(0.16), color: '#ff2436', transparent: true, opacity: 0.85, depthWrite: false, blending: THREE.AdditiveBlending }),
-    blue: new THREE.SpriteMaterial({ map: halo(0.16), color: '#2f7bff', transparent: true, opacity: 0.95, depthWrite: false, blending: THREE.AdditiveBlending }),
+    red: new THREE.SpriteMaterial({ map: halo(0.16), color: '#ff2436', transparent: true, opacity: sirenHalo(0).red, depthWrite: false, blending: THREE.AdditiveBlending }),
+    blue: new THREE.SpriteMaterial({ map: halo(0.16), color: '#2f7bff', transparent: true, opacity: sirenHalo(0).blue, depthWrite: false, blending: THREE.AdditiveBlending }),
   };
   private readonly flame = new THREE.MeshBasicMaterial({ color: '#ffb35a', transparent: true, opacity: 0.16, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false });
   /** How long the boost flame stands, of its full length. */
@@ -210,6 +219,7 @@ export class VehicleFactory {
     // An afterburner is a tongue of fire after dark and a shimmer of heat at noon: never two bright spikes in daylight.
     this.flame.opacity = 0.16 + night * 0.69;
     this.flameReach = 0.5 + night * 0.5;
+    ({ red: this.flashes.red.opacity, blue: this.flashes.blue.opacity } = sirenHalo(night));
   }
 
   dispose(): void {

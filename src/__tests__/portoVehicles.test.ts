@@ -1,8 +1,9 @@
 /** The craft of the six machines: how they are lacquered, what their lamps are made of, and that a respray shows. */
+import * as fc from 'fast-check';
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
 import type { VehicleId } from '../games/porto/types';
-import { FINISH, LACQUERS, MODELS, lacquer } from '../games/porto/vehicleMeshes';
+import { FINISH, LACQUERS, MODELS, lacquer, sirenHalo } from '../games/porto/vehicleMeshes';
 import { RESPRAYS, finishOf } from '../games/porto/workshop';
 
 const KINDS: readonly VehicleId[] = ['scooter', 'superbike', 'supercar', 'taxi', 'police', 'armored'];
@@ -225,5 +226,25 @@ describe('number plates', () => {
       expect(rearX / rear, kind).toBeLessThan(-0.01);
       expect(plate.max.x - plate.min.x, kind).toBeLessThan(0.46);
     }
+  });
+});
+
+describe('the halo round a flashing bar', () => {
+  it('is a blush by day and the whole bar after dark, and never anything in between out of order', () => {
+    expect(sirenHalo(0).red).toBeLessThan(0.3);
+    expect(sirenHalo(0).blue).toBeLessThan(0.3);
+    expect(sirenHalo(1).red).toBeCloseTo(0.85, 9);
+    expect(sirenHalo(1).blue).toBeCloseTo(0.95, 9);
+    fc.assert(
+      fc.property(fc.double({ min: -1, max: 2, noNaN: true }), fc.double({ min: -1, max: 2, noNaN: true }), (a, b) => {
+        const [early, late] = [sirenHalo(Math.min(a, b)), sirenHalo(Math.max(a, b))];
+        expect(late.red).toBeGreaterThanOrEqual(early.red);
+        expect(late.blue).toBeGreaterThanOrEqual(early.blue);
+        for (const value of [early.red, early.blue, late.red, late.blue]) {
+          expect(value).toBeGreaterThan(0);
+          expect(value).toBeLessThanOrEqual(1);
+        }
+      }),
+    );
   });
 });
