@@ -10,9 +10,12 @@ const CARS: readonly VehicleId[] = ['supercar', 'taxi', 'police', 'armored'];
 /** Any material asked for by name: the models are only being measured. */
 const ANY = new Proxy({} as Record<string, THREE.Material>, { get: () => new THREE.MeshBasicMaterial(), has: () => true });
 
+/** Each machine, built once: a car is tens of thousands of faces, and nothing here needs a second one. */
+const BUILT = new Map(KINDS.map((kind) => [kind, MODELS[kind](1)]));
+
 /** Every part of a model by what it is made of, steering included. */
 function partsOf(kind: VehicleId): Map<string, THREE.Mesh> {
-  const model = MODELS[kind](1);
+  const model = BUILT.get(kind)!;
   const found = new Map<string, THREE.Mesh>();
   for (const batch of [model.body, model.steering?.batch]) {
     if (!batch) continue;
@@ -178,8 +181,7 @@ describe('the lamps of every machine', () => {
 
   it('keeps somebody behind the wheel of every car, to be seen through its glass', () => {
     for (const kind of CARS) {
-      const model = MODELS[kind](1);
-      expect(model.driver, kind).toBeDefined();
+      expect(BUILT.get(kind)!.driver, kind).toBeDefined();
       expect(PARTS.get(kind)?.has('glass'), kind).toBe(true);
     }
   });
