@@ -13,6 +13,7 @@ import { CharacterMesh, easeAngle, type CharacterMotion } from './characterMesh'
 import { Cockpit } from './cockpit';
 import { ViewModel } from './viewModel';
 import { LINE_22, TRAM_BODY } from './tram';
+import { Scenery } from './scenery';
 import { Rails, TramCar, type RailSpan } from './tramMesh';
 import { CrowdMesh, contactShadow, type CrowdBody, type CrowdRider } from './crowdMesh';
 import { WATER_LEVEL_M } from './demLoader';
@@ -127,6 +128,7 @@ export class WorldScene implements CitySink {
   /** The Eléctrico 22 and the track it keeps to. */
   private readonly tramCar = new TramCar();
   private readonly rails = new Rails(LINE_22);
+  private readonly scenery = new Scenery();
   private readonly people: People;
   private readonly crowd: CrowdMesh;
   private readonly sea: THREE.Mesh;
@@ -184,7 +186,7 @@ export class WorldScene implements CitySink {
     // What hangs from the camera is drawn only if the camera itself is in the scene.
     this.camera.add(this.hands.group);
     this.tramCar.group.visible = false;
-    scene.add(this.camera, this.tramCar.group);
+    scene.add(this.camera, this.tramCar.group, this.scenery.group);
     this.settle();
 
     if (post) {
@@ -307,6 +309,7 @@ export class WorldScene implements CitySink {
     for (const { group, origin } of this.bridges) this.stand(group, origin);
     for (const { group, at } of this.landmarks) this.stand(group, at, group.position.y);
     for (const { group, origin } of this.rails.laid) this.stand(group, origin);
+    this.stand(this.scenery.group, this.scenery.origin);
     this.materials.setSeaShift((this.zero[0] - HOME[0]) * METERS_PER_DEG_LNG, (HOME[1] - this.zero[1]) * METERS_PER_DEG_LAT);
   }
 
@@ -407,6 +410,7 @@ export class WorldScene implements CitySink {
       if (ground !== null && Math.abs(ground - landmark.group.position.y) > 0.05) this.stand(landmark.group, landmark.at, ground);
       if (landmark.group.visible) landmark.tick?.(this.clock, this.night);
     }
+    this.scenery.update(this.clock, this.night, this.camera.position, groundAt);
   }
 
   /** The player's headlights light the street for real. Always in the scene, so dusk needs no new shaders. */
@@ -630,6 +634,7 @@ export class WorldScene implements CitySink {
     this.hands.dispose();
     this.tramCar.dispose();
     this.rails.dispose();
+    this.scenery.dispose();
     this.beacons.dispose();
     this.skids.dispose();
     this.crowd.dispose();
