@@ -296,7 +296,7 @@ function farol(): HeroModel {
   // The light: two beams of haze turning with the lens, a glow in the lantern, and after dark a lamp that reaches the mole.
   const lens = new THREE.Group();
   lens.position.y = gallery + 1.5;
-  const beamShape = new THREE.CylinderGeometry(0.4, 9, 130, 14, 1, true).rotateX(Math.PI / 2).translate(0, 0, 65.6);
+  const beamShape = new THREE.CylinderGeometry(7, 0.35, 130, 14, 1, true).rotateX(Math.PI / 2).translate(0, 0, 65.6);
   const reach = beamShape.getAttribute('position');
   const fade = new Float32Array(reach.count * 4);
   for (let i = 0; i < reach.count; i += 1) fade.set([1, 1, 1, reach.getZ(i) > 60 ? 0 : 1], i * 4);

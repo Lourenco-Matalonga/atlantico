@@ -1,9 +1,8 @@
 /** What the rider sees of their own machine: bars, gloves, screens and bonnet, with the speed glowing live on the dash. */
 import * as THREE from 'three';
-import { buildWeapon } from './characterMesh';
 import { paint } from './decals';
-import { GeoBatch, capsule, disposeTree, ellipsoid, loft } from './geometry';
-import type { GearId, Look, VehicleId } from './types';
+import { GeoBatch, capsule, ellipsoid, loft } from './geometry';
+import type { Look, VehicleId } from './types';
 import { getOutfit } from './wardrobe';
 
 type Vec3 = THREE.Vector3Tuple;
@@ -173,16 +172,12 @@ function benchFor(kind: VehicleId, sleeve: string): Bench {
 }
 
 export interface CockpitState {
-  kind: VehicleId | null;
+  kind: VehicleId;
   paint: string;
   look: Look;
-  gear: GearId;
-  sinceShotS: number;
   steer: number;
   speedKmh: number;
   boosting: boolean;
-  distanceM: number;
-  speedMs: number;
 }
 
 export class Cockpit {
@@ -190,7 +185,6 @@ export class Cockpit {
   readonly group = new THREE.Group();
   private readonly column = new THREE.Group();
   private readonly turning = new THREE.Group();
-  private readonly arm = new THREE.Group();
   private readonly canvas = document.createElement('canvas');
   private readonly dial: THREE.CanvasTexture;
   private readonly materials: Record<string, THREE.Material>;
@@ -221,50 +215,26 @@ export class Cockpit {
       lampGlow: new THREE.MeshBasicMaterial({ color: '#46e07a', toneMapped: false }),
     };
     this.column.add(this.turning);
-    this.group.add(this.arm);
   }
 
-  /** A person's hands and machine as seen from their own eyes. */
+  /** A rider's hands and machine as seen from their own eyes. */
   update(state: CockpitState): void {
-    const { kind, paint: color, look, gear, steer, sinceShotS } = state;
-    const key = `${kind}/${color}/${look.outfit}/${look.topColor}/${kind ? '' : gear}`;
+    const { kind, paint: color, look, steer } = state;
+    const key = `${kind}/${color}/${look.outfit}/${look.topColor}`;
     if (key !== this.built) {
       this.built = key;
       this.build(state);
     }
-    if (kind) {
-      this.spin += (steer * this.lock - this.spin) * 0.35;
-      if (this.isCar) this.turning.rotation.z = -this.spin;
-      else this.turning.rotation.y = -this.spin;
-      this.drawDial(state);
-      return;
-    }
-    // Walking: the armed hand bobs with the stride and kicks with each shot.
-    const kick = Math.max(0, 1 - sinceShotS * 7);
-    const sway = Math.min(1, state.speedMs / 3);
-    this.arm.position.set(-0.17 + Math.sin(state.distanceM * 3.4) * 0.012 * sway, 1.4 - Math.abs(Math.cos(state.distanceM * 3.4)) * 0.014 * sway + kick * 0.02, 0.34 - kick * 0.05);
-    this.arm.rotation.x = -kick * 0.12;
+    this.spin += (steer * this.lock - this.spin) * 0.35;
+    if (this.isCar) this.turning.rotation.z = -this.spin;
+    else this.turning.rotation.y = -this.spin;
+    this.drawDial(state);
   }
 
-  private build({ kind, paint: color, look, gear }: CockpitState): void {
+  private build({ kind, paint: color, look }: CockpitState): void {
     this.clear();
     const outfit = getOutfit(look.outfit);
     const sleeve = look.topColor ?? outfit.top;
-    if (!kind) {
-      if (gear === 'unarmed') return;
-      const b = new GeoBatch();
-      b.add('leather', ellipsoid(0.04, 0.046, 0.055, 14), [0, -0.012, 0], LEATHER);
-      for (let k = 0; k < 3; k += 1) b.add('leather', capsule([0.03, 0.012 - k * 0.022, 0.03], [-0.03, 0.01 - k * 0.022, 0.042], 0.0125, 8), [0, 0, 0], LEATHER);
-      b.add('leather', capsule([0, -0.02, -0.05], [-0.01, -0.035, -0.11], 0.036, 12), [0, 0, 0], SEAM);
-      b.add('cloth', capsule([-0.01, -0.035, -0.11], [-0.08, -0.16, -0.46], 0.05, 12), [0, 0, 0], sleeve);
-      const weapon = buildWeapon(gear);
-      // Weapons are modelled pointing down the forearm.
-      weapon.rotation.x = -Math.PI / 2;
-      weapon.position.set(0, 0.05, 0.03);
-      this.arm.add(b.build(this.materials), weapon);
-      this.shade();
-      return;
-    }
     this.body.color.set(color);
     const { fixed, turning, pivot, rake, lock, screen } = benchFor(kind, sleeve);
     this.isCar = kind !== 'scooter' && kind !== 'superbike';
@@ -340,9 +310,7 @@ export class Cockpit {
     };
     free(this.turning);
     this.column.removeFromParent();
-    disposeTree(this.arm);
     for (const child of [...this.group.children]) {
-      if (child === this.arm) continue;
       free(child);
       child.removeFromParent();
     }
