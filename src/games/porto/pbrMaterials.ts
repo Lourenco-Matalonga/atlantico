@@ -177,6 +177,8 @@ export class CityMaterials {
     uNight: { value: 0 },
     uWet: { value: 0 },
     uIndoors: { value: 0.1 },
+    /** What a window pane mirrors of the sky. */
+    uGlint: { value: new THREE.Color('#9fb6cc') },
     uTime: { value: 0 },
     /** Where the scene's zero lies on an endless ripple pattern, metres. */
     uSeaShift: { value: new THREE.Vector2() },
@@ -210,7 +212,8 @@ export class CityMaterials {
     uGroundDetail.value = stackTexture(ground, ground.detail, false, true, this.anisotropy);
   }
 
-  setMood({ night, indoors, wet }: MoodLight): void {
+  setMood({ night, indoors, wet, haze }: MoodLight & Partial<Pick<MoodAir, 'haze'>>): void {
+    if (haze) this.uniforms.uGlint.value.copy(haze);
     this.uniforms.uNight.value = night;
     this.uniforms.uWet.value = wet;
     this.uniforms.uIndoors.value = indoors;
@@ -340,6 +343,7 @@ export class CityMaterials {
           uniform sampler2DArray uFacadeDetail;
           uniform float uNight;
           uniform float uIndoors;
+          uniform vec3 uGlint;
           varying vec2 vBay; flat varying vec4 vFacade; flat varying vec3 vTint; varying vec3 vRay; flat varying vec3 vOut;
           const vec2 BAY_M[${STYLES.length}] = vec2[](${sizes});
           ${NOISE_GLSL}
@@ -361,15 +365,51 @@ export class CityMaterials {
             vec3 color = walls;
             if (hit == t.y) color = d.y > 0.0 ? vec3(0.8) : shop ? mix(vec3(0.3, 0.2, 0.13), vec3(0.5, 0.48, 0.44), step(0.5, id.x)) * (0.8 + 0.2 * step(0.5, fract(q.x * 1.6 + floor(q.z * 1.6) * 0.5))) : vec3(0.34, 0.2, 0.11);
             else if (shop) {
-              // Shelves of goods along the back and down both sides, in the colours of this shop's trade; a counter below.
               bool back = hit == t.z;
               vec2 w = vec2(back ? q.x / size.x : -q.z / 2.6, q.y / size.y);
-              vec2 g = vec2(w.x * (8.0 + 10.0 * id.y), w.y * (4.0 + 3.0 * id.z));
-              float n = hash12(floor(g) + seed + (back ? 0.0 : 9.0));
-              vec3 trade = id.y < 0.33 ? vec3(0.86, 0.66, 0.3) : id.y < 0.66 ? vec3(0.3, 0.5, 0.62) : vec3(0.72, 0.28, 0.24);
-              vec3 goods = mix(trade, trade.gbr * 0.8 + 0.2, n * n) * (0.4 + 0.9 * hash12(floor(g) * 1.3 + seed));
-              color = mix(walls * 0.4, goods, step(0.2, fract(g.y)) * step(0.12, fract(g.x)) * step(w.y, 0.84));
-              if (back) color = mix(color, mix(vec3(0.3, 0.19, 0.11), vec3(0.72, 0.7, 0.64), step(0.5, id.z)) * (0.7 + 0.3 * step(0.93, fract(w.y * 3.4))), step(w.y, 0.3));
+              if (id.y < 0.34) {
+                // A pastelaria: tiled walls, loaves on the shelves, and a lit glass counter full of pastéis.
+                vec2 tile = fract(vec2(w.x * 9.0, w.y * 7.0));
+                color = vec3(0.88, 0.85, 0.76) * (0.9 + 0.1 * step(0.07, tile.x) * step(0.07, tile.y));
+                vec2 g = vec2(w.x * 7.0, w.y * 5.0);
+                float shelf = step(0.38, w.y) * step(w.y, 0.82);
+                float loaf = shelf * step(0.25, fract(g.y)) * step(fract(g.y), 0.7) * smoothstep(0.46, 0.34, abs(fract(g.x) - 0.5));
+                color = mix(color, mix(vec3(0.8, 0.52, 0.2), vec3(0.52, 0.3, 0.12), hash12(floor(g) + seed)), loaf * (back ? 1.0 : 0.7));
+                color = mix(color, vec3(0.34, 0.22, 0.13), shelf * step(fract(g.y), 0.1));
+                if (back) {
+                  vec2 c = vec2(w.x * 12.0, w.y * 9.0);
+                  float cake = smoothstep(0.42, 0.3, length(fract(c) - 0.5));
+                  vec3 tray = mix(vec3(1.3, 1.16, 0.86), mix(vec3(1.25, 0.82, 0.22), vec3(0.62, 0.3, 0.1), hash12(floor(c) * 1.9 + seed)), cake);
+                  color = mix(color, tray * (0.75 + 0.25 * step(0.08, fract(c.y))), step(w.y, 0.33));
+                  color = mix(color, vec3(0.75, 0.76, 0.78), step(abs(w.y - 0.335), 0.008));
+                }
+              } else if (id.y < 0.67) {
+                // A garrafeira: racks of Port standing shoulder to shoulder, lit from behind.
+                vec2 g = vec2(w.x * (back ? 20.0 : 14.0), w.y * 5.0);
+                vec2 c = fract(g);
+                float body = smoothstep(0.4, 0.3, abs(c.x - 0.5)) * step(0.1, c.y) * step(c.y, 0.6);
+                float neck = smoothstep(0.17, 0.1, abs(c.x - 0.5)) * step(0.6, c.y) * step(c.y, 0.9);
+                float n = hash12(floor(g) + seed);
+                vec3 bottle = n < 0.5 ? vec3(0.05, 0.16, 0.05) : n < 0.82 ? vec3(0.3, 0.1, 0.02) : vec3(0.36, 0.03, 0.05);
+                vec3 behind = vec3(1.25, 0.92, 0.5);
+                color = mix(behind, bottle + behind * 0.1, max(body, neck));
+                color = mix(color, vec3(0.86, 0.8, 0.64), body * step(0.24, c.y) * step(c.y, 0.42) * step(abs(c.x - 0.5), 0.22));
+                color = mix(color, vec3(0.2, 0.12, 0.06), step(c.y, 0.08));
+                // Under the racks, cases of wood.
+                color = mix(color, vec3(0.42, 0.29, 0.16) * (0.75 + 0.25 * step(0.06, fract(w.x * 5.0))), step(w.y, 0.2));
+              } else {
+                // A café: panelled below, a mirror and a shelf of bottles behind the bar, the machine gleaming on it.
+                color = mix(walls, vec3(0.27, 0.16, 0.09) * (0.8 + 0.2 * step(0.08, fract(w.x * 6.0))), step(w.y, 0.36));
+                if (back) {
+                  vec2 g = vec2(w.x * 16.0, (w.y - 0.5) * 9.0);
+                  float bottles = step(0.5, w.y) * step(w.y, 0.83) * step(0.18, fract(g.y)) * smoothstep(0.42, 0.3, abs(fract(g.x) - 0.5));
+                  color = mix(color, vec3(0.5, 0.56, 0.58) * (0.8 + 0.4 * w.y), step(0.5, w.y) * step(w.y, 0.86) * step(0.08, w.x) * step(w.x, 0.92));
+                  color = mix(color, mix(vec3(0.7, 0.42, 0.12), vec3(0.2, 0.42, 0.2), hash12(floor(g) + seed)) * 0.9, bottles);
+                  color = mix(color, vec3(0.3, 0.19, 0.11), step(w.y, 0.4));
+                  vec2 machine = abs(vec2(w.x - (0.3 + 0.4 * id.z), w.y - 0.47)) - vec2(0.13, 0.07);
+                  color = mix(color, vec3(0.78, 0.8, 0.82), step(max(machine.x, machine.y), 0.0));
+                }
+              }
             } else if (hit == t.z) {
               vec2 w = q.xy / size;
               {
@@ -384,6 +424,20 @@ export class CityMaterials {
             float day = uIndoors * (shop ? mix(1.0, 0.6, deep) : mix(1.0, 0.2, deep));
             vec3 lamp = vec3(1.0, 0.66, 0.34) * (lit ? 1.0 : 0.03) * (0.65 + 0.5 * deep) * (shop ? 0.9 : 0.55);
             vec3 seen = color * (vec3(day) + lamp * (uNight * 1.7 + (shop ? 0.3 : 0.0)));
+            // The corners of a room are the darkest part of it.
+            float nook = min(min(q.x, size.x - q.x), min(q.y, size.y - q.y));
+            seen *= mix(0.5, 1.0, smoothstep(0.0, 0.55, nook + (hit == t.z ? 0.25 : 0.0)));
+            if (shop) {
+              // A pendant lamp hangs over the counter: the nearer the line of sight passes it, the brighter.
+              vec3 bulb = vec3(size.x * 0.5, size.y * 0.7, -depthM * (0.32 + 0.3 * id.z));
+              float reach = clamp(dot(bulb - p, d), 0.0, hit);
+              vec3 past = p + d * reach - bulb;
+              float miss = length(past);
+              vec3 glow = vec3(1.0, 0.74, 0.42) * (exp(-miss * miss * 26.0) * 2.4 + exp(-miss * miss * 2.2) * 0.22);
+              // Its shade is a dark cone over the bulb.
+              float shade = step(0.0, past.y) * step(past.y, 0.16) * step(abs(past.x), 0.05 + (0.16 - past.y) * 1.1);
+              seen = mix(seen + glow * (0.35 + uNight * 0.9), vec3(0.03), shade * 0.85);
+            }
             // Lace curtains drawn part of the way.
             float drawn = shop || id.y > 0.62 ? 0.0 : 0.16 + 0.3 * id.x;
             float side = abs(f.x - 0.5);
@@ -425,7 +479,25 @@ export class CityMaterials {
           diffuseColor.rgb *= 1.0 - 0.2 * grime * (1.0 - glass);
           diffuseColor.rgb *= mix(0.66, 1.0, smoothstep(-0.1, 0.9, heightM));
           diffuseColor.rgb *= mix(1.0, 0.8, smoothstep(floors - 0.12, floors, vBay.y) * step(vBay.y, floors + 0.001));
-          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.012), glass);`,
+          // Crevices: the wall is darker close around every opening, and under every sill, cornice and string course.
+          float around = textureLod(uFacadeDetail, vec3(f, layer), 4.5).a;
+          vec2 lean = relief.xy * 2.0 - 1.0;
+          float crevice = (1.0 - glass) * (0.3 * smoothstep(0.03, 0.55, around) + 0.34 * smoothstep(0.06, 0.55, -lean.y));
+          // A balcony shades the wall it stands off: darkest right under its slab.
+          bool roofed = cell.y >= 0.0 && cell.y + 1.0 < floors && hasBalcony(style, cell.y + 1.0, seed);
+          float under = roofed ? smoothstep(0.74, 0.99, f.y) * smoothstep(0.75, 0.42, abs(f.x - 0.5) * size.x) : 0.0;
+          diffuseColor.rgb *= (1.0 - crevice) * (1.0 - 0.45 * under);
+          // A shop window is glazed in wood: a transom over the door, and small panes above it.
+          float mullion = 0.0;
+          if (shop && glass > 0.5) {
+            float transom = 1.0 - smoothstep(0.022, 0.04, abs(heightM - 2.28));
+            float bars = 1.0 - smoothstep(0.016, 0.03, abs(fract(f.x * 2.0) - 0.5) * size.x * 0.5);
+            mullion = max(transom, bars * step(2.28, heightM));
+          }
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.012), glass);
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.15, 0.085, 0.045), mullion);
+          glass *= 1.0 - mullion;
+          float shadedPane = 1.0 - 0.5 * under;`,
         ],
         ['#include <roughnessmap_fragment>', 'float roughnessFactor = mix(relief.b, 0.045, glass);'],
         [
@@ -445,7 +517,13 @@ export class CityMaterials {
             float facing = clamp(-ray.z / length(ray), 0.0, 1.0);
             // Every bay of a shop looks into the same room.
             vec2 lot = shop ? vec2(floor(cell.x / ${glsl(SHOP_BAYS)}) * 5.0, 0.0) : cell;
-            totalEmissiveRadiance += room(f, lot, size, ray, seed, shop) * glass * (1.0 - pow(1.0 - facing, 4.0));
+            vec3 inside = room(f, lot, size, ray, seed, shop) * (1.0 - pow(1.0 - facing, 4.0)) * shadedPane;
+            // The pane mirrors the street: sky over a roofline that is never the same in two panes, and more of it the more askance it is seen.
+            vec3 mirrored = reflect(normalize(vRay), vOut);
+            float roofline = 0.1 + 0.34 * softNoise(vec2(atan(mirrored.x, mirrored.z) * 5.0 + cell.x * 0.61, seed + cell.y));
+            vec3 street = mix(vec3(0.05, 0.05, 0.055), uGlint, smoothstep(roofline - 0.05, roofline + 0.05, mirrored.y)) * (1.0 - uNight * 0.93);
+            float fresnel = 0.05 + 0.95 * pow(1.0 - facing, 3.0);
+            totalEmissiveRadiance += (inside * (1.0 - fresnel * 0.6) + street * fresnel * 0.5) * glass;
           }`,
         ],
         ['#include <lights_physical_fragment>', '#include <lights_physical_fragment>\nmaterial.specularColor = mix(material.specularColor, vec3(0.13), glass);'],

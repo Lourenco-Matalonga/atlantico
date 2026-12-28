@@ -1,6 +1,7 @@
 /** The scene: the streamed city, everyone in its streets, the light it stands in and the picture it makes. */
 import * as THREE from 'three';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { GTAOPass } from 'three/examples/jsm/postprocessing/GTAOPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
@@ -108,6 +109,34 @@ interface Piece {
 /** Where a chunk's street lamps shine from: metres east, up and south of its origin. */
 type LampHeads = readonly (readonly [x: number, y: number, z: number])[];
 
+/** What `ambientOcclusion` leaves out of the picture it shades by. */
+export function castsNoOcclusion(object: THREE.Object3D): boolean {
+  if (object instanceof THREE.Points || object instanceof THREE.Line) return true;
+  const material = (object as THREE.Mesh).material as THREE.Material | THREE.Material[] | undefined;
+  if (!material || Array.isArray(material)) return false;
+  // Light, glass, leaves and foam are not walls: a beam of light or a card of leaves would shade the street as a solid slab.
+  return material.transparent || material.alphaTest > 0 || !material.depthWrite;
+}
+
+/**
+ * Shade where stone meets stone: under balconies and cornices, in doorways, between a kerb and a wheel.
+ * The pass draws the scene once more in plain normals; whatever is not solid is hidden from that drawing.
+ */
+function ambientOcclusion(scene: THREE.Scene, camera: THREE.Camera): GTAOPass {
+  const pass = new GTAOPass(scene, camera, 1, 1);
+  pass.updateGtaoMaterial({ radius: 0.85, distanceExponent: 1.5, thickness: 1.3, scale: 1.2, samples: 8, screenSpaceRadius: false });
+  pass.updatePdMaterial({ lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 4, radiusExponent: 1, rings: 2, samples: 8 });
+  pass.blendIntensity = 0.8;
+  const inner = pass as unknown as { _overrideVisibility(): void; _visibilityCache: Map<THREE.Object3D, boolean> };
+  inner._overrideVisibility = (): void => {
+    scene.traverse((object) => {
+      inner._visibilityCache.set(object, object.visible);
+      if (castsNoOcclusion(object)) object.visible = false;
+    });
+  };
+  return pass;
+}
+
 export class WorldScene implements CitySink {
   readonly effects = new Effects();
   readonly renderer: THREE.WebGLRenderer;
@@ -149,6 +178,7 @@ export class WorldScene implements CitySink {
   private readonly sirenLights = [new THREE.PointLight('#ff2a2a', 0, 34, 1.5), new THREE.PointLight('#2a55ff', 0, 34, 1.5)] as const;
   private readonly skids = new Skidmarks();
   private readonly grade: ShaderPass | null = null;
+  private occlusion: GTAOPass | null = null;
   private smokeTimer = 0;
   private clock = 0;
   private night = 0;
@@ -201,6 +231,7 @@ export class WorldScene implements CitySink {
     const target = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 });
     const composer = new EffectComposer(this.renderer, target);
     composer.addPass(new RenderPass(this.scene, this.camera));
+    composer.addPass(this.occlusion = ambientOcclusion(this.scene, this.camera));
     composer.addPass(new UnrealBloomPass(new THREE.Vector2(1, 1), 0.2, 0.5, 1.15));
     composer.addPass(new OutputPass());
     composer.addPass(grade);
@@ -227,6 +258,8 @@ export class WorldScene implements CitySink {
     this.renderer.setSize(width, height, false);
     this.composer?.setPixelRatio(pixelRatio);
     this.composer?.setSize(width, height);
+    // Shade in the crevices is soft by nature: half the picture's sharpness is plenty for it.
+    this.occlusion?.setSize(Math.ceil((width * pixelRatio) / 2), Math.ceil((height * pixelRatio) / 2));
     this.camera.aspect = width / Math.max(1, height);
   }
 
