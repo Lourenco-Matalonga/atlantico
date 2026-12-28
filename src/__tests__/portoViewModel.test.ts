@@ -2,7 +2,7 @@
 import * as fc from 'fast-check';
 import * as THREE from 'three';
 import { describe, expect, it } from 'vitest';
-import { HOLDS, ViewModel, casingAt, handsPose, sightLine, slideAt, type Firearm, type HandsInput, type ViewState } from '../games/porto/viewModel';
+import { GUN_SHEEN, HAND_CLOTH, HAND_SKIN, HOLDS, ViewModel, casingAt, handsPose, sightLine, slideAt, type Firearm, type HandsInput, type ViewState } from '../games/porto/viewModel';
 
 const FIREARMS: readonly Firearm[] = ['pistol', 'smg', 'emp'];
 const still = (gear: Firearm, more: Partial<HandsInput> = {}): HandsInput => ({ gear, aim: 0, sinceShotS: Infinity, speedMs: 0, distanceM: 0, timeS: 0, reloading: 0, rounds: 9, ...more });
@@ -269,6 +269,106 @@ describe('the hands themselves', () => {
     model.update(seen({ gear: 'emp', sinceShotS: 0.004 }), 0.016);
     expect(model.group.children.filter((node) => node instanceof THREE.Mesh && node.visible)).toHaveLength(0);
     expect(model.lamp.color.b).toBeGreaterThan(model.lamp.color.r);
+    model.dispose();
+  });
+});
+
+describe('the pistol in two hands', () => {
+  const look = { outfit: 'ribeira', topColor: '#224488', headgear: 'none' } as const;
+  const state: ViewState = { shown: true, gear: 'pistol', look, aiming: false, sinceShotS: Infinity, speedMs: 0, distanceM: 0, timeS: 0, reloading: 0, rounds: 9, night: 0 };
+  /** Every corner of every shape of one material, with its colour, in the weapon's own metres. */
+  const corners = (model: ViewModel, name: string): { at: THREE.Vector3; color: THREE.Color }[] => {
+    const found: { at: THREE.Vector3; color: THREE.Color }[] = [];
+    model.group.traverse((node) => {
+      if (!(node instanceof THREE.Mesh) || node.name !== name) return;
+      const [position, color] = [node.geometry.getAttribute('position'), node.geometry.getAttribute('color')];
+      for (let i = 0; i < position.count; i += 1) found.push({ at: new THREE.Vector3().fromBufferAttribute(position, i), color: new THREE.Color().fromBufferAttribute(color, i) });
+    });
+    return found;
+  };
+  const SLIDE = { halfM: 0.01475, undersideM: 0.019, backM: 0.03 };
+
+  it('keeps both hands out of the way of the slide, all the way back', () => {
+    const model = new ViewModel();
+    model.update(state, 0.016);
+    const bitten = corners(model, 'skin').filter(({ at }) => Math.abs(at.x) < SLIDE.halfM && at.y > SLIDE.undersideM && at.z > SLIDE.backM - 0.02 && at.z < SLIDE.backM + HOLDS.pistol.slideM);
+    expect(bitten).toHaveLength(0);
+    model.dispose();
+  });
+
+  it('lays both thumbs forward along the left of the frame, one under the other', () => {
+    const model = new ViewModel();
+    model.update(state, 0.016);
+    const nail = new THREE.Color('#d8b5a0');
+    const nails = corners(model, 'skin').filter(({ color }) => Math.abs(color.r - nail.r) + Math.abs(color.g - nail.g) + Math.abs(color.b - nail.b) < 1e-4);
+    // The nail of the trigger finger is down inside the guard; the two above it are the thumbs'.
+    const thumbs = nails.filter(({ at }) => at.y > -0.012);
+    expect(thumbs.length).toBeGreaterThan(0);
+    for (const { at } of thumbs) expect(at.x).toBeLessThan(-SLIDE.halfM);
+    const heights = thumbs.map(({ at }) => at.y);
+    expect(Math.max(...heights) - Math.min(...heights)).toBeGreaterThan(0.008);
+    // And neither of them is up beside the slide.
+    expect(Math.max(...heights)).toBeLessThan(SLIDE.undersideM);
+    model.dispose();
+  });
+
+  it('has a slide bevelled along the top: narrower across its flat than across its flanks', () => {
+    const model = new ViewModel();
+    model.update(state, 0.016);
+    const steel = corners(model, 'steel');
+    const across = (y: number): number => Math.max(...steel.filter(({ at }) => Math.abs(at.y - y) < 1e-6).map(({ at }) => Math.abs(at.x)));
+    expect(across(0.052)).toBeLessThan(0.011);
+    expect(across(SLIDE.undersideM)).toBeCloseTo(SLIDE.halfM, 5);
+    model.dispose();
+  });
+});
+
+describe('the light on hands and weapon', () => {
+  const PATCHES = { HAND_SKIN, HAND_CLOTH, GUN_SHEEN };
+
+  it('goes in where three writes out the lit colour, and hands that step back to three', () => {
+    expect(THREE.ShaderLib.standard.fragmentShader).toContain('#include <opaque_fragment>');
+    for (const [name, patch] of Object.entries(PATCHES)) expect(patch.trim().endsWith('#include <opaque_fragment>'), name).toBe(true);
+  });
+
+  it('reads only what three’s standard shader has in scope by then', () => {
+    const shader = THREE.ShaderLib.standard.fragmentShader;
+    expect(THREE.ShaderChunk.lights_fragment_begin).toContain('vec3 geometryViewDir');
+    expect(shader).toContain('ReflectedLight reflectedLight');
+    expect(shader.indexOf('vec3 outgoingLight')).toBeLessThan(shader.indexOf('#include <opaque_fragment>'));
+    expect(shader.indexOf('#include <normal_fragment_begin>')).toBeLessThan(shader.indexOf('#include <opaque_fragment>'));
+    for (const field of ['directDiffuse', 'indirectDiffuse', 'indirectSpecular']) expect(THREE.ShaderChunk.common).toContain(`vec3 ${field};`);
+  });
+
+  it('only ever shades, or gives back light that was already falling: nothing glows in the dark', () => {
+    for (const [name, patch] of Object.entries(PATCHES)) {
+      const adds = patch.split('\n').filter((line) => line.includes('outgoingLight +='));
+      expect(adds.length, name).toBeGreaterThan(0);
+      for (const line of adds) expect(/reflectedLight\.|handLit/.test(line), `${name}: ${line}`).toBe(true);
+      // Nothing is set outright: the lit colour is scaled or added to, never replaced.
+      expect(/outgoingLight\s*=[^=]/.test(patch.replace(/outgoingLight\s*[*+]=/g, '')), name).toBe(false);
+    }
+    expect(HAND_SKIN).toContain('vec3 handLit = reflectedLight.directDiffuse + reflectedLight.indirectDiffuse;');
+  });
+
+  it('is built into the materials the hands and the weapon are drawn with', () => {
+    const model = new ViewModel();
+    model.update({ shown: true, gear: 'smg', look: { outfit: 'ribeira', topColor: '#224488', headgear: 'none' }, aiming: false, sinceShotS: Infinity, speedMs: 0, distanceM: 0, timeS: 0, reloading: 0, rounds: 9, night: 0 }, 0.016);
+    const keys = new Map<string, string>();
+    model.group.traverse((node) => {
+      if (node instanceof THREE.Mesh) keys.set(node.name, (node.material as THREE.Material).customProgramCacheKey());
+    });
+    expect(keys.get('skin')).toBe('porto-hand-skin');
+    expect(keys.get('cloth')).toBe('porto-hand-cloth');
+    expect(keys.get('steel')).toBe('porto-gun-steel');
+    expect(keys.get('polymer')).toBe('porto-gun-polymer');
+    // Each patch finds its place in three's shader: a missing chunk would throw here.
+    model.group.traverse((node) => {
+      if (!(node instanceof THREE.Mesh) || !keys.has(node.name) || node.name === 'glow' || node.name === '') return;
+      const shader = { uniforms: {}, vertexShader: THREE.ShaderLib.standard.vertexShader, fragmentShader: THREE.ShaderLib.standard.fragmentShader };
+      (node.material as THREE.Material).onBeforeCompile(shader as never, null as never);
+      expect(shader.fragmentShader.split('#include <opaque_fragment>').length, node.name).toBe(2);
+    });
     model.dispose();
   });
 });

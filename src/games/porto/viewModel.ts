@@ -9,6 +9,7 @@
 import * as THREE from 'three';
 import { GeoBatch, capsule, disposeTree, ellipsoid } from './geometry';
 import { damp } from './geoPhysics';
+import { patched } from './pbrMaterials';
 import type { GearId, Look } from './types';
 import { getOutfit } from './wardrobe';
 
@@ -17,10 +18,11 @@ export type Firearm = Exclude<GearId, 'unarmed'>;
 
 const SKIN = '#b88364';
 const SKIN_SHADE = '#99694f';
+const SKIN_DEEP = '#ad7a5c';
 const NAIL = '#d8b5a0';
-const STEEL = '#3a3f47';
-const STEEL_WORN = '#4b515a';
-const POLYMER = '#1c1e22';
+const STEEL = '#565d67';
+const STEEL_WORN = '#737a85';
+const POLYMER = '#282b30';
 const BLACK = '#07080a';
 const DOT = '#e8e6da';
 const PULSE = '#47e4ff';
@@ -149,9 +151,33 @@ export function casingAt(ageS: number, odd: number): { offset: Vec3; spin: numbe
 
 // ------------------------------------------------------------------------------------------------------------ modelling
 
-/** A finger: knuckle to tip through its joints, each bone a little slimmer than the last. */
+/**
+ * Hands seen from a hand's breadth away are not one colour. Where skin turns away from the eye it falls into the shade
+ * of the finger beside it, and what light does reach it there comes back warm, through the flesh; a sleeve only lifts.
+ */
+export const HAND_SKIN = /* glsl */ `
+float handFacing = saturate(dot(normal, geometryViewDir));
+vec3 handLit = reflectedLight.directDiffuse + reflectedLight.indirectDiffuse;
+outgoingLight *= mix(0.34, 1.0, smoothstep(0.02, 0.78, handFacing));
+outgoingLight += handLit * vec3(0.5, 0.14, 0.08) * pow(1.0 - handFacing, 2.0) * 0.7;
+#include <opaque_fragment>`;
+export const HAND_CLOTH = /* glsl */ `
+float sleeveFacing = saturate(dot(normal, geometryViewDir));
+outgoingLight *= mix(0.74, 1.0, smoothstep(0.0, 0.5, sleeveFacing));
+outgoingLight += (reflectedLight.directDiffuse + reflectedLight.indirectDiffuse) * pow(1.0 - sleeveFacing, 3.0) * 0.3;
+#include <opaque_fragment>`;
+/**
+ * Blued steel and moulded polymer are dark, but neither is a hole in the picture: turned edge on to the eye they give
+ * back the sky, and that sheen along a slide or a rail is what says metal.
+ */
+export const GUN_SHEEN = /* glsl */ `
+float gunFacing = saturate(dot(normal, geometryViewDir));
+outgoingLight += (reflectedLight.indirectDiffuse + reflectedLight.indirectSpecular) * (0.6 + 5.0 * pow(1.0 - gunFacing, 3.0));
+#include <opaque_fragment>`;
+
+/** A finger: knuckle to tip through its joints, each bone a little slimmer than the last and a shade apart from it, so the joints read. */
 function finger(b: GeoBatch, joints: readonly Vec3[], radius: number, color = SKIN): void {
-  for (let k = 0; k + 1 < joints.length; k += 1) b.add('skin', capsule(joints[k]!, joints[k + 1]!, radius * (1 - k * 0.07), 8), [0, 0, 0], color);
+  for (let k = 0; k + 1 < joints.length; k += 1) b.add('skin', capsule(joints[k]!, joints[k + 1]!, radius * (1 - k * 0.07), 8), [0, 0, 0], shade(color, k % 2 === 0 ? 1 : 0.93));
 }
 
 interface Grasp {
@@ -164,6 +190,8 @@ interface Grasp {
   depth: number;
   /** The first finger lies along the frame to the trigger, or closes with the others. */
   index: 'trigger' | 'closed';
+  /** This hand closes over the other rather than round the grip itself: its heel lies along the side and its thumb forward under the other's. */
+  over?: boolean;
   /** Where the forearm goes: the elbow, far out of the picture. */
   elbow: Vec3;
   sleeve: string;
@@ -173,11 +201,12 @@ interface Grasp {
  * A hand closed round a grip, and the forearm behind it. Four fingers come round the front from the palm's side, the
  * thumb lies forward along the other; the heel of the hand fills the back strap.
  */
-function grasp(b: GeoBatch, { side: s, at: [gx, gy, gz], half, depth, index, elbow, sleeve }: Grasp): void {
+function grasp(b: GeoBatch, { side: s, at: [gx, gy, gz], half, depth, index, over = false, elbow, sleeve }: Grasp): void {
   const out = half + 0.012;
-  // The back of the hand and the heel behind the grip.
+  // The back of the hand, and the heel: behind the grip, or along the side of the hand it closes over.
   b.add('skin', ellipsoid(0.015, 0.044, 0.041, 16), [gx + s * (out + 0.003), gy - 0.04, gz + 0.006], SKIN);
-  b.add('skin', ellipsoid(0.024, 0.044, 0.02, 14), [gx + s * 0.01, gy - 0.036, gz + depth + 0.008], SKIN);
+  if (over) b.add('skin', ellipsoid(0.016, 0.042, 0.026, 14), [gx + s * half * 0.74, gy - 0.042, gz + depth * 0.62], SKIN);
+  else b.add('skin', ellipsoid(0.024, 0.044, 0.02, 14), [gx + s * 0.01, gy - 0.036, gz + depth + 0.008], SKIN);
   // Knuckles: a ridge where the fingers leave the hand.
   for (let k = 0; k < 4; k += 1) b.add('skin', ellipsoid(0.0115, 0.0105, 0.012, 10), [gx + s * (out + 0.006), gy - 0.007 - k * 0.0212, gz - depth * 0.55], SKIN_SHADE);
   const closed = index === 'closed' ? [0, 1, 2, 3] : [1, 2, 3];
@@ -190,7 +219,7 @@ function grasp(b: GeoBatch, { side: s, at: [gx, gy, gz], half, depth, index, elb
       [gx + s * (half + 0.007), y - 0.002, gz - depth - 0.007],
       [gx - s * half * 0.45 * reach, y - 0.005, gz - depth - 0.012],
       [gx - s * (half + 0.005) * reach, y - 0.008, gz - depth + 0.012],
-    ], k === 3 ? 0.0088 : 0.0098);
+    ], k === 3 ? 0.0088 : 0.0098, k % 2 === 0 ? SKIN : SKIN_DEEP);
   }
   if (index === 'trigger') {
     // Straight along the frame and bent in to the trigger: its tip is the only part of the hand ahead of the guard.
@@ -198,18 +227,28 @@ function grasp(b: GeoBatch, { side: s, at: [gx, gy, gz], half, depth, index, elb
     finger(b, [[gx + s * (out + 0.004), gy - 0.006, gz - depth * 0.5], [gx + s * (half + 0.006), gy - 0.009, gz - depth - 0.03], tip], 0.0102);
     b.add('skin', ellipsoid(0.0062, 0.003, 0.0072, 8), [tip[0] + s * 0.004, tip[1] + 0.007, tip[2] + 0.004], NAIL);
   }
-  // The thumb: out of the web behind the grip, forward along the far side.
-  const thumbTip: Vec3 = [gx - s * (half + 0.01), gy + 0.008, gz - depth - 0.006];
-  finger(b, [[gx + s * 0.006, gy + 0.006, gz + depth + 0.006], [gx - s * (half + 0.009), gy + 0.008, gz + depth * 0.45], thumbTip], 0.0122);
-  b.add('skin', ellipsoid(0.0072, 0.0032, 0.0085, 8), [thumbTip[0], thumbTip[1] + 0.0096, thumbTip[2] - 0.001], NAIL);
+  // The thumb: out of the web behind the grip and forward along the far side; or, over another hand, forward along its own.
+  const thumbTip: Vec3 = over ? [gx + s * (out - 0.011), gy + 0.015, gz - depth - 0.014] : [gx - s * (half + 0.01), gy + 0.008, gz - depth - 0.006];
+  const thumbRoot: readonly Vec3[] = over
+    ? [[gx + s * (out - 0.003), gy + 0.003, gz + depth * 0.55], [gx + s * (out + 0.002), gy + 0.011, gz - depth * 0.25]]
+    : [[gx + s * 0.006, gy + 0.006, gz + depth + 0.006], [gx - s * (half + 0.009), gy + 0.008, gz + depth * 0.45]];
+  finger(b, [...thumbRoot, thumbTip], 0.0116);
+  b.add('skin', ellipsoid(0.0068, 0.003, 0.0082, 8), [thumbTip[0], thumbTip[1] + 0.0092, thumbTip[2] - 0.001], NAIL);
   // Wrist, the cuff, and the sleeve away to the elbow.
-  const wrist: Vec3 = [gx + s * 0.02, gy - 0.068, gz + depth + 0.07];
+  const wrist: Vec3 = over ? [gx + s * out * 0.86, gy - 0.07, gz + depth + 0.058] : [gx + s * 0.02, gy - 0.068, gz + depth + 0.07];
   const along = new THREE.Vector3(elbow[0] - wrist[0], elbow[1] - wrist[1], elbow[2] - wrist[2]).normalize();
   const on = (m: number): Vec3 => [wrist[0] + along.x * m, wrist[1] + along.y * m, wrist[2] + along.z * m];
-  b.add('skin', capsule([gx + s * 0.012, gy - 0.045, gz + depth + 0.016], on(0.035), 0.0275, 12), [0, 0, 0], SKIN);
+  const heel: Vec3 = over ? [gx + s * half * 0.78, gy - 0.047, gz + depth * 0.66] : [gx + s * 0.012, gy - 0.045, gz + depth + 0.016];
+  b.add('skin', capsule(heel, on(0.035), 0.0275, 12), [0, 0, 0], SKIN);
   b.add('cloth', capsule(on(0.02), on(0.05), 0.039, 14), [0, 0, 0], shade(sleeve, 0.78));
   b.add('cloth', capsule(on(0.04), on(0.2), 0.041, 14), [0, 0, 0], sleeve);
   b.add('cloth', capsule(on(0.18), elbow, 0.05, 14), [0, 0, 0], sleeve);
+}
+
+/** A bar of one section from end to end: the outline is given looking along it from behind, anticlockwise. */
+function bar(outline: readonly (readonly [x: number, y: number])[], backZ: number, frontZ: number): THREE.BufferGeometry {
+  const shape = new THREE.Shape(outline.map(([x, y]) => new THREE.Vector2(x, y)));
+  return new THREE.ExtrudeGeometry(shape, { depth: backZ - frontZ, bevelEnabled: false }).translate(0, 0, frontZ);
 }
 
 function shade(color: string, factor: number): string {
@@ -258,17 +297,19 @@ function pistol(sleeve: string): Built {
   fixed.cylinder('steel', [0.0045, 0.0045, 0.03], [0, 0.011, -0.146], STEEL_WORN, 8, [Math.PI / 2, 0, 0]);
   pistolGrip(fixed, 0.03);
   // The slide: steel, bevelled along the top, serrated at the back, the barrel showing through its port.
-  moving.box('steel', [0.0295, 0.027, 0.19], [0, 0.0325, -0.065], STEEL);
-  moving.box('steel', [0.021, 0.006, 0.19], [0, 0.049, -0.065], STEEL_WORN);
+  moving.add('steel', bar([[-0.01475, 0.019], [0.01475, 0.019], [0.01475, 0.043], [0.0098, 0.052], [-0.0098, 0.052], [-0.01475, 0.043]], 0.03, -0.16), [0, 0, 0], STEEL);
+  // The back plate, and the striker's end in the middle of it.
+  moving.box('polymer', [0.022, 0.02, 0.0012], [0, 0.034, 0.0302], POLYMER);
+  moving.cylinder('steel', [0.0026, 0.0026, 0.0012], [0, 0.036, 0.0312], STEEL_WORN, 10, [Math.PI / 2, 0, 0]);
   for (let k = 0; k < 7; k += 1) moving.box('polymer', [0.0302, 0.021, 0.003], [0, 0.033, 0.022 - k * 0.0068], BLACK);
-  moving.box('steel', [0.004, 0.013, 0.04], [0.0135, 0.04, -0.058], '#8a8f96');
-  moving.box('polymer', [0.0298, 0.002, 0.042], [0, 0.047, -0.058], BLACK);
+  moving.box('steel', [0.0036, 0.009, 0.04], [0.0133, 0.038, -0.058], '#8a8f96');
+  moving.box('polymer', [0.013, 0.0012, 0.042], [0.0034, 0.0522, -0.058], BLACK);
   moving.cylinder('polymer', [0.0068, 0.0068, 0.004], [0, 0.034, -0.1605], BLACK, 12, [Math.PI / 2, 0, 0]);
   moving.cylinder('steel', [0.0094, 0.0094, 0.003], [0, 0.034, -0.1598], STEEL_WORN, 12, [Math.PI / 2, 0, 0]);
   sights(moving, 'pistol', 0.0085, 0.0078);
   grasp(fixed, { side: 1, at: [0, -0.012, 0.014], half: 0.015, depth: 0.023, index: 'trigger', elbow: [0.13, -0.27, 0.52], sleeve });
   // The other hand closes over the first from the left, thumb forward under the slide.
-  grasp(fixed, { side: -1, at: [-0.003, -0.026, 0.008], half: 0.029, depth: 0.037, index: 'closed', elbow: [-0.3, -0.3, 0.4], sleeve });
+  grasp(fixed, { side: -1, at: [-0.003, -0.026, 0.008], half: 0.029, depth: 0.037, index: 'closed', over: true, elbow: [-0.3, -0.3, 0.4], sleeve });
   return { fixed, moving };
 }
 
@@ -381,10 +422,10 @@ export class ViewModel {
   readonly lamp = new THREE.PointLight('#ffd9a0', 0, 14, 1.6);
   private readonly held = new THREE.Group();
   private readonly materials: Record<string, THREE.Material> = {
-    skin: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.62 }),
-    cloth: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.93 }),
-    steel: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.34, metalness: 0.78 }),
-    polymer: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.58, metalness: 0.05 }),
+    skin: patched(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.56 }), { key: 'porto-hand-skin', uniforms: {}, fragment: [['#include <opaque_fragment>', HAND_SKIN]] }),
+    cloth: patched(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.93 }), { key: 'porto-hand-cloth', uniforms: {}, fragment: [['#include <opaque_fragment>', HAND_CLOTH]] }),
+    steel: patched(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.4, metalness: 0.6 }), { key: 'porto-gun-steel', uniforms: {}, fragment: [['#include <opaque_fragment>', GUN_SHEEN]] }),
+    polymer: patched(new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.62, metalness: 0.05 }), { key: 'porto-gun-polymer', uniforms: {}, fragment: [['#include <opaque_fragment>', GUN_SHEEN]] }),
     glow: new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: false }),
   };
   private readonly flash = new THREE.Mesh(flashStar(), new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, toneMapped: false, fog: false }));
