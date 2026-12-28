@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest';
 import { AWNING_BAND_M, AWNING_REACH_M, DRONE_CLEARANCE_M, EYE_CLEARANCE_M, awningShift, blendPose, clearOfGround, eyeOf, overTheRoofs, speedFov, type CameraPose, type Sightline } from '../games/porto/cameraRig';
 import { METERS_PER_DEG_LNG } from '../games/porto/geoPhysics';
 import type { LngLat } from '../games/porto/types';
-import { castsNoOcclusion } from '../games/porto/worldScene';
+import { OCCLUSION_REACH_M, ambientOcclusion, castsNoOcclusion, occlusionEye } from '../games/porto/worldScene';
 
 describe('a camera in flight', () => {
   const river: CameraPose = { lng: -8.6131, lat: 41.1402, altitudeM: 6, distanceM: 7, pitch: 74, bearing: 250 };
@@ -168,6 +168,120 @@ describe('what the shade in the crevices is drawn from', () => {
     const pass = GTAOPass.prototype as unknown as Record<string, unknown>;
     expect(typeof pass._overrideVisibility).toBe('function');
     expect(typeof pass._restoreVisibility).toBe('function');
+  });
+});
+
+describe('the short-sighted eye the shade in the crevices is drawn through', () => {
+  /** A camera somewhere over the city, looking some way, through some lens. */
+  const cameras = fc
+    .record({
+      x: fc.double({ min: -900, max: 900, noNaN: true }),
+      y: fc.double({ min: 1, max: 400, noNaN: true }),
+      z: fc.double({ min: -900, max: 900, noNaN: true }),
+      turn: fc.double({ min: -Math.PI, max: Math.PI, noNaN: true }),
+      tilt: fc.double({ min: -1.4, max: 1.4, noNaN: true }),
+      fov: fc.double({ min: 30, max: 84, noNaN: true }),
+      aspect: fc.double({ min: 0.45, max: 2.4, noNaN: true }),
+      near: fc.double({ min: 0.09, max: 12, noNaN: true }),
+    })
+    .map(({ x, y, z, turn, tilt, fov, aspect, near }) => {
+      const camera = new THREE.PerspectiveCamera(fov, aspect, near, 9500);
+      camera.position.set(x, y, z);
+      camera.rotation.set(tilt, turn, 0, 'YXZ');
+      camera.updateMatrixWorld();
+      return camera;
+    });
+
+  it('stands where the camera stands, looks where it looks, and sees no further than the shade can be told from stone', () => {
+    fc.assert(
+      fc.property(cameras, (camera) => {
+        const eye = occlusionEye(camera, new THREE.PerspectiveCamera());
+        expect(eye.position.equals(camera.position)).toBe(true);
+        expect(eye.quaternion.equals(camera.quaternion)).toBe(true);
+        expect([eye.fov, eye.aspect, eye.near]).toEqual([camera.fov, camera.aspect, camera.near]);
+        expect(eye.far).toBe(OCCLUSION_REACH_M);
+        expect(eye.far).toBeGreaterThan(eye.near);
+      }),
+    );
+  });
+
+  it('puts every point within its reach on the same spot of the picture as the camera does', () => {
+    fc.assert(
+      fc.property(
+        cameras,
+        fc.double({ min: -0.95, max: 0.95, noNaN: true }),
+        fc.double({ min: -0.95, max: 0.95, noNaN: true }),
+        fc.double({ min: 0.05, max: 0.98, noNaN: true }),
+        (camera, across, up, depth) => {
+          const eye = occlusionEye(camera, new THREE.PerspectiveCamera());
+          // Somewhere in the picture, between the near plane and the reach of the shade.
+          const awayM = camera.near + (OCCLUSION_REACH_M - camera.near) * depth;
+          const halfHigh = Math.tan((camera.fov * Math.PI) / 360) * awayM;
+          const point = new THREE.Vector3(across * halfHigh * camera.aspect, up * halfHigh, -awayM).applyMatrix4(camera.matrixWorld);
+          const [seen, shaded] = [point.clone().project(camera), point.clone().project(eye)];
+          expect(shaded.x).toBeCloseTo(seen.x, 6);
+          expect(shaded.y).toBeCloseTo(seen.y, 6);
+          expect(Math.abs(shaded.z)).toBeLessThanOrEqual(1);
+        },
+      ),
+    );
+  });
+
+  it('leaves the far city out of the second drawing, and keeps the street it stands in', () => {
+    const camera = new THREE.PerspectiveCamera(52, 16 / 9, 0.3, 9500);
+    camera.position.set(0, 2, 0);
+    camera.updateMatrixWorld();
+    const eye = occlusionEye(camera, new THREE.PerspectiveCamera());
+    const sees = (lens: THREE.PerspectiveCamera, awayM: number): boolean => {
+      const frustum = new THREE.Frustum().setFromProjectionMatrix(new THREE.Matrix4().multiplyMatrices(lens.projectionMatrix, lens.matrixWorldInverse));
+      // A block of houses: a sphere sixty metres across, straight ahead.
+      return frustum.intersectsSphere(new THREE.Sphere(new THREE.Vector3(0, 2, -awayM), 30));
+    };
+    for (const awayM of [20, 120, OCCLUSION_REACH_M + 20]) expect([sees(camera, awayM), sees(eye, awayM)], `${awayM} m`).toEqual([true, true]);
+    for (const awayM of [OCCLUSION_REACH_M + 40, 600, 2000]) expect([sees(camera, awayM), sees(eye, awayM)], `${awayM} m`).toEqual([true, false]);
+  });
+
+  it('draws the scene once more through that eye, and the shadow maps not once more', () => {
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(60, 2, 0.5, 9500);
+    camera.position.set(40, 12, -70);
+    camera.lookAt(0, 0, 0);
+    const pass = ambientOcclusion(scene, camera);
+    /** Every drawing the pass asks for: of what, through which lens, and whether the shadow maps would be drawn again first. */
+    const drawn: { scene: boolean; far: number; at: THREE.Vector3; shadows: boolean }[] = [];
+    const renderer = {
+      shadowMap: { autoUpdate: true },
+      autoClear: true,
+      render(what: THREE.Object3D, lens: THREE.PerspectiveCamera): void {
+        drawn.push({ scene: what === scene, far: lens.far, at: lens.position.clone(), shadows: this.shadowMap.autoUpdate });
+      },
+      getClearColor: (): void => {},
+      getClearAlpha: (): number => 1,
+      setClearColor: (): void => {},
+      setClearAlpha: (): void => {},
+      setRenderTarget: (): void => {},
+      clear: (): void => {},
+    };
+    const [write, read] = [new THREE.WebGLRenderTarget(4, 4), new THREE.WebGLRenderTarget(4, 4)];
+    pass.render(renderer as unknown as THREE.WebGLRenderer, write, read, 0.016, false);
+
+    const ofTheScene = drawn.filter((drawing) => drawing.scene);
+    expect(ofTheScene).toHaveLength(1);
+    expect(ofTheScene[0]!.far).toBe(OCCLUSION_REACH_M);
+    expect(ofTheScene[0]!.at.equals(camera.position)).toBe(true);
+    // Not one drawing of this pass, of the scene or of its own full-screen cards, sets the shadow maps off again.
+    expect(drawn.length).toBeGreaterThan(1);
+    expect(drawn.every((drawing) => !drawing.shadows)).toBe(true);
+    // And the picture after it gets its shadows as before.
+    expect(renderer.shadowMap.autoUpdate).toBe(true);
+
+    // A renderer whose shadows stand still is left standing still.
+    renderer.shadowMap.autoUpdate = false;
+    pass.render(renderer as unknown as THREE.WebGLRenderer, write, read, 0.016, false);
+    expect(renderer.shadowMap.autoUpdate).toBe(false);
+    pass.dispose();
+    write.dispose();
+    read.dispose();
   });
 });
 

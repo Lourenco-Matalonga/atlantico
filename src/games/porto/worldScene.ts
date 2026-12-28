@@ -119,11 +119,32 @@ export function castsNoOcclusion(object: THREE.Object3D): boolean {
 }
 
 /**
- * Shade where stone meets stone: under balconies and cornices, in doorways, between a kerb and a wheel.
- * The pass draws the scene once more in plain normals; whatever is not solid is hidden from that drawing.
+ * Crevice shade is worked out from a second, plain picture of the scene's solid shapes. Further off than this the shade is
+ * finer than a pixel of that picture, so the far city is left out of it: only the streets around the camera are drawn twice.
  */
-function ambientOcclusion(scene: THREE.Scene, camera: THREE.Camera): GTAOPass {
-  const pass = new GTAOPass(scene, camera, 1, 1);
+export const OCCLUSION_REACH_M = 240;
+
+/** The eye the crevice shade looks through: the camera's own place, turn and lens, short-sighted. */
+export function occlusionEye(camera: THREE.PerspectiveCamera, eye: THREE.PerspectiveCamera): THREE.PerspectiveCamera {
+  eye.position.copy(camera.position);
+  eye.quaternion.copy(camera.quaternion);
+  eye.fov = camera.fov;
+  eye.aspect = camera.aspect;
+  eye.near = camera.near;
+  eye.far = Math.min(camera.far, OCCLUSION_REACH_M);
+  eye.updateProjectionMatrix();
+  eye.updateMatrixWorld();
+  return eye;
+}
+
+/**
+ * Shade where stone meets stone: under balconies and cornices, in doorways, between a kerb and a wheel.
+ * The pass draws the scene once more in plain normals; whatever is not solid is hidden from that drawing, and so is
+ * whatever stands beyond `OCCLUSION_REACH_M`.
+ */
+export function ambientOcclusion(scene: THREE.Scene, camera: THREE.PerspectiveCamera): GTAOPass {
+  const eye = new THREE.PerspectiveCamera();
+  const pass = new GTAOPass(scene, eye, 1, 1);
   pass.updateGtaoMaterial({ radius: 0.85, distanceExponent: 1.5, thickness: 1.3, scale: 1.2, samples: 8, screenSpaceRadius: false });
   pass.updatePdMaterial({ lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 4, radiusExponent: 1, rings: 2, samples: 8 });
   pass.blendIntensity = 0.8;
@@ -133,6 +154,19 @@ function ambientOcclusion(scene: THREE.Scene, camera: THREE.Camera): GTAOPass {
       inner._visibilityCache.set(object, object.visible);
       if (castsNoOcclusion(object)) object.visible = false;
     });
+  };
+  const draw = pass.render.bind(pass);
+  pass.render = (renderer, ...rest): void => {
+    occlusionEye(camera, eye);
+    // The sun's shadows were drawn for the picture itself a moment ago. Plain normals need none, and every drawing of the
+    // scene would otherwise draw the shadow maps over again.
+    const { autoUpdate } = renderer.shadowMap;
+    renderer.shadowMap.autoUpdate = false;
+    try {
+      draw(renderer, ...rest);
+    } finally {
+      renderer.shadowMap.autoUpdate = autoUpdate;
+    }
   };
   return pass;
 }
