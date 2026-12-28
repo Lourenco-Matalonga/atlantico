@@ -15,13 +15,13 @@ float inTheWay(vec3 mv, float depth, float radius) {
   float focusDepth = max(-focus.z, 0.4);
   float ahead = smoothstep(-0.3, 0.6, focusDepth - depth);
   float miss = length(mv.xy / depth - focus.xy / focusDepth) * focusDepth;
-  return mix(1.0, smoothstep(0.55, 2.1, miss - 0.6 * radius), ahead * uFocus.w);
+  return mix(1.0, smoothstep(0.45, 1.5, miss - 0.45 * radius), ahead * uFocus.w);
 }
 `;
 
 /**
- * One quad per particle. A cloud is a rag of mist whose outline is whatever the noise leaves of it; a
- * drop quad holds a few separate beads, drawn as long as they travel while a shutter is open. Neither
+ * One quad per particle. A cloud is a rag of vapour combed out along its flight, with no outline at all; a
+ * drop quad holds a few separate droplets, drawn as long as they travel while a shutter is open. Neither
  * is ever a disc, and no two quads carry the same pattern.
  */
 const SPRAY_VERTEX = /* glsl */ `
@@ -60,16 +60,18 @@ void main() {
 
   vec2 flight = (viewMatrix * vec4(motion, 0.0)).xy;
   // Mist is drawn out along its flight too, if less than a drop: thrown water has a direction.
-  float streak = min(length(flight) * 0.045 * mix(0.9, 1.0, look.w), radius * mix(1.7, 3.2, look.w));
+  float streak = min(length(flight) * mix(0.05, 0.036, look.w), radius * mix(2.0, 4.5, look.w));
   vec2 along = safeUnit(flight);
   vec2 across = vec2(along.y, -along.x);
-  float thin = mix(1.0, 0.72, look.w * smoothstep(0.0, radius, streak));
-  vec2 reach = across * corner.x * radius * thin + along * corner.y * (radius + streak);
+  vec2 reach = across * corner.x * radius + along * corner.y * (radius + streak);
   mv.xy += reach;
   // A flat puff would be sliced where it meets the sea: it thins out over its own last stretch instead.
   vec3 tip = centre + transpose(mat3(viewMatrix)) * vec3(reach, 0.0);
-  float soft = max(radius * 0.9, 0.01);
-  float clear = (tip.y - waveHeight(tip.x, tip.z)) / soft - 0.12;
+  float soft = max(radius * 1.3, 0.01);
+  float sea = waveHeight(tip.x, tip.z);
+  // Measured straight out from the water: over a wall, a metre up may be a hand's breadth out.
+  float steep = (waveHeight(tip.x, tip.z + 0.4) - sea) / 0.4;
+  float clear = (tip.y - sea) / (sqrt(1.0 + steep * steep) * soft) - 0.12;
   // The thrown lip slices them just the same, from above and from below.
   float out_ = waveCrestZ(tip.x) - tip.z;
   float reach_ = lipOut(tip.x, 1.0);
@@ -79,7 +81,7 @@ void main() {
     float slope = (sheet - lipHeightAt(tip.x, max(s - 0.05, 0.0))) / (0.05 * reach_);
     clear = min(clear, abs(tip.y - sheet) / (sqrt(1.0 + slope * slope) * soft) - 0.1);
   }
-  float dry = mix(1.0, clear, smoothstep(0.3, 0.8, radius));
+  float dry = mix(1.0, clear, smoothstep(0.05, 0.22, radius) * (1.0 - 0.7 * look.w));
   vQuad.z = 1.0 + streak / max(radius, 0.001);
   vLook.x = size > 0.0 ? look.x * shown : 0.0;
   // Drops carry their quad's size along, so a big handful is many small beads and not a few big ones.
@@ -98,10 +100,8 @@ varying vec3 vWorld;
 varying vec3 vQuad;
 varying vec4 vShade;
 
-/** One bead of water in a quad: 1 inside it, 0 outside. */
-float bead(vec2 c, vec2 at, float radius) {
-  return 1.0 - smoothstep(0.45, 1.0, length(c - at) / radius);
-}
+/** Soft across, soft at both ends, and never a hard edge anywhere: water seen for a sixtieth of a second. */
+float soft(float d) { return safePow(max(1.0 - d * d, 0.0), 2.0); }
 
 void main() {
   if (vLook.x < 0.004) discard;
@@ -109,54 +109,66 @@ void main() {
   float r = length(c);
   if (r > 1.0) discard;
   vec3 toPoint = vWorld - cameraPosition;
-  float back = safePow(max(dot(safeUnit(toPoint), uSunDir), 0.0), 6.0);
-  vec3 sky = mix(uZenith, uHorizon, 0.6) * 0.6 + 0.17;
-  vec3 sunTint = mix(vec3(dot(uSunColor, vec3(0.3, 0.55, 0.15))), uSunColor, 0.55);
+  float back = safePow(max(dot(safeUnit(toPoint), uSunDir), 0.0), 5.0);
+  vec3 sky = mix(uZenith, mix(uHorizon, uBelt, 0.5), 0.62) * 0.6 + 0.17;
+  vec3 sunTint = mix(vec3(dot(uSunColor, vec3(0.3, 0.55, 0.15))), uSunColor, 0.5);
   float a;
   vec3 color;
   if (vLook.w > 0.5) {
-    // A handful of separate drops, placed by this quad's own seed: one leads, the others trail it.
+    // A handful of droplets a centimetre across, each smeared along its flight for as long as a shutter is open, with
+    // its head still sharp. The quad only says where they are: nothing of its own shape is ever drawn.
+    float radius = 0.5 * (vLook.w - 1.0);
+    // Thinner than a pixel they fade out instead of flickering.
+    float hair = 0.011 / max(radius, 0.02);
+    float least = 0.75 * max(fwidth(c.x), 0.0001);
+    float width = clamp(hair, least, 0.3);
+    float ink = clamp(hair / width, 0.16, 1.0);
+    float travel = clamp((vQuad.z - 1.0) / 1.6, 0.0, 1.0);
     vec2 seed = fract(vLook.yz * vec2(91.7, 57.3) + vLook.zy * 13.1);
-    vec2 other = fract(seed.yx * 7.31 + 0.37);
-    vec2 third = fract(other.yx * 5.13 + seed * 3.7);
-    float fine = clamp(0.5 / max(vLook.w - 1.0, 0.05), 0.3, 1.0);
-    float drops = bead(c, (seed - 0.5) * 0.6, (0.11 + 0.1 * other.x) * fine);
-    drops = max(drops, bead(c, vec2(other.x - 0.5, 0.2 - 0.9 * seed.y) * 1.2, (0.06 + 0.08 * seed.x) * fine));
-    drops = max(drops, bead(c, vec2(0.5 - seed.x, 0.9 * other.y - 0.25) * 1.3, (0.05 + 0.07 * other.y) * fine));
-    drops = max(drops, bead(c, vec2(seed.y - other.y, other.x - seed.x) * 0.85, (0.045 + 0.05 * seed.y) * fine));
-    drops = max(drops, bead(c, (third - 0.5) * 1.3, (0.04 + 0.06 * third.x) * fine));
-    drops = max(drops, bead(c, (third.yx - other) * 0.9, (0.035 + 0.05 * other.x) * fine));
-    a = vLook.x * drops;
-    // Each one is a little lens: brighter than the mist it flies in, brightest against the sun.
-    color = sky * 0.95 + sunTint * (0.26 + 0.42 * back);
+    float drops = 0.0;
+    for (int i = 0; i < 7; i += 1) {
+      seed = fract(seed.yx * vec2(7.31, 5.13) + vec2(0.37, 0.71));
+      float span = (0.04 + 0.5 * seed.x * seed.y) * travel;
+      vec2 head = vec2(1.5 * (seed.x - 0.5), 1.25 * (seed.y - 0.5) + 0.5 * span);
+      float w = width * (0.6 + 1.1 * fract(seed.x * 17.3 + seed.y));
+      float across = (c.x - head.x) / w;
+      float along = (head.y - c.y) / max(span, 0.001);
+      float smear = soft(clamp(across, -1.0, 1.0)) * smoothstep(-0.05, 0.02, along) * (1.0 - smoothstep(0.0, 1.0, along));
+      // Slow ones are beads. The faster they go the more of the bead is drawn out into its own streak.
+      float tip = soft(clamp(length(vec2(c.x - head.x, (c.y - head.y) * vQuad.z)) / (mix(1.5, 0.95, travel) * w), 0.0, 1.0));
+      drops = max(drops, max(0.7 * smear * step(0.02, travel), mix(1.0, 0.75, travel) * tip) * (0.45 + 0.55 * fract(seed.y * 23.7)));
+    }
+    a = vLook.x * drops * ink * (1.0 - smoothstep(0.72, 1.0, r));
+    // Each one is a little lens: brighter than the mist it flies in, and a spark against the sun.
+    color = sky * 1.02 + sunTint * (0.3 + 0.75 * back);
   } else {
-    float turn = 6.2832 * vLook.y;
+    // Salt mist: vapour combed out along its flight, in the frame it flies in, so every rag of it streams the same way.
+    float turn = 0.7 * (vLook.y - 0.5);
     float ct = cos(turn);
     float st = sin(turn);
-    vec2 at = mat2(ct, -st, st, ct) * c;
-    vec4 n = texture2D(uNoise, at * 0.3 + vLook.yz);
+    vec2 at = mat2(ct, -st, st, ct) * c * vec2(1.0, 0.36 + 0.3 / vQuad.z) + 13.0 * vLook.yz;
+    vec4 n = texture2D(uNoise, at * 0.23);
+    vec2 curl = (n.gb - 0.5) * 0.16;
 #if SPRAY_FINE
-    float mass = 0.6 * n.r + 0.4 * texture2D(uNoise, at * 0.86 + vLook.zy * 3.1).r;
+    vec4 m = texture2D(uNoise, at * vec2(0.74, 0.5) + curl + vLook.zy * 3.1);
+    float mass = 0.6 * n.r + 0.4 * m.r;
 #else
-    float mass = 0.6 * n.r + 0.4 * n.a;
+    float mass = 0.72 * n.r + 0.28 * n.a;
 #endif
-    // Stretched to the full range, so the outline follows the noise and not the quad.
-    mass = clamp((mass - 0.5) * 2.4 + 0.5, 0.0, 1.0);
-    // The older it is the more of it has blown away, from the outside in and then through the middle.
-    float fray = 0.72 + 0.28 * vShade.z;
-    float cloud = 1.0 - smoothstep(0.2, 0.9, r * r + (0.5 - mass) * (1.3 + 0.9 * fray));
-    cloud *= smoothstep(0.42 * fray - 0.1, 0.42 * fray + 0.22, mass + 0.3 * (1.0 - r)) * (1.0 - smoothstep(0.72, 1.0, r));
-    // Thickest through the middle and thin towards the rim, as vapour is: a flat patch reads as a decal.
-    a = vLook.x * cloud * (1.0 - 0.5 * r * r);
-    // Lit on the side the sun is on, by the slope of its own billows.
-    vec2 slope = vec2(ct * (n.g - 0.5) + st * (n.b - 0.5), ct * (n.b - 0.5) - st * (n.g - 0.5)) * 2.2 + c * 0.4;
-    float lit = clamp(0.5 + 0.8 * dot(slope, vShade.xy), 0.0, 1.0);
-    color = sky * mix(0.66, 1.0, lit) + sunTint * (0.2 * lit + 0.3 * back * (1.0 - 0.6 * cloud));
-    color *= 1.0 - 0.16 * cloud * (1.0 - lit);
+    mass = clamp((mass - 0.5) * 1.9 + 0.5, 0.0, 1.0);
+    // It thins away from the outside in and then through the middle. No threshold anywhere, or the rim would be a decal.
+    float body = exp(-2.6 * r * r) * (1.0 - smoothstep(0.55, 1.0, r));
+    float wisp = smoothstep(0.1 + 0.32 * vShade.z, 0.92, mass + 0.26 * (1.0 - r));
+    float cloud = body * wisp;
+    a = vLook.x * cloud * 1.35;
+    // Lit on the side the sun is on, by the slope of its own billows, and right through when it hangs before it.
+    vec2 slope = (n.gb - 0.5) * 1.5 + c * 0.45;
+    float lit = clamp(0.5 + 0.7 * dot(slope, vShade.xy), 0.0, 1.0);
+    color = sky * mix(0.72, 1.02, lit) + sunTint * (0.2 * lit + 0.42 * back * (1.0 - 0.5 * cloud));
   }
   a *= clamp(vShade.w, 0.0, 1.0);
-  if (a < 0.01) discard;
-  gl_FragColor = vec4(applyHaze(color, toPoint), a);
+  if (a < 0.004) discard;
+  gl_FragColor = vec4(applyHaze(color, toPoint), min(a, 0.96));
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
 }
@@ -304,7 +316,8 @@ export class SprayPool {
       const f = age / life;
       size[i] = (spec[s + 2] ?? 0) * (1 + (spec[s + 3] ?? 0) * f);
       spent[i] = f;
-      look[i * 4] = (spec[s + 4] ?? 0) * Math.min(f * 9, 1) * (1 - f) ** 1.3;
+      // Drops are there from the moment they leave the rail. Vapour takes a moment to form round them.
+      look[i * 4] = (spec[s + 4] ?? 0) * Math.min(f * ((look[i * 4 + 3] ?? 0) > 0.5 ? 40 : 9), 1) * (1 - f) ** 1.3;
     }
     for (const attribute of this.live) attribute.needsUpdate = true;
   }
@@ -327,6 +340,8 @@ export class SprayPool {
 const FAN_POINTS = 48;
 const FAN_ROWS = 9;
 const FAN_SECONDS = 1.2;
+/** How much stronger one slice may be than the next. */
+const FAN_STEP = 0.17;
 const FALL = 9.8;
 const AIR_DRAG = 0.9;
 
@@ -414,6 +429,7 @@ export class RailFan {
   private points: FanPoint[] = [];
   private readonly position = new Float32Array(FAN_POINTS * FAN_ROWS * 3);
   private readonly fan = new Float32Array(FAN_POINTS * FAN_ROWS * 4);
+  private readonly strength = new Float32Array(FAN_POINTS);
   private sinceLast = 0;
   private mark = 0;
 
@@ -458,12 +474,16 @@ export class RailFan {
       } else Object.assign(head, from, { age: 0 });
     }
     const n = this.points.length;
+    // A rail bites and lets go within a stride, and a sheet cut off there has a ruled edge. It comes up out of
+    // nothing and goes back into it: past the oldest slice there is none, past the newest what the rail does now.
+    for (let i = 0, last = from.power; i < n; i += 1) last = this.strength[i] = Math.min(this.points[i]!.power, last + FAN_STEP);
+    for (let i = n - 1, last = 0; i >= 0; i -= 1) last = this.strength[i] = Math.min(this.strength[i]!, last + FAN_STEP);
     for (let i = 0; i < n; i += 1) {
       const point = this.points[i]!;
-      // Grows out of the rail and fades at the far end of the turn: the slice that is leaving the board right
-      // now is a hard triangle until the ones behind it have opened into a fan.
-      const strength = point.power * Math.min((n - 1 - i) / 4, 1) * smoothstep(0, 0.09, point.age);
+      // The slice leaving the board right now is a hard triangle until the ones behind it have opened into a fan.
+      const strength = this.strength[i]! * smoothstep(0, 0.06, point.age);
       const far = fingers(point.mark);
+      const upright = 1 / Math.hypot(1, 2 * (waveHeight(wave, point.x, point.z + 0.25) - waveHeight(wave, point.x, point.z - 0.25)));
       for (let j = 0; j < FAN_ROWS; j += 1) {
         const share = j / (FAN_ROWS - 1);
         const k = (i * FAN_ROWS + j) * 3;
@@ -473,8 +493,9 @@ export class RailFan {
         this.position[k] = x;
         this.position[k + 1] = y;
         this.position[k + 2] = z;
-        // Water landing back on water has no edge: thin out over the last hand's breadth.
-        const clear = point.age > 0.05 ? smoothstep(-0.05, 0.7, y - waveHeight(wave, x, z)) : 1;
+        // Water landing back on water has no edge: thin out over the last hand's breadth. On a wall that is
+        // measured straight out from the wall, for a drop a metre above it may be a finger away from it.
+        const clear = smoothstep(-0.02, 0.1 + 2.2 * Math.min(point.age, 0.22), (y - waveHeight(wave, x, z)) * upright);
         const f = (i * FAN_ROWS + j) * 4;
         this.fan[f] = share;
         this.fan[f + 1] = point.age / FAN_SECONDS;

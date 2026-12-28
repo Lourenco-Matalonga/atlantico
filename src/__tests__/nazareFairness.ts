@@ -4,6 +4,7 @@
  * they can run side by side.
  */
 import { afterEach, describe, expect, it } from 'vitest';
+import type { BoardId } from '../games/nazare/quiver';
 import { IDLE_INPUT, SURF_STEP, stepSurf, summarizeRide } from '../games/nazare/surfPhysics';
 import type { SurfState, SurfWarning, SwellPreset, WipeoutCause } from '../games/nazare/types';
 import { charger, take, trimTo, type Bot, type Dir } from './nazareBots';
@@ -99,6 +100,8 @@ const POLICIES = {
 } satisfies Record<string, Policy>;
 
 const flown = new Map<string, Flown[]>();
+/** What they are all standing on: each test file flies one board over one swell. */
+let board: BoardId = 'gun';
 /** Every ride of one kind of surfer on one swell: all waves, both walls. */
 function rides(name: string, policy: Policy, preset: SwellPreset, seeds = SEEDS, from = 1): Flown[] {
   const key = `${name} ${preset} ${seeds} ${from}`;
@@ -113,7 +116,7 @@ function rides(name: string, policy: Policy, preset: SwellPreset, seeds = SEEDS,
         if (s.phase === 'wipeout' || s.phase === 'complete') return;
         warned = s.warning ? warned + SURF_STEP : 0;
         if (s.warning) at.set(s.warning, s.rideTime);
-      });
+      }, SURF_STEP, 100, board);
       const told = new Set([...at].filter(([, t]) => t > result.seconds - 2).map(([warning]) => warning));
       all.push({ ...result, dir, seed, warned, told });
     }
@@ -130,10 +133,17 @@ const made = (all: readonly Ride[]): number => mean(all.map((r) => Number(r.comp
 /** Let Vitest hear from its worker: on a busy machine some of these fly for longer than it waits. */
 const breathe = (): Promise<void> => new Promise((done) => setTimeout(done));
 
-export function fairOn(preset: SwellPreset): void {
+export function fairOn(preset: SwellPreset, on: BoardId = 'gun'): void {
+  board = on;
+  // The margins were tuned on the gun, to within a few points of what it does. The other two trade one thing for
+  // another, so they owe the order of the ladder and not the size of every step, a floor within a twentieth of the
+  // gun's, and every trick in the Help more often than not. What no board gets any slack on: held keys, parked sticks
+  // and blind beats never surf a wave, left is as good as right, and no fall comes without a warning.
+  const gunOnly = (gun: number, others: number): number => (on === 'gun' ? gun : others);
+  const nearly = gunOnly(1, 0.95);
   afterEach(breathe);
 
-  describe(`on the ${preset} swell`, { timeout: 180_000 }, () => {
+  describe(`on the ${preset} swell, on the ${on}`, { timeout: 180_000 }, () => {
     it('gives somebody who lets go on the prompt and then touches nothing a real ride, but never the wave', () => {
       for (const all of [by('handsOff', preset), by('spaceOnly', preset)]) {
         expect(Math.min(...seconds(all))).toBeGreaterThan(6);
@@ -157,7 +167,7 @@ export function fairOn(preset: SwellPreset): void {
     });
 
     it('lets a late, clumsy human who only tries to stay mid-face have a proper ride', () => {
-      const floor = { classic15: 15, nazare22: 15, giant30: 10 }[preset];
+      const floor = nearly * { classic15: 15, nazare22: 15, giant30: 10 }[preset];
       for (const name of ['midFace', 'newcomer'] as const) {
         const all = seconds(by(name, preset));
         expect(median(all), name).toBeGreaterThan(floor);
@@ -166,11 +176,11 @@ export function fairOn(preset: SwellPreset): void {
       }
       // Reading the warnings as well is worth something, in time and in points.
       expect(median(seconds(by('heedful', preset)))).toBeGreaterThan(1.05 * median(seconds(by('newcomer', preset))));
-      expect(mean(scores(by('heedful', preset)))).toBeGreaterThan(1.15 * mean(scores(by('newcomer', preset))));
+      expect(mean(scores(by('heedful', preset)))).toBeGreaterThan(gunOnly(1.15, 1) * mean(scores(by('newcomer', preset))));
     });
 
     it('carries somebody who only does what the prompts say much further than somebody who does not, on keys or by thumb', () => {
-      const floor = { classic15: 30, nazare22: 20, giant30: 15 }[preset];
+      const floor = nearly * { classic15: 30, nazare22: 20, giant30: 15 }[preset];
       for (const name of ['obeyOnly', 'obeyThumb'] as const) {
         const all = by(name, preset);
         expect(median(seconds(all)), name).toBeGreaterThan(floor);
@@ -188,7 +198,7 @@ export function fairOn(preset: SwellPreset): void {
     });
 
     it('is a proper ride whenever they let go of the rope', () => {
-      const floor = { classic15: 15, nazare22: 15, giant30: 9 }[preset];
+      const floor = nearly * { classic15: 15, nazare22: 15, giant30: 9 }[preset];
       for (const when of LETTING) {
         for (const [name, brain] of [['newcomer', midFace], ['obeyOnly', obeyOnly]] as const) {
           const all = rides(`${name} ${when}`, (dir, seed) => letting(when, human(dir, brain, NEWCOMER, seed)), preset, 8);
@@ -270,7 +280,8 @@ export function fairOn(preset: SwellPreset): void {
       expect(median(seconds(newcomer))).toBeGreaterThan(1.3 * median(seconds(off)));
       expect(mean(seconds(linking))).toBeGreaterThan(mean(seconds(newcomer)));
       expect(made(linking)).toBeGreaterThan(made(newcomer));
-      expect(made(best_)).toBeGreaterThan(made(linking));
+      // A board that lets everybody finish the small wave has no room left above them; then it is the points that tell.
+      if (on === 'gun' || made(linking) < 0.9) expect(made(best_)).toBeGreaterThan(made(linking));
       const tubes = (all: readonly Ride[]): number => mean(all.map((r) => r.made));
       expect(tubes(linking)).toBeGreaterThanOrEqual(tubes(newcomer));
       expect(tubes(best_)).toBeGreaterThan(1.5);
@@ -279,8 +290,8 @@ export function fairOn(preset: SwellPreset): void {
 
     it('and pays for it whether the hands are quick or slow', async () => {
       // Near a third of a second the best turns come too late to be the best, and on the small wave there is little left
-      // of the expert's lead (a fifth, over many waves). It must still be a lead.
-      for (const [delay, step] of [[0.15, 1.1], [0.22, 1.1], [0.3, 1]] as const) {
+      // of the expert's lead (a fifth, over many waves). It must still be a lead; on the drawn-out pin it may be a draw.
+      for (const [delay, step] of [[0.15, gunOnly(1.1, 1)], [0.22, gunOnly(1.1, 1)], [0.3, gunOnly(1, 0.9)]] as const) {
         await breathe();
         // Twenty waves: one ride differs from the next by half its score, so fewer would test the luck of the draw.
         const at = (name: string, brain: () => Brain, hands = REGULAR): number => mean(scores(rides(`${name} at ${delay}`, person(brain, { ...hands, delay }), preset, 20)));
@@ -297,7 +308,7 @@ export function fairOn(preset: SwellPreset): void {
       for (const [name, brain] of [['linker', linker], ['mid-face', () => midFace]] as const) {
         const without = score(`plain ${name}`, brain);
         for (const rate of [0, 4]) {
-          expect(score(`${name} on Shift ${rate}`, () => leaningOnShift(brain(), rate)), `${name} ${rate}`).toBeLessThan(1.25 * without);
+          expect(score(`${name} on Shift ${rate}`, () => leaningOnShift(brain(), rate)), `${name} ${rate}`).toBeLessThan(gunOnly(1.25, 1.35) * without);
           expect(score(`${name} on Shift ${rate}`, () => leaningOnShift(brain(), rate)), `${name} ${rate}`).toBeLessThan(0.8 * mean(scores(by('expert', preset))));
         }
       }
@@ -357,6 +368,9 @@ export function fairOn(preset: SwellPreset): void {
                 if (s.warning && s.warning !== last) from.push({ s, keys: { ...keys } });
                 last = s.warning;
               },
+              SURF_STEP,
+              100,
+              board,
             );
             for (const { s: start, keys: still } of from.filter((_, i) => i % 3 === 0)) {
               const lives = (next: Player): boolean => {
@@ -431,7 +445,7 @@ export function fairOn(preset: SwellPreset): void {
       for (const [move, counts] of promises) {
         const all = rides(`try ${move}`, person(() => attempt(move)), preset, 4);
         const did = all.filter((r) => r.events.some((e) => counts.includes(e.type))).length;
-        expect(did / all.length, move).toBeGreaterThan(0.7);
+        expect(did / all.length, move).toBeGreaterThan(gunOnly(0.7, 0.5));
       }
     });
   });

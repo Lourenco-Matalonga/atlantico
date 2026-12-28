@@ -96,6 +96,17 @@ float backlit(vec3 n) {
   return 1.0 - smoothstep(-0.4, 0.1, dot(n, uSunDir));
 }
 
+/**
+ * Sunlight that has come through moving water: a net of bright lines where the ripples of the roof draw it
+ * together, crossing and parting as they go by. 0 in between, 1 on a knot.
+ */
+float caustic(vec2 p) {
+  vec2 sway = (texture2D(uNoise, p * 0.021 + vec2(0.013, -0.02) * uClock).gb - 0.5) * 0.5;
+  float a = texture2D(uNoise, p * 0.047 + sway + vec2(0.021, 0.034) * uClock).a;
+  float b = texture2D(uNoise, p * vec2(0.059, 0.052) - sway + vec2(-0.027, 0.019) * uClock + 0.43).a;
+  return safePow(min(a, b) * 1.45, 2.2);
+}
+
 /** What a ray leaving the water finds: sky above the horizon, more sea below it. */
 vec3 seaMirror(vec3 r, float rough) {
   vec3 up = safeUnit(vec3(r.x, max(r.y, 0.0) + 0.05 + 0.13 * rough, r.z));
@@ -104,6 +115,9 @@ vec3 seaMirror(vec3 r, float rough) {
 #else
   vec3 sky = skyGradient(up);
 #endif
+  // The near side of every wavelet leans toward the eye and shows it the sky overhead, so open water is
+  // always bluer than the horizon it lies under.
+  sky = mix(sky, uZenith * 1.15, 0.7 * (1.0 - uCloud) * (1.0 - smoothstep(0.1, 0.7, up.y))) * vec3(0.9, 1.0, 1.05);
   vec3 sea = uDeep * 0.8 + uHorizon * 0.03;
   // Every facet is a crowd of smaller ones, so the edge between the two is never a line.
   return mix(sea, sky, smoothstep(-0.4, 0.16 + 0.1 * rough, r.y));
@@ -241,15 +255,19 @@ void main() {
   // Torn by the wind: its back edge wanders with the noise, or from on top of the wave it is a ruled line.
   float ragged = 9.0 * (fa.r - 0.5) + 6.0 * (fb.a - 0.5);
   float feather = smoothstep(-9.0, 1.0, d + ragged) * (0.62 + 0.38 * smoothstep(0.35, 0.65, web)) * (1.0 - smoothstep(0.02, 0.16, u)) * (1.0 - smoothstep(15.0, 110.0, q)) * smoothstep(0.55, 0.8, size);
-  // Whitecaps: the steepest chop on top of a swell train topples where the gusts are and leaves a tail of foam
-  // combed out downwind. The big pattern picks the places, the threads eat into them: no rows, no outline.
+  // Whitecaps: only the very lip of the steepest chop is solid white, a torn line along the crest. Behind it the
+  // gust drags the foam off downwind in long lacy threads, which thin out before they end. Nowhere is it a patch.
   float gust = smoothstep(0.44, 0.72, 0.62 * c1.r + 0.38 * warp.r + 0.07 * sin(p1) + 0.04 * sin(p2));
-  float capAt = mix(0.86, 0.61, uWhitecaps);
-  float comb = 0.5 * fb.a + 0.5 * clamp((streak - 0.5) * 2.0 + 0.5, 0.0, 1.0);
+  float capAt = mix(0.84, 0.64, uWhitecaps);
   float flat_ = (1.0 - wall) * (1.0 - smoothstep(600.0, 1500.0, dist));
-  float caps = smoothstep(capAt - 0.04, capAt + 0.15, 0.5 * c2.r + 0.26 * c3.r + 0.24 * fa.r + 0.12 * (comb - 0.5)) * gust * flat_;
+  float toppling = 0.44 * c2.r + 0.38 * c3.r + 0.18 * fa.r;
+  float torn = smoothstep(0.3, 0.72, web + 0.3 * (fb.r - 0.5));
+  float lipline = smoothstep(capAt, capAt + 0.09, toppling + 0.05 * (torn - 0.5)) * (0.25 + 0.75 * torn);
+  float thread = smoothstep(0.56, 0.9, vein + 0.42 * (streak - 0.5)) * (0.35 + 0.65 * smoothstep(0.2, 0.6, fb.a));
+  float tail = smoothstep(capAt - 0.17, capAt + 0.02, toppling + 0.1 * (fa.r - 0.5)) * thread;
+  float caps = max(lipline * 0.95, tail * 0.62) * gust * flat_;
   // In a gale old foam lies on the sea in long thin windrows.
-  float rows = smoothstep(0.66, 1.0, vein + 0.3 * (fa.r - 0.5)) * smoothstep(0.4, 0.75, c1.r) * flat_ * uWhitecaps * uWhitecaps;
+  float rows = thread * smoothstep(0.36, 0.7, 0.6 * c1.r + 0.4 * fa.r) * flat_ * uWhitecaps * uWhitecaps;
   // Shorebreak lines along Praia do Norte.
   float shoreBand = 1.0 - smoothstep(uShoreZ + 12.0, uShoreZ + 185.0, vWorld.z);
   float sbWaveA = smoothstep(0.42, 0.85, sin(vWorld.z * 0.11 + uTime * 0.55 + c1.r * 7.5 + sin(vWorld.x * 0.009) * 2.2));
@@ -270,7 +288,7 @@ void main() {
   solid = max(solid, smoothstep(0.75 - 0.72 * landing, 1.1 - 0.6 * landing, web * 0.7 + churn * 0.5) * smoothstep(0.02, 0.3, landing));
   // Drawn out by the climbing water, so it reads as threads up the wall and never as floes.
   float combing = smoothstep(0.54, 0.8, streak) * dregs * (0.3 + 0.7 * smoothstep(0.3, 0.75, vein));
-  float capFoam = max(caps * smoothstep(0.12, 0.62, comb + 0.3 * (fa.a - 0.3)) * 0.92, rows * (0.12 + 0.3 * fb.a));
+  float capFoam = max(caps, rows * (0.1 + 0.3 * fb.a));
   float foam = clamp(max(max(solid, capFoam), max(marbled * min(thinFoam * 1.5, 1.0), max(combing, veins))), 0.0, 1.0);
 
   vec3 color;
@@ -315,6 +333,17 @@ void main() {
     float open = (1.0 - 0.85 * uCloud * uCloud) * (1.0 - 0.9 * roofed);
     float sparkle = glint(n, v, mix(360.0, 34.0, farness)) * mix(2.2, 0.42, farness) + glint(n, v, 22.0) * 0.07;
     color += mix(uSunColor, vec3(dot(uSunColor, vec3(0.3, 0.55, 0.15))), 0.3) * sparkle * open;
+
+    // Where the sun comes through the pitching lip it lays its net over the lower wall and the trough.
+    if (roofed > 0.02 && uCloud < 0.95) {
+      // It belongs to the lip and not to the water under it, which runs up the wall through the light.
+      vec2 fallen = vec2(vWorld.x + 0.35 * d, 0.6 * d + 0.24 * vWorld.y);
+      // Beside the lens its meshes are a hand wide. Down the line only the broad ones can be told apart.
+      float net = mix(0.4 * caustic(fallen * 2.1 + 0.31), 0.85 * caustic(fallen), smoothstep(5.0, 34.0, dist));
+      float shaft = smoothstep(0.38, 0.68, 0.65 * c1.r + 0.35 * warp.r) * smoothstep(0.06, 0.34, u) * (0.4 + 0.6 * smoothstep(-8.0, 0.5 * hollow, q));
+      vec3 beam = uGlow * uGlowPower * 0.95 + uSunColor * vec3(0.075, 0.095, 0.024);
+      color += beam * (0.1 + 1.05 * net) * shaft * roofed * (1.0 - uCloud * uCloud) * (0.45 + 0.55 * through);
+    }
 
     if (foam > 0.003) {
       vec2 rough = (fa.gb - 0.5) * 1.5 + (fb.gb - 0.5) * 1.1;

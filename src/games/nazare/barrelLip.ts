@@ -108,6 +108,7 @@ varying vec2 vJet;
 /** Height over the water, and whether the edge below has reached it, 0..1. */
 varying vec2 vFoot;
 ${WATER_LIGHT_GLSL}
+${FOCUS_GLSL}
 void main() {
   vec3 toPoint = vWorld - cameraPosition;
   float dist = max(length(toPoint), 0.001);
@@ -143,6 +144,9 @@ void main() {
   // From on top of the wave a sheet that starts all at once is a ruled line across the picture.
   float root = (1.0 - smoothstep(0.0, 0.2, arc + 0.34 * (wide.r - 0.5) + 0.26 * (thread.r - 0.5))) * (1.0 - inside);
   float gone = max(max(max(tear, root) * 0.98, mix(0.62, 0.8, landed) * edgeOn * smoothstep(0.3, 0.8, arc)), max(unborn, spent));
+  // Between the lens and the surfer the curtain hangs in strings: whatever else happens, they can be made out through it.
+  vec3 mv = (viewMatrix * vec4(vWorld, 1.0)).xyz;
+  gone = max(gone, 0.8 * (1.0 - inTheWay(mv, max(-mv.z, 0.05), 1.4 * (0.5 - wide.r))));
   float alpha = clamp((rag - gone * 1.1) / 0.08 + 1.0, 0.0, 1.0) * smoothstep(0.65, 2.4, dist);
 #ifdef LIP_COVERAGE
   // One pixel of soft edge, resolved by the multisample mask.
@@ -178,6 +182,12 @@ void main() {
   vec3 color = mix(body, mirror, fresnel);
   float open = (1.0 - 0.85 * uCloud * uCloud) * (1.0 - 0.9 * inside);
   color += mix(uSunColor, vec3(dot(uSunColor, vec3(0.3, 0.55, 0.15))), 0.3) * (glint(n, v, 240.0) * 1.3 + glint(n, v, 22.0) * 0.07) * open;
+
+  // The roof lights up in ripples thrown back from the water below.
+  if (inside > 0.02 && uCloud < 0.95) {
+    float net = caustic(vec2(1.2 * vWorld.x, 1.6 * vWorld.y - 0.5 * vWorld.z));
+    color += uGlow * uGlowPower * (0.55 * net) * inside * (0.25 + 0.75 * thin) * (1.0 - uCloud * uCloud) * (1.0 - 0.5 * deepIn);
+  }
 
   // ---- air beaten into it: threads that thicken toward the edge until the edge is all white
   float strand = 0.2 * tight.a + 0.3 * thread.a + 0.22 * thread.r + 0.28 * mix(thread.r, hair.a, near);

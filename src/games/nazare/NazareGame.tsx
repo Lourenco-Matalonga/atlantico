@@ -9,7 +9,6 @@ import {
   Settings,
   Sun,
   Sunset,
-  Trophy,
   Waves,
   X,
   Zap,
@@ -24,20 +23,24 @@ import {
 } from '../../shared/components/TouchControls';
 import { isTouchDevice } from '../../shared/quality';
 import type { GameComponentProps } from '../../shared/types';
-import { advice, controlsHelp, cueFor, firstSteps, headline, missed, type Cue } from './coaching';
+import { controlsHelp, cueFor, firstSteps, missed, type Cue } from './coaching';
 import { NazareEngine, type NazareSession } from './NazareEngine';
-import { scoreRide, type Scorecard } from './scorecard';
+import { loadSave, storeSave, type NazareSave } from './nazareSave';
+import { QUIVER, type BoardId } from './quiver';
+import { BoardGlyph, QuiverPicker } from './QuiverPicker';
+import { HEAT_WAVES, addToHeat, scoreRide, viewHeat, type Scorecard } from './scorecard';
 import type {
+  BuoyReport,
   NazareHudSnapshot,
   RideDirection,
   RideSummary,
   SurfCameraMode,
   SurfEvent,
   SwellPreset,
-  WaveSide,
   WeatherMood,
 } from './types';
 import { SWELL_CONFIGS, SWELL_ORDER } from './waveMath';
+import { WaveCard } from './WaveCard';
 import './nazare.css';
 
 const WEATHER_ORDER: readonly WeatherMood[] = ['golden', 'storm', 'glassy'];
@@ -83,7 +86,8 @@ const FIRST_FRAME: NazareHudSnapshot = {
   phaseTime: 0,
   drive: 0,
   mist: 0,
-  waveName: null,
+  buoy: null,
+  board: 'gun',
 };
 
 interface Moment {
@@ -144,6 +148,10 @@ export function NazareGame(props: GameComponentProps) {
   const [moment, setMoment] = useState<Moment | null>(null);
   const [card, setCard] = useState<Scorecard | null>(null);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [rackOpen, setRackOpen] = useState(false);
+  const [save, setSave] = useState(loadSave);
+  /** The heat just finished beat every one before it. */
+  const [bestHeat, setBestHeat] = useState(false);
   /** Back from another tab in the middle of a ride: it goes on when they say so. */
   const [waiting, setWaiting] = useState(false);
   const [compactViewport, setCompactViewport] = useState(() => (typeof window !== 'undefined' ? window.innerWidth <= 760 : false));
@@ -158,10 +166,15 @@ export function NazareGame(props: GameComponentProps) {
   const compact = touch || compactViewport;
   const controls = useMemo(() => controlsHelp(touch), [touch]);
 
-  const latest = useRef({ progress, onUpdateProgress });
+  const latest = useRef({ progress, onUpdateProgress, save });
   useEffect(() => {
-    latest.current = { progress, onUpdateProgress };
+    latest.current = { progress, onUpdateProgress, save };
   });
+  const keep = useCallback((next: NazareSave) => {
+    latest.current.save = next;
+    setSave(next);
+    storeSave(next);
+  }, []);
 
   const stop = useCallback((why: Partial<{ help: boolean; away: boolean }>) => {
     Object.assign(stopRef.current, why);
@@ -181,9 +194,15 @@ export function NazareGame(props: GameComponentProps) {
 
   /** Save the ride and make out the scorecard. */
   const finishRide = useCallback((summary: RideSummary) => {
-    setCard(scoreRide(summary, latest.current.progress.nazare).card);
+    const { card: made } = scoreRide(summary, latest.current.progress.nazare);
+    setCard(made);
     latest.current.onUpdateProgress((prev) => ({ ...prev, nazare: scoreRide(summary, prev.nazare).progress }));
-  }, []);
+    const { save: before } = latest.current;
+    const heat = addToHeat(before.heat, made.judged.score);
+    const { over: done, total } = viewHeat(heat);
+    setBestHeat(done && before.bestHeat > 0 && total > before.bestHeat);
+    keep({ ...before, heat, bestHeat: done ? Math.max(before.bestHeat, total) : before.bestHeat, bestWaveScore: Math.max(before.bestWaveScore, made.judged.score) });
+  }, [keep]);
 
   useEffect(() => {
     const container = viewRef.current;
@@ -193,6 +212,7 @@ export function NazareGame(props: GameComponentProps) {
       quality,
       session: sessionRef.current,
       swell: latest.current.progress.nazare.wavesRidden < COACHED_WAVES ? 'classic15' : 'nazare22',
+      board: latest.current.save.board,
       events: {
         onHud: setHud,
         onMoment: (event) => {
@@ -225,11 +245,19 @@ export function NazareGame(props: GameComponentProps) {
     return () => window.clearTimeout(timer);
   }, [moment]);
 
+  /** Three waves are a heat. The one after them starts the next. */
+  const clearHeat = useCallback(() => {
+    const { save: before } = latest.current;
+    if (before.heat.length >= HEAT_WAVES) keep({ ...before, heat: [] });
+  }, [keep]);
+
   const nextWave = useCallback(() => {
     soundEngine.unlock();
     setCard(null);
     setMoment(null);
     setDrawerOpen(false);
+    setRackOpen(false);
+    clearHeat();
     const engine = engineRef.current;
     // Three waves to learn on, then the size this place is known for, unless they have chosen for themselves.
     if (engine && !choseSwell.current && engine.settings.swell === 'classic15' && latest.current.progress.nazare.wavesRidden >= COACHED_WAVES) {
@@ -240,11 +268,12 @@ export function NazareGame(props: GameComponentProps) {
       return;
     }
     engine?.nextWave();
-  }, []);
+  }, [clearHeat]);
 
   const dropIn = useCallback((direction: RideDirection = 0) => {
     soundEngine.unlock();
     setDrawerOpen(false);
+    setRackOpen(false);
     engineRef.current?.dropIn(direction);
   }, []);
 
@@ -254,8 +283,21 @@ export function NazareGame(props: GameComponentProps) {
     choseSwell.current = true;
     if (!engine || engine.settings.swell === swell) return;
     setCard(null);
+    clearHeat();
     engine.setSwell(swell);
-  }, []);
+  }, [clearHeat]);
+
+  const pickBoard = useCallback((board: BoardId) => {
+    soundEngine.playUiTap();
+    const engine = engineRef.current;
+    if (latest.current.save.board === board) return;
+    keep({ ...latest.current.save, board });
+    engine?.setBoard(board);
+    // Half-way down a wave is no place to change boards: it is there on the next one.
+    if (engine?.phase !== 'drop' && engine?.phase !== 'riding') return;
+    momentId.current += 1;
+    setMoment({ id: momentId.current, text: `Next wave: ${QUIVER[board].size} ${QUIVER[board].name}`, bonus: 0, tone: 'plain' });
+  }, [keep]);
 
   const cycleSwell = useCallback(() => {
     const engine = engineRef.current;
@@ -342,8 +384,13 @@ export function NazareGame(props: GameComponentProps) {
         case 'KeyC':
           if (first) cycleCamera();
           break;
+        case 'KeyB':
+          if (first) setRackOpen((open) => !open);
+          break;
         case 'Escape':
-          if (first) setDrawerOpen(false);
+          if (!first) break;
+          setDrawerOpen(false);
+          setRackOpen(false);
           break;
         default:
           return;
@@ -388,6 +435,9 @@ export function NazareGame(props: GameComponentProps) {
   const edge = cue?.from && hud.imminent && !hud.inBarrel ? cue.from : null;
   const coached = progress.nazare.wavesRidden < COACHED_WAVES && hud.phase === 'drop' && !cue;
   const showPocketCue = riding && (hud.danger || hud.inBarrel || hud.drive > 0.1 || hud.bar.foamTo - hud.bar.foamFrom > 0.04);
+  const heat = useMemo(() => viewHeat(save.heat), [save.heat]);
+  /** The one being ridden, or once it is in the book the one just ridden. */
+  const waveOfHeat = card ? heat.waves.length : (heat.next ?? 1);
   const weatherIcon =
     hud.weather === 'golden' ? <Sunset size={13} /> : hud.weather === 'storm' ? <CloudLightning size={13} /> : <Sun size={13} />;
 
@@ -395,7 +445,7 @@ export function NazareGame(props: GameComponentProps) {
     <GameStage game="nazare" className={`nz${quality.tier === 'low' ? ' is-lowfx' : ''}${compact ? ' is-compact' : ''}`}>
       <div ref={viewRef} className="nz-view" />
       <div className="hud-vignette" aria-hidden="true" />
-      <LensSpray depth={hud.barrelDepth} soaked={hud.phase === 'wipeout'} />
+      <div className="nz-hollow" style={{ opacity: hud.phase === 'wipeout' ? 0.9 : Math.min(hud.barrelDepth * 0.95, 0.9) }} aria-hidden="true" />
       <div className="nz-mist" style={{ opacity: hud.mist.toFixed(2) }} aria-hidden="true" />
       {edge && <div key={edge} className="nz-edge" data-from={edge} aria-hidden="true" />}
 
@@ -415,12 +465,22 @@ export function NazareGame(props: GameComponentProps) {
             <HudPill icon={<Waves size={13} />} value={SWELL_CONFIGS[hud.swell].label} tone="default" onClick={cycleSwell} title="Change swell size" />
             <HudPill icon={weatherIcon} value={WEATHER[hud.weather].label} tone="default" onClick={cycleWeather} title="Change sky mood" />
             <HudPill icon={<Camera size={13} />} value={CAMERA_LABEL[hud.camera]} tone="default" onClick={cycleCamera} title="Change camera (C)" />
+            <HudPill
+              icon={<BoardGlyph board={save.board} className="nz-pill-board" />}
+              value={`${QUIVER[save.board].size} ${QUIVER[save.board].short}`}
+              tone={rackOpen ? 'gold' : 'default'}
+              onClick={() => {
+                soundEngine.playUiTap();
+                setRackOpen((open) => !open);
+              }}
+              title="Change board (B)"
+            />
           </>
         )}
       </GameShell>
 
       {/* Compact single-corner broadcast telemetry — keeps >85% of the viewport pure ocean. */}
-      <aside className="nz-telemetry" data-barrel={showBarrelTimer ? '' : undefined} aria-label="Ride telemetry">
+      <aside className="nz-telemetry" data-barrel={showBarrelTimer ? '' : undefined} data-card={showCard ? '' : undefined} aria-label="Ride telemetry">
         <div className="nz-telemetry__primary mono">
           <span>{hud.waveHeightM.toFixed(1)}m</span>
           <span className="nz-telemetry__dot" aria-hidden="true">·</span>
@@ -429,13 +489,26 @@ export function NazareGame(props: GameComponentProps) {
             {hud.direction === 'left' ? '← L' : 'R →'}
           </span>
         </div>
-        {(!towing || hud.score > 0) && (
+        {!towing && (
           <div className="nz-telemetry__score mono">
             <span>{points.format(hud.score)}</span>
             {hud.multiplier > 1.08 && <span className="nz-telemetry__mult">×{hud.multiplier.toFixed(1)}</span>}
           </div>
         )}
+        <div className="nz-telemetry__heat mono">
+          <span>
+            Heat {waveOfHeat}/{HEAT_WAVES}
+          </span>
+          {heat.waves.length > 0 && <b>{heat.total.toFixed(2)}</b>}
+        </div>
       </aside>
+
+      {!compact && rackOpen && (
+        <div className="nz-rack glass" role="region" aria-label="Quiver">
+          <QuiverPicker board={save.board} onPick={pickBoard} layout="rack" />
+          {riding && <p className="nz-rack__note">Changes on the next wave</p>}
+        </div>
+      )}
 
       {/* Mobile / narrow viewport: single sleek gear button opening the settings drawer (zero second top bar!). */}
       {compact && (
@@ -454,6 +527,10 @@ export function NazareGame(props: GameComponentProps) {
           </button>
           {drawerOpen && (
             <div className="nz-drawer glass" role="region" aria-label="Nazaré settings">
+              <div className="nz-drawer__group">
+                <span className="nz-drawer__label">Board</span>
+                <QuiverPicker board={save.board} onPick={pickBoard} layout="row" />
+              </div>
               <div className="nz-drawer__group">
                 <span className="nz-drawer__label">Swell</span>
                 <div className="nz-drawer__row">
@@ -499,11 +576,7 @@ export function NazareGame(props: GameComponentProps) {
         </div>
       )}
 
-      {towing && hud.waveName && !moment && (
-        <p key={hud.waveName} className="nz-wave">
-          {hud.waveName}
-        </p>
-      )}
+      {hud.buoy && !moment && <BuoyCall report={hud.buoy} />}
 
       {cue && (
         <p key={cue.text} className="nz-alert" data-tone={cue.tone} role="status">
@@ -544,7 +617,9 @@ export function NazareGame(props: GameComponentProps) {
         </div>
       )}
 
-      {card && showCard && <WaveCard card={card} side={hud.direction} touch={touch} onNext={nextWave} />}
+      {card && showCard && (
+        <WaveCard card={card} heat={heat} bestHeat={bestHeat} side={hud.direction} touch={touch} board={save.board} onBoard={pickBoard} onNext={nextWave} />
+      )}
 
       {waiting && (
         <button type="button" className="nz-resume glass" onClick={carryOn}>
@@ -594,12 +669,25 @@ export function NazareGame(props: GameComponentProps) {
                 }}
               />
             ) : showCard ? (
-              <TouchHoldButton key="next" label="Next Wave" size="lg" variant="accent" onChange={(pressed) => pressed && nextWave()} />
+              <TouchHoldButton key="next" label={heat.over ? 'New Heat' : 'Next Wave'} size="lg" variant="accent" onChange={(pressed) => pressed && nextWave()} />
             ) : null}
           </div>
         }
       />
     </GameStage>
+  );
+}
+
+/** One line from the buoy over the canyon as the set comes in, up there with the sky and gone before the crest. */
+function BuoyCall({ report }: { report: BuoyReport }) {
+  return (
+    <p className="nz-buoy mono" role="status">
+      <span className="nz-buoy__ping" aria-hidden="true" />
+      <span>
+        {report.swell} · {report.size}
+      </span>
+      <span className="nz-buoy__call">{report.call}</span>
+    </p>
   );
 }
 
@@ -652,69 +740,6 @@ function PocketCue({ hud }: { hud: NazareHudSnapshot }) {
           <span className="nz-cue__pump-fill" style={{ '--drive': hud.drive.toFixed(2) } as CSSProperties} />
         </div>
       )}
-    </div>
-  );
-}
-
-/** Subtle cold Atlantic lens droplets while tucked under the lip or wiped out. */
-function LensSpray({ depth, soaked }: { depth: number; soaked: boolean }) {
-  return (
-    <div
-      className="nz-lens"
-      data-soaked={soaked ? '' : undefined}
-      style={{ opacity: soaked ? 0.92 : Math.min(depth * 0.95, 0.92) }}
-      aria-hidden="true"
-    />
-  );
-}
-
-/** `side` is where the wall was in the picture, which is not where it was in the sea when the drone films it. */
-function WaveCard({ card, side, touch, onNext }: { card: Scorecard; side: WaveSide; touch: boolean; onNext: () => void }) {
-  const { summary } = card;
-  const wiped = summary.outcome === 'wipeout';
-  const record = card.bestScore ? 'Best score' : card.bestBarrel ? 'Longest barrel' : card.bestWave ? 'Biggest wave' : null;
-  const barrelled = summary.bestBarrelSec > 0;
-  return (
-    <section className="nz-card glass" aria-label="Wave summary" aria-live="polite" data-outcome={summary.outcome} onClick={touch ? onNext : undefined}>
-      <header className="nz-card__head">
-        <div>
-          <p className="eyebrow">{wiped ? 'Wipeout' : 'Praia do Norte'}</p>
-          <h2 className="nz-card__title">{headline(summary)}</h2>
-        </div>
-        {record && (
-          <span className="nz-card__record">
-            <Trophy size={13} strokeWidth={2.5} aria-hidden="true" /> {record}
-          </span>
-        )}
-      </header>
-      <p className="nz-card__advice">{advice({ ...summary, side }, touch)}</p>
-      <p className="nz-card__score" data-best={card.bestScore ? '' : undefined}>
-        {points.format(summary.score)}
-        <span>points</span>
-      </p>
-      <dl className="nz-card__grid">
-        <Figure label="Wave" value={summary.peakWaveM.toFixed(1)} unit="m" best={card.bestWave} />
-        <Figure label="Ride" value={summary.rideSec.toFixed(1)} unit="s" />
-        <Figure label="Top speed" value={String(Math.round(summary.topSpeedKmh))} unit="km/h" />
-        <Figure label="Barrel made" value={barrelled ? summary.bestBarrelSec.toFixed(1) : '—'} unit={barrelled ? 's' : undefined} best={card.bestBarrel} />
-      </dl>
-      {!touch && (
-        <button type="button" className="btn btn--cta nz-card__next" onClick={onNext}>
-          Next Wave <kbd className="kbd">Space</kbd>
-        </button>
-      )}
-    </section>
-  );
-}
-
-function Figure({ label, value, unit, best }: { label: string; value: string; unit?: string; best?: boolean }) {
-  return (
-    <div className="nz-figure" data-best={best ? '' : undefined}>
-      <dt>{label}</dt>
-      <dd className="mono">
-        {value}
-        {unit && <small>{unit}</small>}
-      </dd>
     </div>
   );
 }

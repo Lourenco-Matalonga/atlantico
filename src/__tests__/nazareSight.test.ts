@@ -35,8 +35,9 @@ const SURFERS: { who: string; brain: () => Brain; hands: Hands }[] = [
 ];
 /** Look at every third frame. */
 const EVERY = 3;
-/** Seconds out of sight that anybody would notice. */
-const BLINK = 0.35;
+/** Seconds out of sight that anybody would notice, and the longest there may ever be. */
+const BLINK = 0.3;
+const LONGEST = 0.45;
 
 interface Watch {
   /** Every spell without sight of the surfer, seconds. */
@@ -92,17 +93,18 @@ describe.each(CAMERAS)('%s camera', (camera) => {
       const reel = watch(camera, swell, dir, screen, SURFERS[n % SURFERS.length]!, LETTING[(n + Math.floor(n / 4)) % LETTING.length]!, 3 + (n % 11));
       reels.push(reel);
       expect(reel.frames).toBeGreaterThan(20);
-      // Even the worst moment, falling through the curtain or perched on top of it, is over in half a second.
+      // The lens sets off for the other side of the curtain before the surfer gets there. Even falling through it, or
+      // perched on top of it, they are back before anybody has begun to look for them.
       const worst = reel.spells.reduce((a, b) => (b.seconds > a.seconds ? b : a), { seconds: 0, where: '' });
-      expect(worst.seconds, worst.where).toBeLessThan(0.65);
+      expect(worst.seconds, worst.where).toBeLessThan(LONGEST);
     });
   });
 
   it('loses the surfer for no more than a blink', () => {
     const frames = reels.reduce((sum, reel) => sum + reel.frames, 0);
     const hidden = reels.reduce((sum, reel) => sum + reel.hidden, 0);
-    expect(hidden / frames).toBeLessThan(0.025);
+    expect(hidden / frames).toBeLessThan(0.0125);
     const noticed = reels.filter((reel) => reel.spells.some(({ seconds }) => seconds > BLINK));
-    expect(noticed.length, noticed.flatMap((reel) => reel.spells.map(({ where }) => where)).join('\n')).toBeLessThanOrEqual(3);
+    expect(noticed.length, noticed.flatMap((reel) => reel.spells.map(({ where }) => where)).join('\n')).toBeLessThanOrEqual(1);
   });
 });

@@ -1,4 +1,4 @@
-/* Surf Nazaré — minimal, mature North Atlantic broadcast HUD (>85% clear ocean). */
+/* Giants Nazaré — minimal, mature North Atlantic broadcast HUD (>85% clear ocean). */
 
 .nz-view {
   position: absolute;
@@ -43,9 +43,22 @@
   color: rgb(238 242 245 / 0.92);
 }
 
+/* A thumb with a wet glove on. */
+@media (pointer: coarse) {
+  .nz .shell-bar__group {
+    height: 46px;
+    padding: 0 2px;
+  }
+
+  .nz .shell-bar__group :is(.shell-home, .icon-btn, .pill-btn) {
+    min-width: 44px;
+    height: 44px;
+  }
+}
+
 /* Compact / mobile mode: never let the shell bar wrap onto a second top row. */
 .nz.is-compact {
-  --hud-top: calc(var(--safe-t) + 54px);
+  --hud-top: calc(var(--safe-t) + 56px);
 }
 
 .nz.is-compact .shell-bar__slot {
@@ -124,6 +137,150 @@
   font-weight: 700;
 }
 
+.nz-telemetry__heat {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  margin-top: 1px;
+  font-size: 0.66rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: rgb(215 224 232 / 0.66);
+}
+
+.nz-telemetry__heat b {
+  font-weight: 700;
+  letter-spacing: 0;
+  color: #e8c27a;
+}
+
+/* The card says all of it, and on a phone it needs the room. */
+.nz.is-compact .nz-telemetry[data-card] {
+  visibility: hidden;
+}
+
+/* ------------------------------------------------------------- the quiver */
+
+.nz-pill-board {
+  display: block;
+  width: 30px;
+  height: 9px;
+}
+
+.nz-rack {
+  position: absolute;
+  z-index: 33;
+  top: calc(var(--hud-top) + 6px);
+  right: calc(var(--safe-r) + var(--hud-edge));
+  width: 21.5rem;
+  padding: 8px;
+  border-radius: 16px;
+  background: rgb(7 16 25 / 0.86);
+  border: 1px solid rgb(235 240 245 / 0.14);
+  animation: nz-alert-in 180ms var(--ease-out) both;
+}
+
+.nz-rack__note {
+  padding: 6px 8px 2px;
+  font-size: 0.78rem;
+  color: rgb(215 224 232 / 0.7);
+}
+
+.nz-quiver {
+  display: grid;
+  gap: 4px;
+}
+
+.nz-quiver[data-layout='row'] {
+  grid-template-columns: repeat(3, 1fr);
+}
+
+.nz-board {
+  display: grid;
+  gap: 3px;
+  min-height: 44px;
+  padding: 9px 12px 10px;
+  border-radius: 11px;
+  border: 1px solid transparent;
+  background: rgb(235 240 245 / 0.035);
+  color: rgb(240 244 246 / 0.94);
+  text-align: left;
+  touch-action: manipulation;
+  transition:
+    background-color 160ms ease,
+    border-color 160ms ease;
+}
+
+.nz-board:hover {
+  background: rgb(235 240 245 / 0.08);
+}
+
+.nz-board[data-on] {
+  background: rgb(232 194 122 / 0.12);
+  border-color: rgb(232 194 122 / 0.6);
+}
+
+.nz-board__glyph {
+  display: block;
+  width: 100%;
+  height: 40px;
+  filter: drop-shadow(0 3px 5px rgb(0 0 0 / 0.5));
+}
+
+.nz-board__name {
+  margin-top: 3px;
+  font-size: 0.94rem;
+  font-weight: 700;
+}
+
+.nz-board__name b {
+  margin-right: 4px;
+  color: #e8c27a;
+}
+
+.nz-board__blurb {
+  font-size: 0.78rem;
+  line-height: 1.35;
+  color: rgb(215 224 232 / 0.78);
+}
+
+.nz-board__stats {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+  margin-top: 4px;
+  font-size: 0.68rem;
+  color: rgb(215 224 232 / 0.7);
+}
+
+.nz-board__stats i,
+.nz-figure::after {
+  content: '';
+  display: block;
+  height: 2px;
+  margin-top: 4px;
+  border-radius: 2px;
+  background: linear-gradient(90deg, #dfe7ea calc(var(--fill) * 100%), rgb(235 240 245 / 0.14) 0);
+}
+
+.nz-quiver[data-layout='row'] .nz-board {
+  align-content: center;
+  justify-items: center;
+  gap: 4px;
+  padding: 6px 7px 7px;
+}
+
+.nz-quiver[data-layout='row'] .nz-board__glyph {
+  height: 19px;
+}
+
+.nz-board__tag {
+  font-size: 0.74rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
 /* ------------------------------------------- compact settings gear drawer */
 
 .nz-gear-wrap {
@@ -140,10 +297,10 @@
 .nz-gear-btn {
   display: grid;
   place-items: center;
-  width: 36px;
-  height: 36px;
+  width: 44px;
+  height: 44px;
   border-radius: 999px;
-  background: rgb(6 16 26 / 0.58);
+  background: rgb(8 17 26 / 0.5);
   border: 1px solid rgb(235 240 245 / 0.18);
   color: rgb(240 244 246 / 0.92);
   backdrop-filter: blur(8px);
@@ -153,10 +310,14 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
-  width: 214px;
+  width: min(300px, calc(100vw - 2 * var(--hud-edge)));
+  max-height: calc(100dvh - var(--hud-top) - 70px - var(--safe-b));
   padding: 12px;
-  border-radius: 14px;
-  background: rgb(6 16 26 / 0.88);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+  border-radius: 16px;
+  background: rgb(7 16 25 / 0.92);
   border: 1px solid rgb(235 240 245 / 0.16);
 }
 
@@ -182,13 +343,14 @@
 }
 
 .nz-chip {
-  height: 30px;
-  border-radius: 8px;
+  min-height: 44px;
+  border-radius: 11px;
   border: 1px solid rgb(235 240 245 / 0.14);
   background: rgb(235 240 245 / 0.06);
   color: rgb(235 240 245 / 0.84);
-  font-size: 0.72rem;
+  font-size: 0.8rem;
   font-weight: 600;
+  touch-action: manipulation;
 }
 
 .nz-chip[data-on] {
@@ -202,9 +364,10 @@
   align-items: center;
   justify-content: center;
   gap: 6px;
-  height: 34px;
-  border-radius: 9px;
-  background: rgb(235 240 245 / 0.1);
+  min-height: 44px;
+  flex-shrink: 0;
+  border-radius: 11px;
+  background: rgb(235 240 245 / 0.08);
   border: 1px solid rgb(235 240 245 / 0.16);
   color: var(--porcelain);
   font-size: 0.78rem;
@@ -258,10 +421,9 @@
   }
 }
 
-/* ------------------------------------------------------- moments & wave tag */
+/* ---------------------------------------------------- moments & the buoy's call */
 
-.nz-moment,
-.nz-wave {
+.nz-moment {
   position: absolute;
   z-index: 21;
   top: calc(var(--hud-top) + 16px);
@@ -284,9 +446,66 @@
   animation: nz-moment 1450ms var(--ease-out) both;
 }
 
-.nz-wave {
-  font-size: clamp(1.05rem, 0.92rem + 1vw, 1.45rem);
-  animation-duration: 2800ms;
+.nz-buoy {
+  position: absolute;
+  z-index: 21;
+  top: calc(var(--hud-top) + 14px);
+  left: 50%;
+  translate: -50% 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: max-content;
+  max-width: calc(100% - 2 * var(--hud-edge));
+  font-size: clamp(0.8rem, 0.75rem + 0.2vw, 0.92rem);
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  line-height: 1.3;
+  color: rgb(243 246 247 / 0.95);
+  text-shadow:
+    0 1px 2px rgb(0 0 0 / 0.85),
+    0 2px 14px rgb(0 0 0 / 0.65);
+  pointer-events: none;
+  animation: nz-buoy 2500ms var(--ease-out) both;
+}
+
+.nz-buoy__ping {
+  flex-shrink: 0;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #e8c27a;
+  animation: nz-ping 1250ms ease-out infinite;
+}
+
+.nz-buoy__call {
+  padding-left: 10px;
+  border-left: 1px solid rgb(235 240 245 / 0.4);
+  color: #f1d9a4;
+}
+
+@keyframes nz-buoy {
+  0% {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+  9%,
+  86% {
+    opacity: 1;
+    transform: none;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes nz-ping {
+  0% {
+    box-shadow: 0 0 0 0 rgb(232 194 122 / 0.6);
+  }
+  100% {
+    box-shadow: 0 0 0 11px rgb(232 194 122 / 0);
+  }
 }
 
 .nz-moment__bonus {
@@ -434,7 +653,7 @@
   align-items: center;
   justify-content: center;
   gap: 6px;
-  min-height: 38px;
+  min-height: 44px;
   border-radius: var(--r-pill);
   border: 1px solid rgb(235 240 245 / 0.22);
   background: rgb(6 16 26 / 0.64);
@@ -468,7 +687,6 @@
 .nz-drop .nz-drop__go {
   flex: 1 1 auto;
   gap: 8px;
-  min-height: 40px;
   padding: 0 1rem;
   font-size: 0.88rem;
   font-weight: 700;
@@ -489,17 +707,20 @@
   flex-direction: column;
   gap: 4px;
   width: 100%;
-  opacity: 0.86;
+  padding: 5px 10px 7px;
+  border-radius: 10px;
+  /* Just dark enough to read over whitewater, which is where it is needed. */
+  background: rgb(6 16 26 / 0.4);
 }
 
 .nz-cue__labels {
   display: flex;
   justify-content: space-between;
-  font-size: 0.58rem;
+  font-size: 0.6rem;
   font-weight: 600;
   letter-spacing: 0.12em;
-  color: rgb(230 236 242 / 0.7);
-  text-shadow: 0 1px 3px rgb(0 0 0 / 0.8);
+  color: rgb(238 242 245 / 0.88);
+  text-shadow: 0 1px 2px rgb(0 0 0 / 0.7);
 }
 
 .nz-cue[data-danger] .nz-cue__labels {
@@ -583,22 +804,16 @@
   transition: transform 110ms linear;
 }
 
-/* ---------------------------------------------------------------- wet lens */
+/* ------------------------------------------------------- under the lip */
 
-.nz-lens {
+/* The drops on the lens are drawn by the engine, over its own picture. This is only the dark and the breath of the tube. */
+.nz-hollow {
   position: absolute;
   inset: 0;
   z-index: 6;
   pointer-events: none;
   transition: opacity 420ms ease;
-  background:
-    radial-gradient(ellipse 8px 11px at 9% 24%, rgb(235 245 246 / 0.28), rgb(235 245 246 / 0.04) 62%, transparent 70%),
-    radial-gradient(ellipse 14px 18px at 91% 33%, rgb(235 245 246 / 0.22), rgb(235 245 246 / 0.04) 62%, transparent 70%),
-    radial-gradient(ellipse 7px 9px at 83% 71%, rgb(235 245 246 / 0.3), rgb(235 245 246 / 0.04) 62%, transparent 70%),
-    radial-gradient(ellipse 11px 14px at 17% 66%, rgb(235 245 246 / 0.24), rgb(235 245 246 / 0.04) 62%, transparent 70%),
-    radial-gradient(ellipse 6px 8px at 28% 13%, rgb(235 245 246 / 0.28), rgb(235 245 246 / 0.04) 62%, transparent 70%),
-    radial-gradient(ellipse 8px 11px at 71% 17%, rgb(235 245 246 / 0.26), rgb(235 245 246 / 0.04) 62%, transparent 70%),
-    radial-gradient(115% 100% at 50% 48%, transparent 60%, rgb(6 32 40 / 0.36) 86%, rgb(3 18 28 / 0.68) 100%);
+  background: radial-gradient(115% 100% at 50% 48%, transparent 60%, rgb(6 32 40 / 0.3) 86%, rgb(3 18 28 / 0.6) 100%);
 }
 
 .nz-mist {
@@ -606,20 +821,8 @@
   inset: 0;
   z-index: 6;
   pointer-events: none;
-  background:
-    radial-gradient(ellipse 60% 55% at 50% 50%, rgb(240 248 248 / 0.04), transparent 70%),
-    radial-gradient(130% 120% at 50% 52%, rgb(224 236 238 / 0.08) 22%, rgb(224 236 238 / 0.36) 68%, rgb(224 236 238 / 0.6) 100%);
+  background: radial-gradient(130% 120% at 50% 52%, rgb(224 236 238 / 0.03) 22%, rgb(224 236 238 / 0.22) 68%, rgb(224 236 238 / 0.42) 100%);
   transition: opacity 110ms linear;
-}
-
-.nz-lens[data-soaked] {
-  animation: nz-dry 4200ms ease-in 1200ms both;
-}
-
-@keyframes nz-dry {
-  to {
-    opacity: 0;
-  }
 }
 
 /* ----------------------------------------------------------- wave summary */
@@ -630,8 +833,8 @@
   left: 50%;
   bottom: calc(var(--safe-b) + clamp(16px, 7vh, 72px));
   translate: -50% 0;
-  width: min(25rem, calc(100% - 24px));
-  padding: 18px 20px 20px;
+  width: min(26rem, calc(100% - 24px));
+  padding: 16px 20px 18px;
   border-radius: var(--r-xl);
   background: rgb(6 16 26 / 0.88);
   animation: nz-card-in 380ms var(--ease-out) both;
@@ -685,38 +888,148 @@
   line-height: 1;
 }
 
-.nz-card__score {
+.nz-judged {
   display: flex;
-  align-items: baseline;
-  gap: 0.5rem;
-  margin-top: 12px;
-  font-family: var(--font-mono);
-  font-size: 2.35rem;
+  align-items: center;
+  gap: 14px;
+  margin-top: 10px;
+}
+
+.nz-judged__score {
+  font-size: 3.1rem;
   font-weight: 700;
-  line-height: 1;
-  letter-spacing: -0.04em;
+  line-height: 0.95;
+  letter-spacing: -0.055em;
   font-variant-numeric: tabular-nums;
 }
 
-.nz-card__score[data-best] {
+.nz-judged[data-call='Good'] .nz-judged__score,
+.nz-judged[data-call='Excellent'] .nz-judged__score,
+.nz-judged[data-call='Perfect'] .nz-judged__score {
+  color: #ecc987;
+}
+
+.nz-judged__call {
+  font-size: 0.95rem;
+  font-weight: 700;
+}
+
+.nz-judged__panel {
+  display: flex;
+  gap: 9px;
+  margin-top: 3px;
+  font-size: 0.84rem;
+  font-weight: 600;
+  list-style: none;
+  color: rgb(215 224 232 / 0.46);
+}
+
+.nz-judged__panel [data-counts] {
+  color: rgb(238 242 245 / 0.92);
+}
+
+.nz-judged__panel li:not([data-counts]) {
+  text-decoration: line-through;
+}
+
+.nz-card__arcade {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin-top: 10px;
+  font-size: 0.78rem;
+  color: var(--text-dim);
+}
+
+.nz-card__arcade b {
+  font-size: 0.92rem;
+  color: rgb(238 242 245 / 0.94);
+}
+
+.nz-card__arcade b[data-best] {
   color: #e8c27a;
 }
 
-.nz-card__score span {
+.nz-card__arcade span::before {
+  content: '·';
+  margin: 0 4px 0 -1px;
+}
+
+.nz-heat {
+  display: flex;
+  align-items: stretch;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.nz-heat__waves {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  flex: 1;
+  gap: 5px;
+  list-style: none;
+}
+
+.nz-heat__waves li {
+  padding: 6px 7px 7px;
+  border-radius: 9px;
+  border: 1px solid rgb(235 240 245 / 0.1);
+  font-size: 1.02rem;
+  font-weight: 600;
+  line-height: 1.2;
+  color: rgb(215 224 232 / 0.5);
+}
+
+.nz-heat__waves li[data-counts] {
+  background: rgb(235 240 245 / 0.07);
+  border-color: rgb(235 240 245 / 0.24);
+  color: rgb(242 245 247 / 0.96);
+}
+
+.nz-heat__waves li[data-top] {
+  background: rgb(232 194 122 / 0.14);
+  border-color: rgb(232 194 122 / 0.62);
+  color: #f2d499;
+}
+
+.nz-heat small {
+  display: block;
+  white-space: nowrap;
   font-family: var(--font-ui);
-  font-size: 0.85rem;
+  font-size: 0.66rem;
   font-weight: 600;
   letter-spacing: 0;
-  color: var(--text-dim);
+  color: rgb(215 224 232 / 0.66);
+}
+
+.nz-heat__total {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  text-align: right;
+}
+
+.nz-heat__total b {
+  font-size: 1.5rem;
+  font-weight: 700;
+  line-height: 1.1;
+  letter-spacing: -0.04em;
+}
+
+.nz-heat[data-over] .nz-heat__total b {
+  color: #ecc987;
+}
+
+.nz-card .nz-quiver {
+  margin-top: 10px;
 }
 
 .nz-card__grid {
   display: grid;
-  grid-template-columns: repeat(4, auto);
-  justify-content: space-between;
-  gap: 10px 14px;
-  margin-top: 16px;
-  padding-top: 14px;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px 14px;
+  margin-top: 14px;
+  padding-top: 12px;
   border-top: 1px solid var(--line);
 }
 
@@ -744,7 +1057,7 @@
 
 .nz-card__next {
   width: 100%;
-  margin-top: 16px;
+  margin-top: 12px;
   background: linear-gradient(180deg, #f0eae0, #dcd3c4);
   color: #0b1118;
   border: 1px solid rgb(255 255 255 / 0.22);
@@ -793,63 +1106,105 @@
   line-height: 1.12;
 }
 
-/* Flat glass with a thin ring, like the rest of the Nazaré HUD. Only in here: Porto keeps its own. */
+/* Matte glass: smoked, flat, one hairline. No gloss and no colour until a thumb is on it. Only in here: Porto keeps its own. */
 .nz .tc-layer {
   --tc-accent: #e8c27a;
 }
 
 .nz .tc-stick__base {
-  background: rgb(6 16 26 / 0.34);
-  border: 1px solid rgb(235 240 245 / 0.34);
-  box-shadow: none;
+  background: rgb(9 18 27 / 0.32);
+  border: 1px solid rgb(235 240 245 / 0.2);
+  box-shadow: inset 0 0 0 1px rgb(0 0 0 / 0.14);
+  backdrop-filter: blur(7px) saturate(0.9);
 }
 
 .nz .tc-stick__base[data-active] {
-  background: rgb(6 16 26 / 0.44);
-  border-color: rgb(232 194 122 / 0.8);
-  box-shadow: none;
+  background: rgb(9 18 27 / 0.42);
+  border-color: rgb(235 240 245 / 0.42);
+  box-shadow: inset 0 0 0 1px rgb(0 0 0 / 0.14);
+}
+
+.nz .tc-stick__tick {
+  border-color: rgb(235 240 245 / 0.42);
+  border-width: 1.5px 1.5px 0 0;
 }
 
 .nz .tc-stick__knob {
-  background: rgb(235 240 245 / 0.2);
-  border: 1px solid rgb(235 240 245 / 0.62);
-  box-shadow: none;
+  background: rgb(226 232 236 / 0.2);
+  border: 1px solid rgb(235 240 245 / 0.4);
+  box-shadow: 0 3px 10px rgb(0 0 0 / 0.26);
 }
 
 .nz .tc-stick__base[data-active] .tc-stick__knob {
-  background: rgb(232 194 122 / 0.3);
-  border-color: rgb(246 226 184 / 0.9);
+  background: rgb(232 214 178 / 0.34);
+  border-color: rgb(243 226 190 / 0.8);
+}
+
+.nz .tc-label {
+  font-family: var(--font-ui);
+  font-size: 0.72rem;
+  letter-spacing: 0.01em;
+  text-transform: none;
 }
 
 .nz .tc-btn,
 .nz .tc-btn--hold[data-variant='primary'] {
-  --tc-fill: rgb(6 16 26 / 0.42);
-  --tc-ring: rgb(235 240 245 / 0.42);
-  --tc-ink: rgb(244 246 248 / 0.96);
+  --tc-fill: rgb(9 18 27 / 0.42);
+  --tc-ring: rgb(235 240 245 / 0.24);
+  --tc-ink: rgb(244 246 248 / 0.94);
   --tc-glow: 235 240 245;
 }
 
 .nz .tc-btn--hold[data-variant='accent'] {
-  --tc-fill: rgb(96 66 20 / 0.62);
-  --tc-ring: rgb(232 194 122 / 0.85);
-  --tc-ink: #fff0cf;
+  --tc-fill: rgb(58 44 22 / 0.56);
+  --tc-ring: rgb(232 194 122 / 0.62);
+  --tc-ink: #f8e6c2;
   --tc-glow: 232 194 122;
 }
 
 .nz .tc-btn {
   border-width: 1px;
-  box-shadow: none;
+  box-shadow: inset 0 0 0 1px rgb(0 0 0 / 0.14);
+  backdrop-filter: blur(7px) saturate(0.9);
 }
 
-.nz .tc-btn__label {
+.nz .tc-btn--action {
+  --tc-size: 52px;
+}
+
+.nz .tc-btn--hold[data-size='lg'] {
+  --tc-size: 92px;
+}
+
+.nz .tc-btn .tc-btn__label {
+  font-family: var(--font-ui);
+  font-size: 0.86rem;
   font-weight: 700;
-  letter-spacing: 0.04em;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.nz .tc-btn--action .tc-btn__label {
+  font-size: 0.68rem;
+  font-weight: 600;
 }
 
 .nz .tc-btn[data-pressed] {
   filter: none;
-  background: rgb(235 240 245 / 0.28);
-  box-shadow: 0 0 0 4px rgb(var(--tc-glow) / 0.18);
+  background: rgb(226 232 236 / 0.26);
+  border-color: rgb(235 240 245 / 0.6);
+  box-shadow: none;
+}
+
+.nz .tc-btn--hold[data-variant='accent'][data-pressed] {
+  background: rgb(232 194 122 / 0.32);
+  border-color: rgb(246 226 184 / 0.9);
+}
+
+.nz.is-lowfx .tc-btn,
+.nz.is-lowfx .tc-stick__base,
+.nz.is-lowfx .nz-gear-btn {
+  backdrop-filter: none;
 }
 
 @media (pointer: coarse) {
@@ -865,6 +1220,20 @@
   translate: -50% 0;
 }
 
+/* Two short lines where there is no room for a long one. */
+.nz.is-compact .nz-buoy {
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 1px 8px;
+  text-align: center;
+}
+
+.nz.is-compact .nz-buoy__call {
+  flex-basis: 100%;
+  padding-left: 0;
+  border-left: 0;
+}
+
 @media (max-width: 480px) {
   .nz-telemetry {
     padding: 5px 9px;
@@ -872,14 +1241,14 @@
 
   /* No room beside the telemetry: everything in the middle goes under it. */
   .nz-tube,
-  .nz-wave,
-  .nz-moment {
-    top: calc(var(--hud-top) + 58px);
+  .nz-moment,
+  .nz-buoy {
+    top: calc(var(--hud-top) + 74px);
   }
 
   .nz-alert,
   .nz-tube ~ .nz-alert {
-    top: calc(var(--hud-top) + 116px);
+    top: calc(var(--hud-top) + 132px);
   }
 
   /* The stick is gone once the ride is over, so the card can sit lower and leave the surfer in view. */
@@ -895,8 +1264,17 @@
     width: min(12.5rem, calc(100% - 2 * var(--hud-edge)));
   }
 
+  .nz-judged {
+    margin-top: 8px;
+  }
+
+  .nz-judged__score {
+    font-size: 2.7rem;
+  }
+
   .nz-card__grid {
-    grid-template-columns: repeat(2, 1fr);
+    margin-top: 11px;
+    padding-top: 10px;
   }
 }
 
@@ -911,9 +1289,14 @@
   }
 
   .nz-tube,
-  .nz-wave,
-  .nz-moment {
+  .nz-moment,
+  .nz-buoy {
     top: calc(var(--hud-top) + 4px);
+  }
+
+  .nz-buoy {
+    font-size: 0.75rem;
+    letter-spacing: 0;
   }
 
   .nz-tube__time {
@@ -930,7 +1313,6 @@
    * its settings, so that what to do comes right under them. Above the surfer, who never gets that high.
    */
   .nz.is-compact .nz-tube,
-  .nz.is-compact .nz-wave,
   .nz.is-compact .nz-moment {
     top: calc(var(--safe-t) + 10px);
     max-width: calc(100% - 2 * (var(--hud-edge) + 190px));
@@ -960,31 +1342,82 @@
 
   .game-stage.nz:has(.tc-layer) .nz-card {
     left: calc(var(--safe-l) + var(--hud-edge));
-    width: min(25rem, calc(100vw - var(--hud-inset-r) - var(--safe-l) - var(--safe-r) - 2 * var(--hud-edge)));
     translate: none;
   }
 
-  .nz-card__score {
-    margin-top: 6px;
-    font-size: 1.7rem;
+  /* Side by side: what the wave was worth, and what it did for the heat. */
+  .nz .nz-card,
+  .game-stage.nz:has(.tc-layer) .nz-card {
+    display: grid;
+    grid-template-columns: 1fr 1.12fr;
+    gap: 18px;
+    width: min(36rem, calc(100vw - var(--hud-inset-r) - var(--safe-l) - var(--safe-r) - 2 * var(--hud-edge)));
+    max-height: calc(100dvh - var(--safe-t) - var(--safe-b) - 16px);
   }
 
-  .nz-card__grid,
+  .nz-card__title {
+    font-size: 1.12rem;
+  }
+
+  .nz-card__head {
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .nz-judged__score {
+    font-size: 2.5rem;
+  }
+
+  .nz-card__book .nz-card__grid {
+    margin-top: 0;
+    padding-top: 0;
+    border-top: 0;
+  }
+
+  .nz-heat {
+    gap: 8px;
+  }
+
+  .nz-heat__waves small {
+    font-size: 0.6rem;
+  }
+
+  .nz-card__arcade,
+  .nz-heat,
+  .nz-card .nz-quiver,
   .nz-card__next {
-    margin-top: 10px;
+    margin-top: 8px;
   }
 
-  .nz-card__grid {
-    padding-top: 8px;
+  .nz.is-compact .nz-buoy {
+    max-width: calc(100% - 2 * (var(--hud-edge) + 184px));
+  }
+
+  .nz.is-compact .nz-buoy ~ .nz-alert {
+    top: calc(var(--hud-top) + 46px);
+  }
+
+  /* Wide and short, so the drawer is too. It takes the corner the right thumb had. */
+  .nz:has(.nz-drawer) .tc-cluster--right {
+    visibility: hidden;
+  }
+
+  .nz-drawer {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    width: min(500px, calc(100vw - 2 * var(--hud-edge)));
+    max-height: calc(100dvh - var(--hud-top) - 64px - var(--safe-b));
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .nz-tube,
-  .nz-wave,
   .nz-moment,
   .nz-alert,
   .nz-edge,
+  .nz-buoy,
+  .nz-buoy__ping,
+  .nz-rack,
   .nz-card {
     animation: none;
   }

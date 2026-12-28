@@ -301,6 +301,22 @@ describe('nazaré shaders', () => {
     expect(missing).toEqual([]);
   });
 
+  it('names nothing with a word GLSL keeps for itself, which only a real compiler would notice', () => {
+    const reserved = 'active asm cast class common enum extern external filter fixed flat goto half inline input interface long namespace noinline output packed partition patch public resource sample short sizeof smooth static superp template this typedef union unsigned using volatile'.split(' ');
+    const declared = new RegExp(`\\b(?:float|int|bool|vec[234]|mat[234])\\s+(?:${reserved.join('|')})\\b`, 'g');
+    const clashes: string[] = [];
+    let programs = 0;
+    for (const [file, source] of Object.entries(sources)) {
+      for (const [, body] of source.matchAll(/\/\* glsl \*\/ `([^`]*)`/g)) {
+        programs += 1;
+        for (const [clash] of body!.matchAll(declared)) clashes.push(`${file}: ${clash}`);
+      }
+    }
+    expect(programs).toBeGreaterThan(20);
+    expect('vec2 cast = p;'.match(declared)).not.toBeNull();
+    expect(clashes).toEqual([]);
+  });
+
   it('has guards that hold at the worst inputs a GPU can feed them', () => {
     const body = /float safePow\(float base, float e\) \{ return (.*?); \}/.exec(SAFE_GLSL)?.[1];
     expect(body).toBeDefined();

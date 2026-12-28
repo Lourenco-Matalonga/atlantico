@@ -1,4 +1,5 @@
-/** Surf Nazaré — domain contracts shared by the wave, the physics, the engine and the HUD. */
+/** Giants Nazaré — domain contracts shared by the wave, the physics, the engine and the HUD. */
+import type { BoardId } from './quiver';
 
 export type SwellPreset = 'classic15' | 'nazare22' | 'giant30';
 export type WeatherMood = 'golden' | 'storm' | 'glassy';
@@ -184,6 +185,8 @@ export interface SurfState {
   readonly swell: SwellPreset;
   /** Which wave of the set this is; see `waveCharacter`. */
   readonly waveSeed: number;
+  /** What is under their feet: see `quiver.ts`. */
+  readonly board: BoardId;
   readonly phase: SurfPhase;
   /** Wave clock, seconds since the tow began. */
   readonly t: number;
@@ -340,8 +343,19 @@ export interface NazareHudSnapshot {
   drive: number;
   /** 0..1: mist blown over the lens as the tube spits. */
   mist: number;
-  /** What kind of wave this is, while it is still news. */
-  waveName: string | null;
+  /** What the canyon buoy says about this wave, while it is still news. */
+  buoy: BuoyReport | null;
+  board: BoardId;
+}
+
+/** One line of telemetry from the canyon buoy at the start of a wave. */
+export interface BuoyReport {
+  /** Where the swell comes from and its period, e.g. `WNW 18s`. */
+  swell: string;
+  /** Height of this wave and what it breaks on, e.g. `22.4m Canyon Peak`. */
+  size: string;
+  /** What kind of wave it is, e.g. `Hollow Left Slab`. */
+  call: string;
 }
 
 /** The one thing worth doing differently next time. */
@@ -360,4 +374,10 @@ export interface RideSummary {
   bestBarrelSec: number;
   rideSec: number;
   score: number;
+  swell: SwellPreset;
+  board: BoardId;
+  /** 0..1: how close to the throwing peak they let go of the rope. */
+  commitment: number;
+  /** What was done on the wave, and how often. */
+  moves: Readonly<Partial<Record<SurfMove, number>>>;
 }

@@ -15,9 +15,12 @@
  *  - The lip is where turns pay, and it is not a wall: arrive without a turn, a pop (Shift) or a
  *    float (W) and the board hangs there. Do it twice and the surfer goes over with it.
  *
+ * The board under them (`quiver.ts`) only ever scales these: the tow gun leaves every one as it is.
+ *
  * Every way to fall is announced by `warning` before it can happen, and barrels only count when the
  * lip really was overhead and the surfer came out again.
  */
+import { QUIVER, type BoardId } from './quiver';
 import type {
   MissReason,
   RideDirection,
@@ -40,6 +43,7 @@ import {
   SWELL_CONFIGS,
   breakingSpeed,
   clamp,
+  damp,
   lipLanding,
   lipThrow,
   mix,
@@ -231,10 +235,6 @@ const TURN_TRAVEL = 0.25;
 const REPEAT = 0.68;
 const REPEAT_FLOOR = 0.12;
 
-function damp(current: number, target: number, rate: number, dt: number): number {
-  return current + (target - current) * (1 - Math.exp(-rate * dt));
-}
-
 function approach(current: number, target: number, step: number): number {
   return Math.abs(target - current) <= step ? target : current + Math.sign(target - current) * step;
 }
@@ -289,7 +289,7 @@ function used(repertoire: SurfState['repertoire'], move: SurfMove): SurfState['r
 }
 
 /** On the rope behind wave number `waveSeed` of the set. */
-export function createSurfState(preset: SwellPreset, waveSeed = 0): SurfState {
+export function createSurfState(preset: SwellPreset, waveSeed = 0, board: BoardId = 'gun'): SurfState {
   const swell = SWELL_CONFIGS[preset];
   const params = waveParams(0, swell, waveSeed);
   const x = 0;
@@ -298,6 +298,7 @@ export function createSurfState(preset: SwellPreset, waveSeed = 0): SurfState {
   return {
     swell: preset,
     waveSeed,
+    board,
     phase: 'tow',
     t: 0,
     phaseTime: 0,
@@ -477,11 +478,11 @@ function chooseDirection(state: SurfState, params: WaveParams): -1 | 1 {
 }
 
 /** No wall is even: old wakes and side swells run through it, here sucking the board up the face and there letting it go. */
-function ribs({ x, waveSeed, wave, phase }: SurfState): number {
+function ribs({ x, waveSeed, wave, phase, board }: SurfState): number {
   if (phase === 'drop') return 0;
   const { bank, phase: shift } = waveCharacter(waveSeed);
   const out = Math.abs(x);
-  return RIBS * (Math.sin(out / 13 + 3 * bank) + Math.sin(out / 21 + 7 * shift)) * (1 - smoothstep(0.85, 1.1, wave.faceU)) * (1 - wave.barrelDepth);
+  return RIBS * QUIVER[board].hull.chatter * (Math.sin(out / 13 + 3 * bank) + Math.sin(out / 21 + 7 * shift)) * (1 - smoothstep(0.85, 1.1, wave.faceU)) * (1 - wave.barrelDepth);
 }
 
 /**
@@ -503,7 +504,7 @@ function trimLine(state: SurfState, dir: -1 | 1, forward: number, stall: number)
   const { faceU: u } = state.wave;
   const bend = Math.atan2(waveCrestZ(state.x + dir) - waveCrestZ(state.x - dir), 2);
   // Inside the tube the water races up the wall and holds the board where it is.
-  const sink = (state.phase === 'drop' ? mix(LEDGE, SINK_LOW, smoothstep(0, 0.4, u)) : mix(SINK_TOP, SINK_LOW, smoothstep(0.08, 0.72, u))) * (1 - smoothstep(0.88, 1.08, u)) * (1 - TUBE_LIFT * state.wave.barrelDepth);
+  const sink = (state.phase === 'drop' ? mix(LEDGE, SINK_LOW, smoothstep(0, 0.4, u)) : mix(SINK_TOP, SINK_LOW, smoothstep(0.08, 0.72, u))) * (1 - smoothstep(0.88, 1.08, u)) * (1 - TUBE_LIFT * (1 + 0.6 * QUIVER[state.board].hull.tube) * state.wave.barrelDepth);
   const down = Math.min(sink + NOSE_DOWN * forward * (1 - smoothstep(0.85, 1.05, u)), STEEPEST);
   return bend - down + ribs(state) + 0.16 * stall * smoothstep(0.1, 0.4, u);
 }
@@ -684,6 +685,7 @@ function workLegs(
 
 function stepRide(state: SurfState, input: SurfInput, dt: number): SurfState {
   const swell = SWELL_CONFIGS[state.swell];
+  const { hull } = QUIVER[state.board];
   const events: SurfEvent[] = [];
   const before = state.wave;
   const params0 = waveParams(state.t, swell, state.waveSeed);
@@ -696,7 +698,7 @@ function stepRide(state: SurfState, input: SurfInput, dt: number): SurfState {
   // ---- the rail: rolls in under the feet and turns the board, the same way round everywhere
   const rollingIn = Math.abs(input.steer) > Math.abs(state.lean) && input.steer * state.lean >= 0;
   const roll = rollingIn ? (Math.abs(state.lean) < 0.6 ? ROLL_IN : ROLL_DEEP) : ROLL_OUT;
-  const lean = approach(state.lean, input.steer, roll * dt);
+  const lean = approach(state.lean, input.steer, roll * hull.roll * dt);
   const speedRatio = clamp(state.speed / swell.peelSpeed, 0.4, 1.4);
   const steep = Math.max(before.slope, 0);
   const waterGrip = mix(0.62, 1, 1 - smoothstep(0.95, 1.6, before.faceU));
@@ -710,10 +712,10 @@ function stepRide(state: SurfState, input: SurfInput, dt: number): SurfState {
       ? 1 - (state.phase === 'drop' ? smoothstep(-0.75, -0.3, climb0) : smoothstep(HOLD_FROM, mix(HOLD_TO, 1.18, stall), climb0))
       : 1 - smoothstep(0.8, mix(1.35, 2.3, Math.min(2 * stall, 1)), -climb0);
   const swing = state.phase === 'drop' && climb0 < -1.1 && lean * dir > 0 ? DROP_PIVOT : 1;
-  const railTurn = (Math.sin(lean * MAX_RAIL_RAD) / Math.sin(MAX_RAIL_RAD)) * RAIL_TURN * speedRatio * pivot * waterGrip * holds * swing;
+  const railTurn = (Math.sin(lean * MAX_RAIL_RAD) / Math.sin(MAX_RAIL_RAD)) * RAIL_TURN * hull.turn * speedRatio * pivot * waterGrip * holds * swing;
   // Off the rail the fins take over and the board settles onto its own line.
   const flat = (1 - Math.abs(lean)) ** 2 * waterGrip * (state.phase === 'drop' ? 0.62 : 1);
-  const settle = dir * flat * clamp(SETTLE * (trimLine(state, dir, forward, stall) - climb0), -SETTLE_MAX, SETTLE_MAX);
+  const settle = dir * flat * clamp(SETTLE * hull.track * (trimLine(state, dir, forward, stall) - climb0), -SETTLE_MAX, SETTLE_MAX);
 
   let lipTurn = Math.max(state.lipTurn - dt, 0);
   let heading: number;
@@ -749,11 +751,11 @@ function stepRide(state: SurfState, input: SurfInput, dt: number): SurfState {
     (1 - fat) *
     (1 + W_POWER * forward - 0.34 * stall) *
     (1 - SQUAT * legs.squat) *
-    (1 - TUBE_SLOW * before.barrelDepth * (1 - Math.max(forward, TUCK_SAVES * grabTuck)));
+    (1 - TUBE_SLOW * (1 - 0.5 * hull.tube) * before.barrelDepth * (1 - Math.max(forward, TUCK_SAVES * grabTuck)));
   const railDrag = 0.14 * lean * lean;
-  const dragCoeff = DRAG * (1 - 0.14 * crouch * (1 - 0.6 * stall) - 0.16 * grabTuck * (1 - stall) - W_DRAG * forward + 1.05 * stall + railDrag + FLATS_DRAG * smoothstep(0.86, 1.05, before.faceU));
-  const acceleration = gravity + power + legs.push - dragCoeff * state.speed * state.speed;
-  let speed = clamp(state.speed + acceleration * dt + legs.sling, 2.2, Math.min(1.65 * swell.peelSpeed, TOP_SPEED));
+  const dragCoeff = DRAG * hull.drag * (1 - 0.14 * crouch * (1 - 0.6 * stall) - 0.16 * grabTuck * (1 - stall) - W_DRAG * forward + 1.05 * stall + railDrag + FLATS_DRAG * smoothstep(0.86, 1.05, before.faceU));
+  const acceleration = gravity + power + legs.push * hull.drive - dragCoeff * state.speed * state.speed;
+  let speed = clamp(state.speed + acceleration * dt + legs.sling * hull.drive, 2.2, Math.min(1.65 * swell.peelSpeed, TOP_SPEED));
 
   // ---- move
   const t = state.t + dt;
@@ -810,13 +812,13 @@ function stepRide(state: SurfState, input: SurfInput, dt: number): SurfState {
         const missing = wantsAir ? airNeeds(fast, climb, lipThrow(params, x), lipThrow(params, x - dir * RAMP)) : wantsFloat ? floatNeeds(fast, lipThrow(params, x)) : null;
         if ((wantsAir || wantsFloat) && !missing && !state.inBarrel && before.barrelDepth < 0.12 && climbedFrom > 0.26) {
           lipPlay = wantsAir ? 'air' : 'floater';
-          if (wantsAir) airSpeed = 2.6 + clamp(0.32 * speed * Math.sin(climb) * steep, 0, 2.8);
+          if (wantsAir) airSpeed = (2.6 + clamp(0.32 * speed * Math.sin(climb) * steep, 0, 2.8)) * hull.pop;
           climbedFrom = 0;
           lipStrikes = 0;
         } else {
           if (turningBack) {
             if (turnable() && fast > 0.45) {
-              events.push({ type: 'snap', bonus: reward('snap', 260 + 240 * clamp(fast - 0.5, 0, 1), 0.12) });
+              events.push({ type: 'snap', bonus: reward('snap', (260 + 240 * clamp(fast - 0.5, 0, 1)) * hull.bite, 0.12) });
               scored();
             }
             speed *= 0.94;
@@ -855,7 +857,7 @@ function stepRide(state: SurfState, input: SurfInput, dt: number): SurfState {
         const kind = topReach < 0.15 ? 'snap' : 'carve';
         events.push({
           type: kind,
-          bonus: reward(kind, 240 + 220 * clamp(speed / swell.peelSpeed - 0.55, 0, 1) + 120 * clamp(-climbRate / 3, 0, 1), 0.12),
+          bonus: reward(kind, (240 + 220 * clamp(speed / swell.peelSpeed - 0.55, 0, 1) + 120 * clamp(-climbRate / 3, 0, 1)) * (kind === 'snap' ? hull.bite : 1), 0.12),
         });
         scored();
         climbedFrom = 0;
@@ -912,7 +914,8 @@ function stepRide(state: SurfState, input: SurfInput, dt: number): SurfState {
     wave.pocket > -5 &&
     wave.pocket < 0.62 * hollowHere &&
     Math.abs(wave.faceU - lipLanding(params)) < LIP_BAND;
-  const headInRoof = riding && state.inBarrel && wave.barrelDepth > 0.78 && crouch < 0.62 && params.slab > 0.15;
+  // A long low board fits under a roof that makes a short one duck.
+  const headInRoof = riding && state.inBarrel && wave.barrelDepth > 0.78 && crouch < 0.62 - 0.2 * hull.tube && params.slab > 0.15;
   const lipExposure =
     underLanding || headInRoof
       ? state.lipExposure + dt * (underLanding ? 1 : LIP_FUSE / ROOF_FUSE)
@@ -955,7 +958,7 @@ function stepRide(state: SurfState, input: SurfInput, dt: number): SurfState {
     barrelGap = 0;
     barrelRun += dt;
     // Deep, tucked in and on a quiet rail is what the judges want to see.
-    pendingBarrelScore += (TUBE_PAY + (input.pump ? TUBE_GRAB : 0)) * wave.barrelDepth * (1 - TUBE_QUIET * Math.abs(lean)) * dt;
+    pendingBarrelScore += (TUBE_PAY + (input.pump ? TUBE_GRAB : 0)) * wave.barrelDepth * (1 - TUBE_QUIET * Math.abs(lean)) * (1 + 0.25 * hull.tube) * dt;
   } else if (inBarrel && !wipeoutCause) {
     barrelGap += dt;
     if (barrelGap > BARREL_GAP) {
@@ -1116,7 +1119,7 @@ function stepAloft(state: SurfState, input: SurfInput, dt: number): SurfState {
   let speed = Math.max(state.speed - (floating ? 1.5 : 0.45) * dt, Math.min(state.speed, 1.02 * running));
   let heading = floating
     ? damp(state.heading, dir * (ALONG - 0.04), 7, dt)
-    : damp(state.heading + input.steer * 1.9 * dt, dir * (ALONG - 0.42), 0.45, dt);
+    : damp(state.heading + input.steer * 1.9 * Math.max(QUIVER[state.board].hull.pop, 1) * dt, dir * (ALONG - 0.42), 0.45, dt);
   heading = dir * (ALONG + clamp(climbOf(heading, dir), -1.4, 1.05));
   const x = state.x + speed * Math.sin(heading) * dt;
   const crest = waveCrestZ(x);
@@ -1348,5 +1351,9 @@ export function summarizeRide(state: SurfState): RideSummary | null {
     bestBarrelSec: state.bestSingleBarrel,
     rideSec: state.rideTime,
     score: Math.round(state.score),
+    swell: state.swell,
+    board: state.board,
+    commitment: state.releaseQuality,
+    moves: state.repertoire,
   };
 }

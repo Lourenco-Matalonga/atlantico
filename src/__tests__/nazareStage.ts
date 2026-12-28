@@ -125,7 +125,7 @@ export function film(take: Take, look: (shown: Shown) => void): RideSummary | nu
   const engine = new NazareEngine({
     container: { clientWidth: take.width, clientHeight: take.height, append() {} } as unknown as HTMLElement,
     quality: QUALITY,
-    session: { swell: take.swell, weather: 'golden', camera: take.camera, ride: createSurfState(take.swell, take.seed) },
+    session: { swell: take.swell, weather: 'golden', camera: take.camera, board: 'gun', ride: createSurfState(take.swell, take.seed) },
     events: {
       onHud: (next) => {
         hud = next;
