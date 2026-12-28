@@ -1,526 +1,515 @@
 import { useId } from 'react';
+import { seeded, through, type Point } from './ink';
 
 /**
- * Porto at golden hour, looking upriver from the Ribeira quay: the double-deck
- * iron arch of the Ponte Dom Luís I, Clérigos on the skyline, Serra do Pilar
- * on the Gaia bank and a rabelo drifting on the Douro.
+ * Porto as the lamps come on: the Ribeira stacked up its hill with the windows
+ * lit, the Ponte Dom Luís I in silhouette against the last copper light,
+ * Clérigos and the Sé above the roofs, Serra do Pilar over the Gaia lodges,
+ * and a rabelo moored on a river that holds all of it upside down.
  *
- * Pure SVG; motion comes from the `.vista__*` classes in global.css and only
- * runs while `live` is true.
+ * Built like the Nazaré card: a still layer that carries the filters and never
+ * repaints, and a moving one of plain shapes driven by the `.vista__*` classes
+ * in global.css while `live` is true. Wide cards crop to about y 66 – 294.
  */
 
-const WATER = 264;
-const QUAY = 258;
+const WATER = 246;
+const QUAY = 240;
+const SUN: Point = [446, 214];
 
 // ------------------------------------------------------------------- bridge
 
 const ARCH_CX = 433;
-const outerArch = (x: number): number => 140 + 116 * ((x - ARCH_CX) / 171) ** 2;
-const innerArch = (x: number): number => 150 + 106 * ((x - ARCH_CX) / 153) ** 2;
+const outerArch = (x: number): number => 124 + 116 * ((x - ARCH_CX) / 171) ** 2;
+const innerArch = (x: number): number => 133 + 107 * ((x - ARCH_CX) / 155) ** 2;
+const UPPER = 106;
+const LOWER = 224;
 
-function curve(fn: (x: number) => number, from: number, to: number, steps: number): string {
+function along(height: (x: number) => number, from: number, to: number, steps: number): string {
   let d = '';
   for (let i = 0; i <= steps; i += 1) {
     const x = from + ((to - from) * i) / steps;
-    d += `${i === 0 ? 'M' : 'L'}${x.toFixed(1)} ${fn(x).toFixed(1)}`;
+    d += `${i === 0 ? 'M' : 'L'}${x.toFixed(1)} ${height(x).toFixed(1)}`;
   }
   return d;
 }
 
-const OUTER_ARCH_D = curve(outerArch, 262, 604, 40);
-const INNER_ARCH_D = curve(innerArch, 280, 586, 40);
-
-/** Zig-zag lattice between the two ribs. */
-const ARCH_LATTICE_D = (() => {
-  let d = '';
-  const steps = 30;
-  for (let i = 0; i <= steps; i += 1) {
-    const x = 280 + (306 * i) / steps;
-    const y = i % 2 === 0 ? outerArch(x) : innerArch(x);
-    d += `${i === 0 ? 'M' : 'L'}${x.toFixed(1)} ${y.toFixed(1)}`;
+/** Everything that is a bar of iron, by how thick it is. */
+const IRON = (() => {
+  let ribs = '';
+  let lattice = '';
+  let posts = '';
+  ribs += along(outerArch, 262, 604, 48);
+  ribs += along(innerArch, 278, 588, 48);
+  // Between the two ribs of the arch: crossed bars, a bay at a time.
+  const bays = 34;
+  for (let i = 0; i < bays; i += 1) {
+    const a = 278 + (310 * i) / bays;
+    const b = 278 + (310 * (i + 1)) / bays;
+    lattice += `M${a.toFixed(1)} ${outerArch(a).toFixed(1)}L${b.toFixed(1)} ${innerArch(b).toFixed(1)}M${a.toFixed(1)} ${innerArch(a).toFixed(1)}L${b.toFixed(1)} ${outerArch(b).toFixed(1)}`;
   }
-  return d;
+  // Box girders under both decks.
+  for (let x = 206; x < 640; x += 7) lattice += `M${x} ${UPPER + 6}L${x + 7} ${UPPER + 12.5}M${x} ${UPPER + 12.5}L${x + 7} ${UPPER + 6}`;
+  for (let x = 250; x < 616; x += 5) lattice += `M${x} ${LOWER + 1}L${x + 5} ${LOWER + 5}M${x} ${LOWER + 5}L${x + 5} ${LOWER + 1}`;
+  // Piers on the arch up to the top deck, hangers from it down to the lower one.
+  for (const x of [296, 332, 368, 498, 534, 570]) {
+    posts += `M${x - 1.6} ${UPPER + 12}L${x - 2.6} ${outerArch(x).toFixed(1)}M${x + 1.6} ${UPPER + 12}L${x + 2.6} ${outerArch(x).toFixed(1)}`;
+  }
+  for (let x = 303; x < 566; x += 26) posts += `M${x} ${innerArch(x).toFixed(1)}V${LOWER}`;
+  return { ribs, lattice, posts };
 })();
 
-/** Warren truss under the upper deck. */
-const DECK_TRUSS_D = (() => {
-  let d = '';
-  for (let x = 262, i = 0; x <= 604; x += 9, i += 1) {
-    d += `${i === 0 ? 'M' : 'L'}${x} ${i % 2 === 0 ? 131 : 137}`;
-  }
-  return d;
-})();
+/** Lamps along both decks. */
+const DECK_LAMPS: readonly Point[] = [
+  ...Array.from({ length: 15 }, (_, i) => [214 + i * 29, UPPER - 4.6] as const),
+  ...Array.from({ length: 13 }, (_, i) => [258 + i * 29, LOWER - 4.4] as const),
+];
 
-const SPANDREL_XS = [300, 338, 376, 490, 528, 566];
-const HANGER_XS = [306, 332, 358, 384, 410, 436, 462, 488, 514, 540, 566];
-
-const BRIDGE_IRON = '#1b2035';
-
-function Bridge() {
+function Bridge({ iron }: { iron: string }) {
   return (
-    <g>
-      {/* stone piers */}
-      <rect x="250" y="124" width="14" height={WATER - 124} fill="#2d2a45" />
-      <rect x="602" y="124" width="14" height={WATER - 124} fill="#26233c" />
-      <rect x="226" y="130" width="7" height={WATER - 130} fill="#2d2a45" />
-      {/* arch ribs + lattice */}
-      <path d={ARCH_LATTICE_D} fill="none" stroke={BRIDGE_IRON} strokeWidth="1" />
-      <path d={OUTER_ARCH_D} fill="none" stroke={BRIDGE_IRON} strokeWidth="3.2" />
-      <path d={INNER_ARCH_D} fill="none" stroke={BRIDGE_IRON} strokeWidth="2.4" />
-      {/* spandrel columns: upper deck down to the arch */}
-      {SPANDREL_XS.map((x) => (
-        <line
-          key={x}
-          x1={x}
-          x2={x}
-          y1="137"
-          y2={outerArch(x)}
-          stroke={BRIDGE_IRON}
-          strokeWidth="1.8"
-        />
-      ))}
-      {/* hangers: arch down to the lower deck */}
-      {HANGER_XS.map((x) => (
-        <line
-          key={x}
-          x1={x}
-          x2={x}
-          y1={innerArch(x)}
-          y2="240"
-          stroke={BRIDGE_IRON}
-          strokeWidth="1.1"
-        />
-      ))}
-      {/* upper deck */}
-      <path d={DECK_TRUSS_D} fill="none" stroke={BRIDGE_IRON} strokeWidth="1" />
-      <rect x="196" y="124" width="444" height="6.5" fill={BRIDGE_IRON} />
-      <rect x="250" y="136.4" width="366" height="1.6" fill={BRIDGE_IRON} />
-      <rect x="196" y="120.6" width="444" height="0.9" fill={BRIDGE_IRON} opacity="0.8" />
-      {/* lower deck */}
-      <rect x="232" y="240" width="408" height="5" fill={BRIDGE_IRON} />
-      <rect x="232" y="237.4" width="408" height="0.8" fill={BRIDGE_IRON} opacity="0.8" />
+    <g stroke={iron} fill="none">
+      <g stroke="none" fill={iron}>
+        <path d={`M248 ${UPPER + 4}H262L266 ${WATER + 4}H244Z`} />
+        <path d={`M604 ${UPPER + 4}H618L622 ${WATER + 4}H600Z`} />
+        <path d={`M224 ${UPPER + 8}H230L232 ${WATER}H222Z`} />
+        <rect x="196" y={UPPER} width="452" height="5" />
+        <rect x="196" y={UPPER + 12} width="452" height="1.6" />
+        <rect x="228" y={LOWER - 0.6} width="420" height="2.6" />
+        <rect x="248" y={LOWER + 5} width="374" height="1.4" />
+      </g>
+      <path d={IRON.ribs} strokeWidth="2.6" />
+      <path d={IRON.lattice} strokeWidth="0.6" />
+      <path d={IRON.posts} strokeWidth="1" />
+      <path d={`M196 ${UPPER - 2.6}H648M228 ${LOWER - 3}H648`} strokeWidth="0.6" />
+      <path d={DECK_LAMPS.map(([x, y]) => `M${x} ${y + 5}V${y}`).join('')} strokeWidth="0.6" />
     </g>
   );
 }
 
-// ------------------------------------------------------------------- houses
+// -------------------------------------------------------------------- city
 
 interface House {
   x: number;
   w: number;
-  h: number;
+  /** Eaves and foot. */
+  top: number;
+  foot: number;
   color: string;
 }
 
-const HOUSES: readonly House[] = [
-  { x: -6, w: 33, h: 86, color: '#e9c46a' },
-  { x: 27, w: 28, h: 104, color: '#c9503f' },
-  { x: 55, w: 30, h: 92, color: '#f1ead9' },
-  { x: 85, w: 26, h: 110, color: '#3f7fc4' },
-  { x: 111, w: 32, h: 88, color: '#f2a65a' },
-  { x: 143, w: 27, h: 100, color: '#e8d5b0' },
-  { x: 170, w: 30, h: 80, color: '#df6a3d' },
-  { x: 200, w: 26, h: 94, color: '#7fb2a5' },
-  { x: 226, w: 23, h: 72, color: '#e9c46a' },
-];
-
-/** Deterministic "is this window lit" so the facade never reshuffles. */
-function isLit(house: number, row: number, col: number): boolean {
-  return (house * 7 + row * 5 + col * 3) % 6 === 0;
+/** One street of tall narrow fronts, shoulder to shoulder. */
+function street(seed: number, from: number, to: number, foot: (x: number) => number, tall: readonly [number, number], wide: readonly [number, number], colors: readonly string[]): House[] {
+  const random = seeded(seed);
+  const houses: House[] = [];
+  for (let x = from, i = 0; x < to; i += 1) {
+    const w = Math.min(wide[0] + (wide[1] - wide[0]) * random(), to - x + 6);
+    const h = tall[0] + (tall[1] - tall[0]) * random();
+    houses.push({ x, w, top: foot(x) - h, foot: foot(x), color: colors[(i * 5 + Math.floor(random() * 3)) % colors.length]! });
+    x += w;
+  }
+  return houses;
 }
 
-function HouseFront({ house, index }: { house: House; index: number }) {
-  const top = QUAY - house.h;
-  const cols = Math.max(2, Math.floor((house.w - 5) / 8));
-  const rows = Math.max(3, Math.floor((house.h - 22) / 14));
-  const gap = (house.w - cols * 4.6) / (cols + 1);
-  const windows = [];
-  for (let row = 0; row < rows; row += 1) {
-    for (let col = 0; col < cols; col += 1) {
-      const lit = isLit(index, row, col);
-      windows.push(
-        <rect
-          key={`${row}-${col}`}
-          className={lit && (row + col + index) % 3 === 0 ? 'vista__window' : undefined}
-          style={lit ? { animationDelay: `${(index * 0.9 + row * 0.6) % 5}s` } : undefined}
-          x={house.x + gap + col * (4.6 + gap)}
-          y={top + 9 + row * 14}
-          width="4.6"
-          height="8.4"
-          rx="0.6"
-          fill={lit ? '#ffdc8f' : '#1d2038'}
-          opacity={lit ? 1 : 0.78}
-        />,
-      );
+const PAINT = ['#c98d4a', '#a8473a', '#cbbda0', '#3f6d9a', '#c77848', '#8f9d8f', '#b9583a', '#d3a858', '#7d6a86', '#b99c7c'] as const;
+const FRONT = street(0x21be, -8, 252, () => QUAY, [70, 96], [21, 31], PAINT);
+const MIDDLE = street(0x7e44, -6, 250, (x) => 176 + Math.max(0, x - 120) * 0.16, [38, 58], [16, 24], PAINT);
+const UPPER_TOWN = street(0x4a11, -4, 236, (x) => 140 + Math.max(0, x - 110) ** 1.4 * 0.05, [18, 32], [13, 22], PAINT);
+/** Port lodges along the Gaia quay. */
+const LODGES = street(0x9a1a, 566, 648, () => QUAY + 4, [11, 19], [20, 30], ['#6b4a45', '#7a5a4c', '#5b4450']);
+
+interface Glass {
+  dark: string;
+  warm: string;
+  bright: string;
+  frames: string;
+  rails: string;
+  roofs: string;
+  /** A few that are watched: somebody walks past the lamp. */
+  watched: Point[];
+}
+
+/** Every window in a street, as a handful of paths. Lit ones cluster by floor, like people do. */
+function windows(houses: readonly House[], seed: number, pane: readonly [number, number], floor: number, lit: number): Glass {
+  const random = seeded(seed);
+  const glass: Glass = { dark: '', warm: '', bright: '', frames: '', rails: '', roofs: '', watched: [] };
+  const [pw, ph] = pane;
+  for (const { x, w, top, foot } of houses) {
+    const columns = Math.max(1, Math.floor((w - 2) / (pw * 2.05)));
+    const gap = (w - columns * pw) / (columns + 1);
+    const eaves = pw * 0.36;
+    const ridge = top - pw * 1.5;
+    glass.roofs += `M${(x - eaves).toFixed(1)} ${top.toFixed(1)}L${(x + w * 0.16).toFixed(1)} ${ridge.toFixed(1)}H${(x + w * 0.84).toFixed(1)}L${(x + w + eaves).toFixed(1)} ${top.toFixed(1)}Z`;
+    if (random() < 0.5) glass.roofs += `M${(x + w * 0.24).toFixed(1)} ${(ridge - pw * 0.9).toFixed(1)}h${(pw * 0.7).toFixed(1)}v${(pw * 2).toFixed(1)}h-${(pw * 0.7).toFixed(1)}Z`;
+    const floors = Math.max(1, Math.floor((foot - top - ph * 0.9) / floor));
+    for (let row = 0; row < floors; row += 1) {
+      const y = top + ph * 0.55 + row * floor;
+      const home = random() < lit * 1.5;
+      for (let column = 0; column < columns; column += 1) {
+        const at = x + gap + column * (pw + gap);
+        const d = `M${at.toFixed(1)} ${y.toFixed(1)}h${pw}v${ph}h-${pw}Z`;
+        glass.frames += `M${(at - 0.5).toFixed(1)} ${(y - 0.6).toFixed(1)}h${pw + 1}v${ph + 1}h-${pw + 1}Z`;
+        const roll = random();
+        if (home && roll < 0.62) {
+          if (roll < 0.24) glass.bright += d;
+          else glass.warm += d;
+          if (roll > 0.1 && roll < 0.17) glass.watched.push([at, y]);
+        } else glass.dark += d;
+      }
+      if (random() < 0.5) glass.rails += `M${(x + gap * 0.5).toFixed(1)} ${(y + ph).toFixed(1)}h${(w - gap).toFixed(1)}M${(x + gap * 0.5).toFixed(1)} ${(y + ph * 0.62).toFixed(1)}h${(w - gap).toFixed(1)}`;
     }
   }
+  return glass;
+}
+
+const FRONT_PANE: Point = [3.8, 7.2];
+const FRONT_GLASS = windows(FRONT, 0x11, FRONT_PANE, 12.4, 0.4);
+const MIDDLE_GLASS = windows(MIDDLE, 0x22, [2.8, 4.8], 8.8, 0.34);
+const UPPER_GLASS = windows(UPPER_TOWN, 0x33, [2, 3.2], 6.2, 0.3);
+const LODGE_GLASS = windows(LODGES, 0x44, [2.2, 3.2], 6.4, 0.4);
+
+/** Walls and roofs of a street as one outline, so dusk settles on them and not on the sky between. */
+const outline = (houses: readonly House[], { roofs }: Glass): string =>
+  houses.map(({ x, w, top, foot }) => `M${x.toFixed(1)} ${top.toFixed(1)}h${(w + 0.3).toFixed(1)}V${(foot + 26).toFixed(1)}H${x.toFixed(1)}Z`).join('') + roofs;
+
+/** The Ribeira from the back of the hill to the water: each street hides the feet, and the lamps, of the one behind. */
+const RIBEIRA = [
+  { name: 'upper', houses: UPPER_TOWN, glass: UPPER_GLASS, roof: '#6a3a3a' },
+  { name: 'middle', houses: MIDDLE, glass: MIDDLE_GLASS, roof: '#7a3d38' },
+  { name: 'front', houses: FRONT, glass: FRONT_GLASS, roof: '#8a4336' },
+].map((row) => ({ ...row, outline: outline(row.houses, row.glass) }));
+
+/** Lamps along the Ribeira quay, and the café arches under the houses. */
+const QUAY_LAMPS: readonly Point[] = Array.from({ length: 9 }, (_, i) => [8 + i * 30, QUAY - 9] as const);
+const ARCADE = Array.from({ length: 20 }, (_, i) => {
+  const x = -4 + i * 12.8;
+  return `M${x.toFixed(1)} ${QUAY}V${QUAY - 6}a3.6 3.6 0 0 1 7.2 0V${QUAY}Z`;
+});
+
+function Street({ houses, glass, roof }: { houses: readonly House[]; glass: Glass; roof: string }) {
   return (
     <g>
-      <rect x={house.x} y={top} width={house.w} height={house.h} fill={house.color} />
-      {/* shaded party wall + shopfront band */}
-      <rect x={house.x} y={top} width="1.6" height={house.h} fill="#1d2038" opacity="0.28" />
-      <rect x={house.x} y={QUAY - 13} width={house.w} height="13" fill="#1d2038" opacity="0.42" />
-      {/* balcony rail under the top floor */}
-      <rect x={house.x + 2} y={top + 19} width={house.w - 4} height="0.9" fill="#1d2038" />
-      {windows}
-      {/* tiled roof */}
-      <path
-        d={`M${house.x - 1.5} ${top} L${house.x + 3} ${top - 6.5} L${house.x + house.w - 3} ${top - 6.5} L${house.x + house.w + 1.5} ${top} Z`}
-        fill="#a4432b"
-      />
-      <rect x={house.x - 1.5} y={top - 0.6} width={house.w + 3} height="1.6" fill="#7c2f1e" />
+      {houses.map(({ x, w, top, foot, color }) => (
+        <rect key={x} x={x.toFixed(1)} y={top.toFixed(1)} width={(w + 0.3).toFixed(1)} height={(foot - top + 26).toFixed(1)} fill={color} />
+      ))}
+      <path d={houses.map(({ x, top, foot }) => `M${x.toFixed(1)} ${top.toFixed(1)}h1.3V${(foot + 26).toFixed(1)}h-1.3Z`).join('')} fill="#171426" opacity="0.42" />
+      <path d={glass.frames} fill="#cbb9a4" opacity="0.4" />
+      <path d={glass.dark} fill="#15162a" />
+      <path d={glass.rails} fill="none" stroke="#14121f" strokeWidth="0.6" />
+      <path d={glass.roofs} fill={roof} />
     </g>
   );
 }
 
-/** Second terrace of the Ribeira, climbing the hill behind the quay front. */
-const TERRACE: readonly House[] = [
-  { x: 2, w: 22, h: 62, color: '#b9805f' },
-  { x: 24, w: 19, h: 78, color: '#8d7391' },
-  { x: 43, w: 23, h: 66, color: '#c9a070' },
-  { x: 66, w: 20, h: 84, color: '#a95a4c' },
-  { x: 86, w: 22, h: 70, color: '#7f88b2' },
-  { x: 108, w: 20, h: 82, color: '#c8b592' },
-  { x: 128, w: 23, h: 64, color: '#b56a4a' },
-  { x: 151, w: 19, h: 76, color: '#8fa39b' },
-  { x: 170, w: 22, h: 60, color: '#c39a64' },
-  { x: 192, w: 20, h: 70, color: '#9a6d86' },
-  { x: 212, w: 20, h: 52, color: '#b9805f' },
-  { x: 232, w: 18, h: 38, color: '#8d7391' },
-];
-const TERRACE_BASE = 208;
+function Lights({ glass }: { glass: Glass }) {
+  return (
+    <g>
+      <path d={glass.warm} fill="#f7a94e" />
+      <path d={glass.bright} fill="#ffdf96" />
+    </g>
+  );
+}
 
-const MID_ROOFS: readonly (readonly [number, number, number])[] = [
-  [2, 122, 24],
-  [26, 114, 18],
-  [44, 118, 18],
-  [90, 116, 22],
-  [112, 120, 20],
-  [132, 112, 16],
-  [148, 118, 24],
-  [204, 128, 20],
-  [222, 140, 18],
-  [238, 158, 16],
-];
+const HILL_D = `${through([
+  [-10, 122],
+  [40, 116],
+  [90, 113],
+  [140, 116],
+  [186, 124],
+  [222, 146],
+  [250, 184],
+  [274, 236],
+])}L274 260H-10Z`;
+const GAIA_D = `${through([
+  [470, 250],
+  [506, 228],
+  [540, 198],
+  [566, 164],
+  [588, 132],
+  [606, 116],
+  [660, 108],
+])}V260H470Z`;
 
-const GLINTS: readonly (readonly [number, number, number])[] = [
-  [432, 272, 22],
-  [452, 281, 30],
-  [438, 291, 36],
-  [462, 301, 44],
-  [430, 312, 52],
-  [470, 324, 60],
-  [420, 337, 70],
-  [300, 276, 16],
-  [338, 322, 26],
-  [540, 280, 18],
-  [566, 304, 26],
-  [512, 332, 34],
-  [150, 290, 22],
-  [96, 318, 30],
-  [214, 340, 28],
-  [40, 284, 18],
-];
+/** Copper laid on the water under the glow, and what the lamps drop into it. */
+const GLINTS = (() => {
+  const random = seeded(0x611);
+  return Array.from({ length: 24 }, (_, i) => {
+    const f = i / 23;
+    const y = WATER + 3 + 108 * f ** 1.5;
+    const spread = 14 + 78 * f;
+    return { x: SUN[0] + (random() - 0.5) * 2 * spread, y, w: (7 + 26 * random()) * (0.5 + f), delay: -3.2 * random(), strong: random() };
+  });
+})();
 
 export function PortoVista({ live = true }: { live?: boolean }) {
   const uid = useId().replace(/[^a-zA-Z0-9_-]/g, '');
   const id = (name: string): string => `pv-${uid}-${name}`;
   const ref = (name: string): string => `url(#${id(name)})`;
+  const frame = { viewBox: '0 0 640 360', preserveAspectRatio: 'xMidYMid slice', 'aria-hidden': true } as const;
 
   return (
-    <svg
+    <div
       className="vista vista--porto"
-      viewBox="0 0 640 360"
-      preserveAspectRatio="xMidYMid slice"
       role="img"
-      aria-label="Porto at sunset: the Dom Luís I bridge over the Douro, Ribeira houses and the Clérigos tower"
+      aria-label="Porto at dusk: the Ribeira with its windows lit, the Dom Luís I bridge and a rabelo moored on the Douro"
       data-live={live ? '' : undefined}
     >
-      <defs>
-        <linearGradient id={id('sky')} x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0" stopColor="#102445" />
-          <stop offset="0.34" stopColor="#3a4b7c" />
-          <stop offset="0.6" stopColor="#b9677a" />
-          <stop offset="0.8" stopColor="#f09a5c" />
-          <stop offset="1" stopColor="#fbd486" />
-        </linearGradient>
-        <radialGradient id={id('glow')} cx="448" cy="206" r="210" gradientUnits="userSpaceOnUse">
-          <stop offset="0" stopColor="#fff2c4" stopOpacity="0.95" />
-          <stop offset="0.2" stopColor="#ffd48a" stopOpacity="0.55" />
-          <stop offset="0.55" stopColor="#f5925a" stopOpacity="0.16" />
-          <stop offset="1" stopColor="#f5925a" stopOpacity="0" />
-        </radialGradient>
-        <linearGradient id={id('water')} x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0" stopColor="#eaa663" />
-          <stop offset="0.14" stopColor="#9a6470" />
-          <stop offset="0.42" stopColor="#273d68" />
-          <stop offset="1" stopColor="#0a1a31" />
-        </linearGradient>
-        <linearGradient id={id('path')} x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0" stopColor="#ffe3a0" stopOpacity="0.85" />
-          <stop offset="1" stopColor="#f5bd60" stopOpacity="0" />
-        </linearGradient>
-        <linearGradient id={id('hill')} x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0" stopColor="#4a3c66" />
-          <stop offset="1" stopColor="#2a2444" />
-        </linearGradient>
-        <linearGradient id={id('gaia')} x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0" stopColor="#4b3a5e" />
-          <stop offset="1" stopColor="#221f3a" />
-        </linearGradient>
-        <linearGradient id={id('shade')} x1="0" y1="0" x2="1" y2="0">
-          <stop offset="0" stopColor="#0d1a33" stopOpacity="0.55" />
-          <stop offset="0.7" stopColor="#0d1a33" stopOpacity="0.12" />
-          <stop offset="1" stopColor="#ffb469" stopOpacity="0.2" />
-        </linearGradient>
-        <radialGradient id={id('lamp')} cx="0.5" cy="0.5" r="0.5">
-          <stop offset="0" stopColor="#fff3c4" stopOpacity="0.95" />
-          <stop offset="1" stopColor="#ffd070" stopOpacity="0" />
-        </radialGradient>
-        <linearGradient id={id('mist')} x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0" stopColor="#ffe0b0" stopOpacity="0" />
-          <stop offset="0.55" stopColor="#ffe0b0" stopOpacity="0.4" />
-          <stop offset="1" stopColor="#ffe0b0" stopOpacity="0" />
-        </linearGradient>
-        <clipPath id={id('fronts')}>
-          {HOUSES.map((house) => (
-            <rect
-              key={house.x}
-              x={house.x - 1.5}
-              y={QUAY - house.h - 7}
-              width={house.w + 3}
-              height={house.h + 7}
-            />
+      <svg {...frame} className="vista-layer">
+        <defs>
+          <linearGradient id={id('sky')} x1="0" y1="0" x2="0" y2={WATER} gradientUnits="userSpaceOnUse">
+            <stop offset="0" stopColor="#0b1428" />
+            <stop offset="0.26" stopColor="#222a4c" />
+            <stop offset="0.48" stopColor="#5c4364" />
+            <stop offset="0.68" stopColor="#b0605a" />
+            <stop offset="0.85" stopColor="#e8935a" />
+            <stop offset="1" stopColor="#fbc67e" />
+          </linearGradient>
+          <radialGradient id={id('glow')} cx={SUN[0]} cy={SUN[1]} r="230" gradientUnits="userSpaceOnUse">
+            <stop offset="0" stopColor="#fff6d6" />
+            <stop offset="0.09" stopColor="#ffe3a4" stopOpacity="0.92" />
+            <stop offset="0.34" stopColor="#ffab63" stopOpacity="0.42" />
+            <stop offset="1" stopColor="#d9625a" stopOpacity="0" />
+          </radialGradient>
+          <linearGradient id={id('clouds')} x1="0" y1="30" x2="0" y2="220" gradientUnits="userSpaceOnUse">
+            <stop offset="0" stopColor="#141b33" />
+            <stop offset="0.34" stopColor="#6d4a62" />
+            <stop offset="0.6" stopColor="#f0905c" />
+            <stop offset="1" stopColor="#ffd08c" stopOpacity="0.2" />
+          </linearGradient>
+          <linearGradient id={id('hill')} x1="0" y1="112" x2="0" y2="250" gradientUnits="userSpaceOnUse">
+            <stop offset="0" stopColor="#4d3a58" />
+            <stop offset="1" stopColor="#1d1930" />
+          </linearGradient>
+          <linearGradient id={id('gaia')} x1="520" y1="120" x2="640" y2="250" gradientUnits="userSpaceOnUse">
+            <stop offset="0" stopColor="#5a3b50" />
+            <stop offset="1" stopColor="#17152a" />
+          </linearGradient>
+          {/* Dusk settling on the fronts: deep at the top left, warmer toward the light and the lamps. */}
+          <linearGradient id={id('dusk')} x1="0" y1="110" x2="270" y2="250" gradientUnits="userSpaceOnUse">
+            <stop offset="0" stopColor="#403c60" />
+            <stop offset="0.55" stopColor="#6b5770" />
+            <stop offset="1" stopColor="#b88474" />
+          </linearGradient>
+          <linearGradient id={id('streetlight')} x1="0" y1={QUAY - 36} x2="0" y2={QUAY} gradientUnits="userSpaceOnUse">
+            <stop offset="0" stopColor="#ff9d45" stopOpacity="0" />
+            <stop offset="1" stopColor="#ffb35c" stopOpacity="0.62" />
+          </linearGradient>
+          <linearGradient id={id('water')} x1="0" y1={WATER} x2="0" y2="360" gradientUnits="userSpaceOnUse">
+            <stop offset="0" stopColor="#c9784f" />
+            <stop offset="0.3" stopColor="#6d4a5e" />
+            <stop offset="0.7" stopColor="#232c4e" />
+            <stop offset="1" stopColor="#0c1530" />
+          </linearGradient>
+          <radialGradient id={id('copper')} cx={SUN[0]} cy={WATER} r="190" gradientUnits="userSpaceOnUse">
+            <stop offset="0" stopColor="#ffe2a2" stopOpacity="0.95" />
+            <stop offset="0.4" stopColor="#f0915a" stopOpacity="0.5" />
+            <stop offset="1" stopColor="#c55d48" stopOpacity="0" />
+          </radialGradient>
+          <radialGradient id={id('lamp')}>
+            <stop offset="0" stopColor="#fff2c8" />
+            <stop offset="0.16" stopColor="#ffcf7e" stopOpacity="0.75" />
+            <stop offset="1" stopColor="#ffa64a" stopOpacity="0" />
+          </radialGradient>
+          <linearGradient id={id('grade')} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0" stopColor="#060b18" stopOpacity="0.45" />
+            <stop offset="0.3" stopColor="#060b18" stopOpacity="0" />
+            <stop offset="0.8" stopColor="#060b18" stopOpacity="0" />
+            <stop offset="1" stopColor="#060b18" stopOpacity="0.5" />
+          </linearGradient>
+          {RIBEIRA.map(({ name, outline: d }) => (
+            <clipPath key={name} id={id(name)}>
+              <path d={d} />
+            </clipPath>
           ))}
-        </clipPath>
-        <clipPath id={id('river')}>
-          <rect x="0" y={WATER} width="640" height={360 - WATER} />
-        </clipPath>
-      </defs>
+          <filter id={id('cloud')} x="0" y="0" width="640" height="230" filterUnits="userSpaceOnUse" colorInterpolationFilters="sRGB">
+            <feTurbulence type="fractalNoise" baseFrequency="0.0052 0.026" numOctaves="3" seed="17" />
+            <feColorMatrix values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  3.4 0 0 0 -1.6" result="n" />
+            <feComposite in="SourceGraphic" in2="n" operator="in" />
+          </filter>
+          <filter id={id('bloom')} x="-20" y="90" width="700" height="170" filterUnits="userSpaceOnUse" colorInterpolationFilters="sRGB">
+            <feGaussianBlur stdDeviation="2.6" />
+          </filter>
+          {/* The river: everything above the quay, bent by long low ripples. */}
+          <filter id={id('ripple')} x="-20" y={WATER} width="680" height="120" filterUnits="userSpaceOnUse" colorInterpolationFilters="sRGB">
+            <feTurbulence type="fractalNoise" baseFrequency="0.012 0.17" numOctaves="3" seed="8" result="n" />
+            <feDisplacementMap in="SourceGraphic" in2="n" scale="26" xChannelSelector="R" yChannelSelector="G" />
+            <feGaussianBlur stdDeviation="0.9 0.35" />
+          </filter>
+          <filter id={id('swell')} x="-20" y={WATER} width="680" height="120" filterUnits="userSpaceOnUse" colorInterpolationFilters="sRGB">
+            <feTurbulence type="fractalNoise" baseFrequency="0.011 0.13" numOctaves="3" seed="12" />
+            <feColorMatrix values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  4.6 0 0 0 -2.2" result="n" />
+            <feComposite in="SourceGraphic" in2="n" operator="in" />
+          </filter>
+          <filter id={id('soft')} x="-20%" y="-80%" width="140%" height="260%">
+            <feGaussianBlur stdDeviation="5" />
+          </filter>
+        </defs>
 
-      {/* sky + sun */}
-      <rect width="640" height={WATER + 2} fill={ref('sky')} />
-      <rect width="640" height={WATER + 2} fill={ref('glow')} />
-      <circle className="vista__sun" cx="448" cy="206" r="23" fill="#fff4cf" />
+        <rect width="640" height="260" fill={ref('sky')} />
+        <rect width="640" height="260" fill={ref('glow')} />
+        <rect width="640" height="230" fill={ref('clouds')} filter={ref('cloud')} opacity="0.85" />
 
-      {/* thin lit clouds */}
-      <g fill="#ffd9a0" opacity="0.5">
-        <ellipse cx="330" cy="150" rx="70" ry="3" />
-        <ellipse cx="520" cy="172" rx="56" ry="2.4" />
-        <ellipse cx="250" cy="96" rx="48" ry="2.2" opacity="0.6" />
-      </g>
+        <g id={id('shore')}>
+          {/* upriver, in the haze */}
+          <path d="M250 228C300 206 344 214 396 210C450 206 498 214 560 196L640 190V260H250Z" fill="#c47d62" opacity="0.55" />
+          <path d="M250 238C310 222 360 230 420 226C480 222 520 230 580 218V260H250Z" fill="#8d5a5e" opacity="0.7" />
 
-      {/* gulls */}
-      <g fill="none" stroke="#1d2038" strokeWidth="1.3" strokeLinecap="round" opacity="0.75">
-        <g transform="translate(286 84)">
-          <path className="vista__gull" d="M0 0q3-3.4 6 0q3-3.4 6 0" />
-        </g>
-        <g transform="translate(318 100) scale(0.8)">
-          <path
-            className="vista__gull"
-            style={{ animationDelay: '-9s' }}
-            d="M0 0q3-3.4 6 0q3-3.4 6 0"
-          />
-        </g>
-        <g transform="translate(252 70) scale(0.65)">
-          <path
-            className="vista__gull"
-            style={{ animationDelay: '-17s' }}
-            d="M0 0q3-3.4 6 0q3-3.4 6 0"
-          />
-        </g>
-      </g>
-
-      {/* far hills in haze */}
-      <path
-        d="M0 238C70 214 130 226 196 218C262 210 330 226 404 221C474 217 548 206 640 216V266H0Z"
-        fill="#8d6b88"
-        opacity="0.55"
-      />
-
-      {/* Gaia bank + Serra do Pilar */}
-      <path d="M462 266C496 246 522 222 546 196C564 176 582 150 602 133L640 123V266Z" fill={ref('gaia')} />
-      <g fill="#2a2543">
-        <rect x="597" y="98" width="32" height="28" />
-        <path d="M595 98Q613 71 631 98Z" />
-        <rect x="610.6" y="74" width="4.8" height="9" />
-        <path d="M610 74Q613 69 616 74Z" />
-        <rect x="629" y="107" width="12" height="19" />
-      </g>
-      <g fill="#ffd88a">
-        <rect x="603" y="106" width="2.4" height="6" rx="1.2" />
-        <rect x="611.8" y="106" width="2.4" height="6" rx="1.2" />
-        <rect x="620.6" y="106" width="2.4" height="6" rx="1.2" />
-      </g>
-      <path d="M631 98Q626 82 613 80" fill="none" stroke="#ffc57a" strokeWidth="1.1" opacity="0.8" />
-
-      {/* Porto hill + skyline */}
-      <path
-        d="M0 266V132L24 127L44 121L72 119L112 123L150 121L196 127L236 150L262 200L278 266Z"
-        fill={ref('hill')}
-      />
-      {MID_ROOFS.map(([x, y, w]) => (
-        <g key={x}>
-          <rect x={x} y={y} width={w} height={WATER - y} fill="#40355c" />
-          <rect x={x - 1} y={y - 2.2} width={w + 2} height="2.6" fill="#6b3a3e" />
-          <rect x={x + w - 1.4} y={y} width="1.4" height="30" fill="#ffb469" opacity="0.4" />
-          <rect x={x + 4} y={y + 6} width="2.6" height="4" fill="#ffd88a" opacity="0.85" />
-        </g>
-      ))}
-
-      {/* Sé cathedral towers */}
-      <g fill="#2e2949">
-        <rect x="170" y="100" width="9.5" height="27" />
-        <rect x="189" y="100" width="9.5" height="27" />
-        <rect x="179" y="109" width="11" height="18" />
-        <path d="M169 100L174.7 91L180.5 100ZM188 100L193.7 91L199.5 100Z" />
-      </g>
-
-      {/* Torre dos Clérigos */}
-      <g>
-        <g fill="#28233f">
-          <rect x="69" y="86" width="14" height="40" />
-          <rect x="67" y="83.4" width="18" height="3.4" />
-          <rect x="71" y="64" width="10" height="20" />
-          <rect x="69.4" y="61.6" width="13.2" height="3.2" />
-          <rect x="72.4" y="51" width="7.2" height="11" />
-          <path d="M71.6 51Q76 40.5 80.4 51Z" />
-          <rect x="75.3" y="35" width="1.4" height="9" />
-          <rect x="73.8" y="37.4" width="4.4" height="1.2" />
-        </g>
-        {/* rim light from the low sun */}
-        <g fill="#ffc57a" opacity="0.85">
-          <rect x="81.8" y="86" width="1.2" height="40" />
-          <rect x="79.8" y="64" width="1.2" height="20" />
-          <rect x="78.6" y="51" width="1" height="11" />
-        </g>
-        <circle cx="76" cy="73" r="2.5" fill="#ffe7ad" />
-        <rect x="74.8" y="53.6" width="2.4" height="5.6" rx="1.2" fill="#ffd88a" />
-        <rect x="74.6" y="94" width="2.8" height="7" rx="1.4" fill="#141228" opacity="0.7" />
-      </g>
-
-      {/* hillside terrace */}
-      {TERRACE.map((house, index) => {
-        const top = TERRACE_BASE - house.h;
-        return (
-          <g key={house.x}>
-            <rect x={house.x} y={top} width={house.w} height={house.h + 40} fill={house.color} />
-            <rect x={house.x} y={top} width="1.4" height={house.h} fill="#1d2038" opacity="0.3" />
-            <rect x={house.x + house.w - 1.6} y={top} width="1.6" height={house.h} fill="#ffc57a" opacity="0.45" />
-            {[0, 1, 2].map((row) =>
-              [0, 1].map((col) => (
-                <rect
-                  key={`${row}-${col}`}
-                  x={house.x + 4 + col * ((house.w - 11) / 1)}
-                  y={top + 7 + row * 12}
-                  width="3.4"
-                  height="6.2"
-                  fill={(index + row * 2 + col) % 5 === 0 ? '#ffdc8f' : '#1d2038'}
-                  opacity={(index + row * 2 + col) % 5 === 0 ? 0.95 : 0.6}
-                />
-              )),
-            )}
-            <path
-              d={`M${house.x - 1} ${top}L${house.x + 2.5} ${top - 4.6}H${house.x + house.w - 2.5}L${house.x + house.w + 1} ${top}Z`}
-              fill="#8f3d2b"
-            />
+          <path d={GAIA_D} fill={ref('gaia')} />
+          {/* Serra do Pilar: the round church and its cloister */}
+          <g fill="#2a2140">
+            <path d="M596 118V96H628V118Z" />
+            <path d="M594.6 96.6H629.4L627.4 93.6H596.6Z" />
+            <path d="M598 93.6C599 82 605 77 612 76C619 77 625 82 626 93.6Z" />
+            <path d="M609.4 76.6V69.6H614.6V76.6ZM609 69.8C609.6 66.8 611 65.6 612 65.2C613 65.6 614.4 66.8 615 69.8Z" />
+            <path d="M628 104H660V122H628Z" />
           </g>
-        );
-      })}
-      <rect x="0" y="120" width="262" height="146" fill="#2a2444" opacity="0.26" />
+          <path d="M597 96.6C599 84 605 77.6 612 76.4" fill="none" stroke="#f0a468" strokeWidth="0.9" opacity="0.8" />
+          <path d="M602 103.6a1.2 1.2 0 0 1 2.4 0v5h-2.4ZM610.8 103.6a1.2 1.2 0 0 1 2.4 0v5h-2.4ZM619.6 103.6a1.2 1.2 0 0 1 2.4 0v5h-2.4Z" fill="#ffc877" />
+          <Street houses={LODGES} glass={LODGE_GLASS} roof="#3b2430" />
+          <path d={`M560 ${QUAY - 16}H660V${QUAY + 8}H560Z`} fill="#1a1630" opacity="0.45" />
+          <Lights glass={LODGE_GLASS} />
 
-      {/* river */}
-      <rect x="0" y={WATER} width="640" height={360 - WATER} fill={ref('water')} />
-      <path d={`M430 ${WATER}H466L532 360H364Z`} fill={ref('path')} opacity="0.75" />
-
-      {/* bridge reflection */}
-      <g clipPath={ref('river')} opacity="0.26">
-        <g transform={`translate(0 ${WATER * 1.55}) scale(1 -0.55)`}>
-          <Bridge />
-        </g>
-      </g>
-
-      {/* Ponte Dom Luís I */}
-      <Bridge />
-
-      {/* metro on the upper deck, scooter headlight on the lower deck */}
-      <g transform="translate(262 119.6)">
-        <g
-          className="vista__traffic"
-          style={{ animationDuration: '26s', animationDirection: 'reverse' }}
-        >
-          <rect x="0" y="0" width="17" height="4.4" rx="1.4" fill="#f5bd60" />
-          <rect x="2" y="1" width="13" height="1.5" fill="#fff6d8" />
-        </g>
-      </g>
-      <g transform="translate(262 236.6)">
-        <g className="vista__traffic">
-          <circle r="7" fill={ref('lamp')} />
-          <circle r="1.6" fill="#fff6d8" />
-        </g>
-      </g>
-
-      {/* river mist */}
-      <rect
-        className="vista__mist"
-        x="-40"
-        y="226"
-        width="720"
-        height="62"
-        fill={ref('mist')}
-      />
-
-      {/* sun path glints */}
-      <g fill="#ffe7ad">
-        {GLINTS.map(([x, y, w], i) => (
-          <rect
-            key={`${x}-${y}`}
-            className="vista__glint"
-            style={{ animationDelay: `${-(i * 0.47) % 3.2}s` }}
-            x={x - w / 2}
-            y={y}
-            width={w}
-            height={i < 7 ? 1.7 : 1.1}
-            rx="0.8"
-            opacity={i < 7 ? 0.95 : 0.5}
-          />
-        ))}
-      </g>
-
-      {/* rabelo boat */}
-      <g transform="translate(352 303)">
-        <g className="vista__sail">
-          <g className="vista__boat">
-            <ellipse cx="2" cy="9" rx="40" ry="2.6" fill="#0a1a31" opacity="0.5" />
-            <path d="M-30 -5L-54 6" stroke="#24161a" strokeWidth="1.6" strokeLinecap="round" />
-            <path
-              d="M-36-3C-30 5-22 7-12 7H20C30 7 36 2 42-9C36-3 30 0 22 0H-24C-29 0-33-1-36-3Z"
-              fill="#24161a"
-            />
-            <g fill="#7a4326" stroke="#3a1f12" strokeWidth="0.7">
-              <ellipse cx="-11" cy="-3" rx="4.6" ry="3.3" />
-              <ellipse cx="-1" cy="-3" rx="4.6" ry="3.3" />
-              <ellipse cx="9" cy="-3" rx="4.6" ry="3.3" />
+          <path d={HILL_D} fill={ref('hill')} />
+          {/* Torre dos Clérigos */}
+          <g transform="translate(74 124) scale(0.72)">
+            <path d="M-8 6V-34H8V6ZM-10 -34H10V-37H-10ZM-6.4 -37V-58H6.4V-37ZM-8 -58H8V-60.6H-8ZM-4.6 -60.6V-72H4.6V-60.6ZM-5.4 -72C-4.4 -79 -1.6 -82 0 -83C1.6 -82 4.4 -79 5.4 -72ZM-0.7 -83V-92H0.7V-83ZM-2.4 -89.6H2.4V-88.4H-2.4Z" fill="#221c36" />
+            <path d="M7 6V-34M5.4 -37V-58M3.8 -60.6V-72" stroke="#ff9f5c" strokeWidth="1.3" />
+            <circle cy="-48" r="2.6" fill="#ffe2a0" />
+            <path d="M-1.4 -70a1.4 1.4 0 0 1 2.8 0v7h-2.8ZM-1.6 -26a1.6 1.6 0 0 1 3.2 0v8h-3.2Z" fill="#ffbf6b" />
+          </g>
+          {/* the Sé */}
+          <g transform="translate(184 116)">
+            <path d="M-15 20V-14H-6V-5H6V-14H15V20ZM-16 -14C-15 -18 -12.6 -20 -10.5 -20.6C-8.4 -20 -6 -18 -5 -14ZM5 -14C6 -18 8.4 -20 10.5 -20.6C12.6 -20 15 -18 16 -14Z" fill="#2c2440" />
+            <path d="M14.2 20V-14M-6.6 -5V-14" stroke="#ff9f5c" strokeWidth="1" opacity="0.8" />
+            <circle cy="2.6" r="3" fill="#ffcb7c" />
+            <path d="M-11.6 -10h2v4h-2ZM9.6 -10h2v4h-2Z" fill="#ffc06a" />
+          </g>
+          {RIBEIRA.map(({ name, houses, glass, roof }) => (
+            <g key={name} style={{ isolation: 'isolate' }}>
+              <Street houses={houses} glass={glass} roof={roof} />
+              <rect x="-10" y="80" width="272" height="162" fill={ref('dusk')} clipPath={ref(name)} style={{ mixBlendMode: 'multiply' }} />
+              {name === 'front' && <rect x="-10" y={QUAY - 36} width="272" height="36" fill={ref('streetlight')} clipPath={ref(name)} />}
+              <g filter={ref('bloom')} opacity="0.8">
+                <Lights glass={glass} />
+              </g>
+              <Lights glass={glass} />
             </g>
-            <path d="M2 0V-42M-16-39H20" stroke="#24161a" strokeWidth="1.5" strokeLinecap="round" />
-            <path d="M-14-38H18Q23-24 17-11H-13Q-8-24-14-38Z" fill="#f6e8c8" />
-            <path d="M18-38Q23-24 17-11H12Q17-24 13-38Z" fill="#e3c592" />
+          ))}
+          {/* café arches at the water's edge */}
+          <path d={ARCADE.join('')} fill="#ffbe68" />
+          <path d={`M-10 ${QUAY - 1}H262V${WATER + 1}H-10Z`} fill="#231b2c" />
+          <path d={`M-10 ${QUAY - 1}H262`} stroke="#ffb871" strokeWidth="0.7" opacity="0.7" />
+
+          <Bridge iron="#17162a" />
+          {DECK_LAMPS.map(([x, y]) => (
+            <circle key={`${x}-${y}`} cx={x} cy={y} r="4.2" fill={ref('lamp')} />
+          ))}
+          {QUAY_LAMPS.map(([x, y]) => (
+            <circle key={x} cx={x} cy={y} r="10" fill={ref('lamp')} opacity="0.9" />
+          ))}
+        </g>
+
+        {/* the Douro */}
+        <rect y={WATER} width="640" height={360 - WATER} fill={ref('water')} />
+        <g filter={ref('ripple')}>
+          <rect y={WATER} width="640" height={360 - WATER} fill={ref('water')} />
+          <use href={`#${id('shore')}`} transform={`translate(0 ${WATER * 1.86}) scale(1 -0.86)`} opacity="0.62" />
+          <rect y={WATER} width="640" height={360 - WATER} fill={ref('copper')} style={{ mixBlendMode: 'screen' }} opacity="0.8" />
+        </g>
+        <rect y={WATER} width="640" height={360 - WATER} fill="#0d1734" filter={ref('swell')} opacity="0.5" />
+        <rect y={WATER} width="640" height="1" fill="#ffd9a0" opacity="0.4" />
+
+        <ellipse cx="420" cy="238" rx="250" ry="13" fill="#ffcf9c" filter={ref('soft')} opacity="0.4" />
+        <rect width="640" height="360" fill={ref('grade')} />
+      </svg>
+
+      <svg {...frame} className="vista-layer">
+        <defs>
+          <radialGradient id={id('light')}>
+            <stop offset="0" stopColor="#fff6d8" />
+            <stop offset="0.22" stopColor="#ffdc92" stopOpacity="0.7" />
+            <stop offset="1" stopColor="#ffb45a" stopOpacity="0" />
+          </radialGradient>
+          <radialGradient id={id('under')}>
+            <stop offset="0.3" stopColor="#0a0d1e" stopOpacity="0.75" />
+            <stop offset="1" stopColor="#0a0d1e" stopOpacity="0" />
+          </radialGradient>
+          <linearGradient id={id('sail')} x1="-14" y1="0" x2="20" y2="0" gradientUnits="userSpaceOnUse">
+            <stop offset="0" stopColor="#6f4b45" />
+            <stop offset="0.55" stopColor="#c58a64" />
+            <stop offset="1" stopColor="#f3bd84" />
+          </linearGradient>
+          <linearGradient id={id('drift')} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0" stopColor="#ffd9ae" stopOpacity="0" />
+            <stop offset="0.6" stopColor="#f6c9a4" stopOpacity="0.34" />
+            <stop offset="1" stopColor="#f6c9a4" stopOpacity="0" />
+          </linearGradient>
+        </defs>
+
+        <g fill="none" stroke="#171426" strokeWidth="1" strokeLinecap="round" opacity="0.8">
+          {(
+            [
+              [300, 84, 0.9, 0],
+              [324, 95, 0.7, -9],
+              [276, 76, 0.55, -17],
+            ] as const
+          ).map(([x, y, scale, delay]) => (
+            <g key={x} transform={`translate(${x} ${y}) scale(${scale})`}>
+              <path className="vista__gull" style={{ animationDelay: `${delay}s` }} d="M0 0C1.6-2.8 4-3 6-0.4C8-3 10.4-2.8 12 0" />
+            </g>
+          ))}
+        </g>
+
+        {/* somebody walking past the lamp */}
+        <g fill="#2a1c22">
+          {FRONT_GLASS.watched.slice(0, 9).map(([x, y], i) => (
+            <rect key={`${x}-${y}`} className="vista__window" style={{ animationDelay: `${(-i * 1.7) % 11}s` }} x={x.toFixed(1)} y={y.toFixed(1)} width={FRONT_PANE[0]} height={FRONT_PANE[1]} opacity="0" />
+          ))}
+        </g>
+
+        {/* the metro on the top deck, a pair of headlights on the lower one */}
+        <g transform={`translate(262 ${UPPER - 5})`}>
+          <g className="vista__traffic" style={{ animationDuration: '26s', animationDirection: 'reverse' }}>
+            <rect width="24" height="4.6" rx="1.2" fill="#2c2538" />
+            <path d="M1.4 1.1h4.4v1.7h-4.4ZM6.8 1.1h4.4v1.7h-4.4ZM12.6 1.1h4.4v1.7h-4.4ZM18 1.1h4.4v1.7h-4.4Z" fill="#ffe6a8" />
           </g>
         </g>
-      </g>
+        <g transform={`translate(262 ${LOWER - 2})`}>
+          <g className="vista__traffic">
+            <circle r="7" fill={ref('light')} />
+            <rect x="-7" y="-1.8" width="6" height="2.4" rx="0.9" fill="#171426" />
+          </g>
+        </g>
 
-      {/* Ribeira quay + houses */}
-      <rect x="-6" y={QUAY - 1} width="262" height="9" fill="#3b2f45" />
-      <g fill="#171629">
-        {[10, 38, 66, 94, 122, 150, 178, 206, 234].map((x) => (
-          <path key={x} d={`M${x} ${QUAY + 8}V${QUAY + 4.5}Q${x + 6} ${QUAY - 0.5} ${x + 12} ${QUAY + 4.5}V${QUAY + 8}Z`} />
-        ))}
-      </g>
-      {HOUSES.map((house, index) => (
-        <HouseFront key={house.x} house={house} index={index} />
-      ))}
-      <rect x="-6" y="140" width="262" height="120" fill={ref('shade')} clipPath={ref('fronts')} />
-      <rect x="-6" y={QUAY + 8} width="262" height="6" fill="#0a1a31" opacity="0.35" />
-    </svg>
+        <rect className="vista__mist" x="-40" y="212" width="720" height="58" fill={ref('drift')} />
+
+        <g fill="#ffe0a0">
+          {GLINTS.map(({ x, y, w, delay, strong }) => (
+            <ellipse key={y} className="vista__glint" style={{ animationDelay: `${delay.toFixed(2)}s` }} cx={x.toFixed(1)} cy={y.toFixed(1)} rx={(w / 2).toFixed(1)} ry={(0.45 + strong * 0.5).toFixed(2)} opacity={(0.35 + strong * 0.6).toFixed(2)} />
+          ))}
+        </g>
+
+        {/* a rabelo on its mooring */}
+        <g transform="translate(330 274)">
+          <path d="M-38 -4C-50 -10 -60 -20 -70 -31" fill="none" stroke="#1a141f" strokeWidth="0.7" />
+          <g className="vista__boat">
+            <ellipse cx="3" cy="9" rx="46" ry="5" fill={ref('under')} />
+            <path d="M-27 -9L-60 6" stroke="#1a1218" strokeWidth="1.5" strokeLinecap="round" />
+            <path d="M-31 -3V-11H-19V-2M-31 -11H-18" fill="none" stroke="#1a1218" strokeWidth="1.1" />
+            <path d="M-40 -5C-34 4 -26 7 -14 7.4H18C32 7.2 41 0 47 -11C39 -4 31 -1 20 -0.6H-22C-30 -0.8 -36 -2.4 -40 -5Z" fill="#1a1218" />
+            <path d="M-38 -4C-30 -1.4 -26 -0.8 -20 -0.6H20C31 -1 39 -4 46 -10" fill="none" stroke="#e59a62" strokeWidth="0.7" opacity="0.75" />
+            <g fill="#5a3022" stroke="#1f1114" strokeWidth="0.6">
+              <ellipse cx="-11" cy="-3" rx="4.4" ry="3.1" />
+              <ellipse cx="-2" cy="-3" rx="4.4" ry="3.1" />
+              <ellipse cx="15" cy="-3" rx="4.4" ry="3.1" />
+              <ellipse cx="24" cy="-3" rx="4.4" ry="3.1" />
+            </g>
+            <path d="M6 0V-47M-14 -43H26" stroke="#1a1218" strokeWidth="1.4" strokeLinecap="round" />
+            <path d="M6 -46L-34 -10M6 -46L42 -8" stroke="#1a1218" strokeWidth="0.4" />
+            <path d="M-13 -42H25C28 -32 27 -23 23 -14C12 -11 0 -11 -11 -14C-8 -24 -9 -33 -13 -42Z" fill={ref('sail')} />
+            <path d="M-1 -42C2 -32 2 -22 0 -12M12 -42C15 -32 15 -22 12 -12" fill="none" stroke="#5a3630" strokeWidth="0.5" opacity="0.6" />
+            <circle cx="-25" cy="-13" r="7" fill={ref('light')} />
+          </g>
+        </g>
+      </svg>
+    </div>
   );
 }

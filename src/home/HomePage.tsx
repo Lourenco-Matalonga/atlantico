@@ -5,10 +5,8 @@ import {
   CarFront,
   HardDrive,
   Keyboard,
-  Ship,
   Smartphone,
-  Tornado,
-  Vault,
+  Trophy,
   Waves,
 } from 'lucide-react';
 import { preloadGame } from '../games/registry';
@@ -51,14 +49,12 @@ const ICON = { size: 15, strokeWidth: 2.3, 'aria-hidden': true } as const;
 
 const FEATURES: Record<PlayableGameId, CardFeature[]> = {
   porto: [
-    { icon: <Building2 {...ICON} />, label: 'The Whole Real City' },
-    { icon: <CarFront {...ICON} />, label: '6 Vehicles to Steal' },
-    { icon: <Vault {...ICON} />, label: 'Heists & Chases' },
+    { icon: <Building2 {...ICON} />, label: 'Whole Real Porto to Ocean' },
+    { icon: <CarFront {...ICON} />, label: '6 Vehicles, Races & Heists' },
   ],
   nazare: [
-    { icon: <Ship {...ICON} />, label: 'Lefts & Rights A-Frame' },
-    { icon: <Waves {...ICON} />, label: 'Up to 30m Swells' },
-    { icon: <Tornado {...ICON} />, label: 'Auto-Tuck Barrels' },
+    { icon: <Waves {...ICON} />, label: '30m Canyon A-Frame' },
+    { icon: <Trophy {...ICON} />, label: '3-Board Quiver & WSL Heat' },
   ],
 };
 
@@ -275,8 +271,7 @@ export function HomePage({
             Two real-time 3D <em>Portuguese</em> worlds.
           </h1>
           <p className="hero-lede">
-            <strong>Play instantly on desktop &amp; mobile.</strong> No install, no account — pick
-            a coast and go.
+            <strong>Play instantly on desktop &amp; mobile.</strong> No install, no account.
           </p>
         </div>
       </div>
@@ -288,9 +283,9 @@ export function HomePage({
             index={1}
             genre="Open-world sandbox"
             place="Porto · Rio Douro"
-            title="Scooter Porto"
-            blurb="Walk, drive and steal your way across the whole real city, on true hills and between its own buildings. Crack a vault, change clothes, lose the police over the Dom Luís bridge."
-            cta="Play Porto"
+            title="Porto Vice"
+            blurb="The whole real city, from the Dragão down to the surf at Foz. Crack a vault, change clothes and lose the police over the Dom Luís bridge."
+            cta="Play Porto Vice"
             stats={portoStats(progress)}
             resumable={hasProgress('porto', progress)}
             renderVista={(live) => <PortoVista live={live} />}
@@ -301,9 +296,9 @@ export function HomePage({
             index={2}
             genre="Big-wave surf"
             place="Nazaré · Praia do Norte"
-            title="Surf Nazaré"
-            blurb="Tow into the A-frame canyon peak and split left toward the Farol or right down Praia do Norte through 30-meter hollow emerald barrels."
-            cta="Surf Nazaré"
+            title="Giants Nazaré"
+            blurb="Let go of the rope on a 30-metre wall. Go left toward the Farol or right down the beach, tuck under the lip, and give the judges three waves."
+            cta="Ride Nazaré"
             stats={nazareStats(progress)}
             resumable={hasProgress('nazare', progress)}
             renderVista={(live) => <NazareVista live={live} />}

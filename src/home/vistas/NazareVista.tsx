@@ -1,412 +1,631 @@
 import { useId } from 'react';
+import { heightAt, seeded, shape, through, type Point } from './ink';
 
 /**
- * Praia do Norte on a canyon swell: a backlit emerald wall pitching into a
- * hollow barrel, the red-striped Farol da Nazaré on its basalt headland, a
- * crowd on the fort and one tiny surfer for scale.
+ * Praia do Norte from the cliffs at last light: a slate-indigo canyon wall
+ * standing over the Forte de São Miguel Arcanjo, the low sun burning sea-glass
+ * green through its crest, one surfer running from the whitewater, and the
+ * squat red Farol sweeping its lamp across the face.
  *
- * Pure SVG; motion comes from the `.vista__*` classes in global.css and only
- * runs while `live` is true.
+ * Two layers, both SVG. The still one carries every filter (foam, spindrift,
+ * rock) and never changes, so it is rasterised once; the moving one on top is
+ * plain gradients driven by the `.vista__*` classes in global.css, and only
+ * runs while `live` is true. The card crops to the middle band on wide
+ * screens: keep what matters between y 66 and y 294.
  */
 
-/** Crest line, left to right: peak, then the shoulder running down to the channel. */
-const CREST = 'M-10 104C30 78 80 60 140 56C190 52 236 59 276 76';
-const SHOULDER = 'C340 100 410 148 462 204C490 234 520 252 560 262';
-/** Leading edge of the pitching lip, from where it throws down to the impact zone. */
-const LIP_EDGE = 'C256 118 200 196 100 238';
+/** Low behind the crest, just right of the lip. */
+const SUN: Point = [300, 108];
+/** Shafts through the gaps in the cloud. */
+const RAYS = [-168, -147, -128, -101, -74, -52, -31, -13].map((angle, i) => {
+  const [a, b] = [angle - 2.2 - (i % 3), angle + 1.6 + (i % 2) * 2].map((t) => (t * Math.PI) / 180) as [number, number];
+  return shape([SUN, [SUN[0] + 270 * Math.cos(a), SUN[1] + 270 * Math.sin(a)], [SUN[0] + 270 * Math.cos(b), SUN[1] + 270 * Math.sin(b)]]);
+});
 
-const WAVE_BODY = `${CREST}${SHOULDER}L650 268V360H-10Z`;
-const CURTAIN = `${CREST}${LIP_EDGE}C60 250 20 262-10 270Z`;
-const TUBE = `M276 76${LIP_EDGE}C170 252 250 226 280 170C294 140 290 100 276 76Z`;
+/** Top of the wave: the broken part, the peak, then the long shoulder falling away behind the fort. */
+const CREST: readonly Point[] = [
+  [-20, 132],
+  [30, 122],
+  [76, 110],
+  [124, 99],
+  [168, 90],
+  [212, 86],
+  [256, 88],
+  [304, 96],
+  [356, 111],
+  [410, 131],
+  [466, 156],
+  [524, 180],
+  [590, 198],
+  [660, 208],
+];
+const CREST_D = through(CREST);
+const WALL_D = `${CREST_D}L660 372H-20Z`;
+/** The next wave of the set, out in the haze. */
+const NEXT_D = `${through([
+  [300, 142],
+  [380, 134],
+  [450, 137],
+  [520, 146],
+  [590, 151],
+  [660, 150],
+])}V240H300Z`;
 
-const FLOW_LINES = [
-  'M214 344C236 290 276 230 292 176',
-  'M262 346C290 286 322 216 312 112',
-  'M312 348C340 296 372 220 356 132',
-  'M364 348C390 304 422 240 408 166',
-  'M420 350C442 316 470 264 456 212',
-  'M476 352C492 328 512 290 506 256',
+/** Edge of the lip as it throws, from the last unbroken water down to where it lands. */
+const LIP: readonly Point[] = [
+  [262, 89],
+  [254, 104],
+  [238, 126],
+  [216, 152],
+  [190, 180],
+  [164, 206],
+];
+const CURTAIN_D = `${through(CREST.filter(([x]) => x >= 124 && x <= 256))}${through(LIP, true)}${through(
+  [
+    [150, 214],
+    [136, 184],
+    [126, 150],
+    [120, 118],
+    [124, 99],
+  ],
+  true,
+)}Z`;
+/** The hollow behind it: shadow with no edge of its own but the lip's. */
+const HOLLOW_D = `${through([
+  [240, 116],
+  [262, 118],
+  [270, 142],
+  [262, 176],
+  [238, 206],
+  [204, 226],
+  [168, 226],
+  [150, 206],
+  [190, 160],
+])}Z`;
+
+/** What has already broken: sheets of it coming down off the crest… */
+const CASCADE_D = `${through([
+  [-30, 104],
+  [30, 96],
+  [84, 86],
+  [124, 84],
+  [140, 118],
+  [152, 156],
+  [168, 200],
+  [150, 262],
+  [60, 276],
+  [-30, 280],
+])}Z`;
+/** …and the boil they turn into, tumbling the height of the wall and rolling out ahead of itself. Far puffs first. */
+const BOIL_EDGE: readonly Point[] = [
+  [84, 100],
+  [112, 128],
+  [130, 162],
+  [150, 206],
+  [204, 236],
+  [240, 262],
+  [252, 284],
+  [236, 306],
+];
+const BOIL = (() => {
+  const random = seeded(0xb011);
+  const count = 210;
+  return Array.from({ length: count }, (_, i) => {
+    const f = i / count;
+    const y = 104 + 204 * f;
+    const reach = heightAt(BOIL_EDGE.map(([x, edgeY]) => [edgeY, x] as const), y);
+    const across = random() ** 0.8;
+    const r = (6 + 15 * random() ** 1.4) * (0.62 + 0.6 * f) * (1 - 0.4 * across ** 6);
+    return { x: -24 + (reach + 14) * across, y: y + 8 * random(), rx: r * (1.1 + 0.5 * random()), ry: r * 0.86 };
+  });
+})();
+
+/** Threads of water drawn up the wall, bent to its curve; denser and brighter toward the lip. */
+const THREADS = (() => {
+  const random = seeded(0x5e7);
+  const sets = ['', '', ''];
+  for (let i = 0; i < 190; i += 1) {
+    const x = 226 + 300 * random() ** 1.25;
+    const top = heightAt(CREST, x);
+    const fall = Math.min(1, (330 - top) / 230);
+    const from = 3 + 60 * random() ** 2;
+    const to = Math.min(from + 20 + 90 * random(), 190 * fall);
+    const lean = 26 + 30 * random();
+    const at = (depth: number): Point => {
+      const f = depth / 190;
+      return [x + lean * Math.sin(f * 2.6) - 66 * f * f, top + depth];
+    };
+    sets[i % 3] += through([at(from), at(from + (to - from) * 0.33), at(from + (to - from) * 0.67), at(to)]);
+  }
+  return sets;
+})();
+
+/** The same water going over: threads that leave the crest and fall with the lip. */
+const FALLING = (() => {
+  const random = seeded(0xfa11);
+  let d = '';
+  for (let i = 0; i < 70; i += 1) {
+    const f = random();
+    const from = random() * 0.45;
+    const to = Math.min(1, from + 0.25 + 0.6 * random());
+    // Between the lip's edge and the back of the curtain.
+    const at = (t: number): Point => {
+      const k = t * (LIP.length - 1);
+      const j = Math.min(LIP.length - 2, Math.floor(k));
+      const [ax, ay] = LIP[j]!;
+      const [bx, by] = LIP[j + 1]!;
+      const x = ax + (bx - ax) * (k - j);
+      const y = ay + (by - ay) * (k - j);
+      return [x - f * (118 - 70 * t), y - f * (4 - 30 * t) * (1 - t * 0.4)];
+    };
+    d += through([at(from), at(from + (to - from) * 0.5), at(to)]);
+  }
+  return d;
+})();
+
+/** Water coming apart along the falling edge. */
+const LIP_BEADS = (() => {
+  const random = seeded(0xbead);
+  let d = '';
+  for (let i = 0; i < 110; i += 1) {
+    const k = (0.18 + 0.82 * random() ** 0.7) * (LIP.length - 1);
+    const j = Math.min(LIP.length - 2, Math.floor(k));
+    const [ax, ay] = LIP[j]!;
+    const [bx, by] = LIP[j + 1]!;
+    const off = 9 * random() ** 2.4;
+    d += `M${(ax + (bx - ax) * (k - j) + off * 0.8).toFixed(1)} ${(ay + (by - ay) * (k - j) + off).toFixed(1)}h.01`;
+  }
+  return d;
+})();
+
+/** Wisps torn off the crest and carried back by the wind: long soft sprites, never a hard stroke. */
+const WISPS = (() => {
+  const random = seeded(0x5a17);
+  return Array.from({ length: 16 }, (_, i) => {
+    const x = 92 + i * 19 + 12 * random();
+    return {
+      x,
+      y: heightAt(CREST, x) - 6 - 8 * random(),
+      rx: 20 + 24 * random(),
+      ry: 2 + 3.4 * random(),
+      turn: 14 + 16 * random(),
+      delay: -4.6 * random(),
+    };
+  });
+})();
+
+/** Droplets hanging in the light above the lip. */
+const DROPS = (() => {
+  const random = seeded(0xd409);
+  return Array.from({ length: 60 }, () => {
+    const x = 70 + 300 * random();
+    return [x, heightAt(CREST, x) - 1 - 26 * random() ** 2, 0.25 + 0.55 * random() ** 2] as const;
+  });
+})();
+
+const ROCK: readonly Point[] = [
+  [660, 214],
+  [470, 216],
+  [462, 222],
+  [456, 236],
+  [446, 246],
+  [442, 262],
+  [430, 274],
+  [426, 292],
+  [412, 306],
+  [404, 326],
+  [386, 342],
+  [378, 372],
+  [660, 372],
 ];
 
-const CURTAIN_LINES = [
-  'M236 68C220 112 174 172 112 218',
-  'M186 60C172 102 134 152 72 198',
-  'M136 60C124 98 90 138 30 178',
-  'M86 70C76 102 48 130 0 158',
-  'M40 86C34 108 16 126-10 140',
+/** Scrub and fallen stone along the foot of the walls. */
+const SCRUB = (() => {
+  const random = seeded(0x5c2b);
+  const top: Point[] = [];
+  for (let x = 474; x <= 664; x += 4) top.push([x, 230 - 4.5 * random() - (x > 536 ? 1 : 0)]);
+  return shape([...top, [664, 244], [600, 239 + 3 * random()], [540, 240], [474, 234]]);
+})();
+
+/** The fort's two seaward walls, meeting at the prow the lighthouse stands on. */
+const FORT_LIT: readonly Point[] = [
+  [490, 191.4],
+  [536, 187.8],
+  [536, 232],
+  [483, 230],
+];
+const FORT_SHADE: readonly Point[] = [
+  [536, 187.8],
+  [660, 192.4],
+  [660, 236],
+  [536, 232],
 ];
 
-const SPRAY: readonly (readonly [number, number, number])[] = [
-  [30, 82, 15],
-  [70, 67, 17],
-  [112, 59, 18],
-  [154, 55, 18],
-  [196, 56, 17],
-  [236, 63, 15],
-  [270, 74, 13],
-  [304, 88, 11],
-  [338, 104, 9],
-];
+/** Everyone who came to watch: along the fort wall and out on the point. */
+const CROWD = (() => {
+  const random = seeded(0xc40d);
+  let d = '';
+  const stand = (x: number, foot: number, tall: number): void => {
+    const lean = (random() - 0.5) * 0.7;
+    const top = foot - tall;
+    d += `M${x.toFixed(1)} ${foot}L${(x + lean).toFixed(1)} ${(top + 1.5).toFixed(1)}`;
+    // Some hold a phone or a long lens up toward the water.
+    if (random() < 0.34) d += `L${(x + lean - 1.7).toFixed(1)} ${(top + 1.1).toFixed(1)}`;
+    d += `M${(x + lean).toFixed(1)} ${(top + 0.3).toFixed(1)}h.01`;
+  };
+  for (let x = 494; x < 640; x += 2.6 + 6 * random() ** 2) if (x < 530 || x > 566) stand(x, x < 536 ? 191.4 - (x - 490) * 0.078 : 187.8 + (x - 536) * 0.037, 4.8 + 0.9 * random());
+  for (let x = 464; x < 484; x += 3.4 + 3 * random()) stand(x, 217.4, 5.4 + random());
+  return d;
+})();
 
-const WHITEWATER: readonly (readonly [number, number, number])[] = [
-  [-8, 206, 30],
-  [30, 196, 20],
-  [58, 214, 25],
-  [16, 238, 34],
-  [92, 236, 21],
-  [70, 262, 30],
-  [124, 262, 20],
-  [112, 284, 24],
-  [158, 282, 16],
-  [186, 292, 11],
-  [8, 286, 36],
-  [52, 298, 26],
-];
-
-/** Droplets thrown off the lip edge and the impact zone. */
-const DROPLETS: readonly (readonly [number, number, number])[] = [
-  [268, 92, 2.2],
-  [258, 112, 1.6],
-  [246, 134, 2.4],
-  [230, 158, 1.8],
-  [212, 180, 2.6],
-  [190, 198, 1.7],
-  [166, 212, 2.3],
-  [140, 224, 1.6],
-  [204, 262, 1.8],
-  [178, 250, 1.3],
-  [226, 276, 1.5],
-  [44, 176, 2.2],
-  [84, 200, 1.6],
-  [14, 168, 1.8],
-];
-
-const CROWD_XS = [551, 555.5, 560, 588, 592.5, 597, 601.5, 606, 612, 616.5, 621, 627, 631.5, 636];
+const LAMP: Point = [547, 155];
 
 export function NazareVista({ live = true }: { live?: boolean }) {
   const uid = useId().replace(/[^a-zA-Z0-9_-]/g, '');
   const id = (name: string): string => `nv-${uid}-${name}`;
   const ref = (name: string): string => `url(#${id(name)})`;
+  const frame = { viewBox: '0 0 640 360', preserveAspectRatio: 'xMidYMid slice', 'aria-hidden': true } as const;
 
   return (
-    <svg
+    <div
       className="vista vista--nazare"
-      viewBox="0 0 640 360"
-      preserveAspectRatio="xMidYMid slice"
       role="img"
-      aria-label="A giant emerald wave breaking at Nazaré beside the red-striped lighthouse on the cliff"
+      aria-label="A canyon wave towering over the fort and the red lighthouse at Nazaré, with one surfer on its face"
       data-live={live ? '' : undefined}
     >
-      <defs>
-        <linearGradient id={id('sky')} x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0" stopColor="#0a1f33" />
-          <stop offset="0.42" stopColor="#1b4759" />
-          <stop offset="0.78" stopColor="#6fb3a6" />
-          <stop offset="1" stopColor="#e4f1dc" />
-        </linearGradient>
-        <radialGradient id={id('sun')} cx="150" cy="44" r="300" gradientUnits="userSpaceOnUse">
-          <stop offset="0" stopColor="#fff7dc" stopOpacity="0.9" />
-          <stop offset="0.3" stopColor="#d9f7e6" stopOpacity="0.42" />
-          <stop offset="1" stopColor="#d9f7e6" stopOpacity="0" />
-        </radialGradient>
-        <linearGradient id={id('sea')} x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0" stopColor="#3f8f8d" />
-          <stop offset="1" stopColor="#0f4a58" />
-        </linearGradient>
-        <linearGradient
-          id={id('wave')}
-          x1="0"
-          y1="52"
-          x2="0"
-          y2="360"
-          gradientUnits="userSpaceOnUse"
-        >
-          <stop offset="0" stopColor="#d2fdf1" />
-          <stop offset="0.07" stopColor="#84ecd5" />
-          <stop offset="0.17" stopColor="#2fceb1" />
-          <stop offset="0.36" stopColor="#17a593" />
-          <stop offset="0.57" stopColor="#0d7a76" />
-          <stop offset="0.8" stopColor="#0a5160" />
-          <stop offset="1" stopColor="#062c41" />
-        </linearGradient>
-        <radialGradient id={id('backlight')} cx="300" cy="120" r="190" gradientUnits="userSpaceOnUse">
-          <stop offset="0" stopColor="#c8ffec" stopOpacity="0.6" />
-          <stop offset="1" stopColor="#c8ffec" stopOpacity="0" />
-        </radialGradient>
-        <radialGradient id={id('hollow')} cx="250" cy="262" r="200" gradientUnits="userSpaceOnUse">
-          <stop offset="0" stopColor="#042a38" stopOpacity="0.62" />
-          <stop offset="1" stopColor="#042a38" stopOpacity="0" />
-        </radialGradient>
-        <linearGradient id={id('tube')} x1="290" y1="80" x2="120" y2="250" gradientUnits="userSpaceOnUse">
-          <stop offset="0" stopColor="#12827a" />
-          <stop offset="0.45" stopColor="#07525a" />
-          <stop offset="1" stopColor="#032832" />
-        </linearGradient>
-        <linearGradient id={id('curtain')} x1="200" y1="56" x2="60" y2="270" gradientUnits="userSpaceOnUse">
-          <stop offset="0" stopColor="#ffffff" />
-          <stop offset="0.3" stopColor="#e9fff8" />
-          <stop offset="0.68" stopColor="#a5eedc" />
-          <stop offset="1" stopColor="#e8fbf5" />
-        </linearGradient>
-        <radialGradient id={id('puff')} cx="0.42" cy="0.36" r="0.62">
-          <stop offset="0" stopColor="#ffffff" />
-          <stop offset="0.72" stopColor="#f3fcf9" />
-          <stop offset="1" stopColor="#d3f0ea" />
-        </radialGradient>
-        <radialGradient id={id('haze')} cx="0.5" cy="0.5" r="0.5">
-          <stop offset="0" stopColor="#ffffff" stopOpacity="0.6" />
-          <stop offset="1" stopColor="#ffffff" stopOpacity="0" />
-        </radialGradient>
-        <linearGradient id={id('cliff')} x1="440" y1="0" x2="650" y2="0" gradientUnits="userSpaceOnUse">
-          <stop offset="0" stopColor="#333d4c" />
-          <stop offset="0.35" stopColor="#1a2230" />
-          <stop offset="1" stopColor="#0b111b" />
-        </linearGradient>
-        <linearGradient id={id('fort')} x1="548" y1="0" x2="650" y2="0" gradientUnits="userSpaceOnUse">
-          <stop offset="0" stopColor="#e2cfa3" />
-          <stop offset="1" stopColor="#8d7a5c" />
-        </linearGradient>
-        <linearGradient id={id('beam')} x1="572" y1="0" x2="320" y2="0" gradientUnits="userSpaceOnUse">
-          <stop offset="0" stopColor="#fff0b8" stopOpacity="0.85" />
-          <stop offset="1" stopColor="#fff0b8" stopOpacity="0" />
-        </linearGradient>
-        <linearGradient id={id('fore')} x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0" stopColor="#062c41" stopOpacity="0" />
-          <stop offset="1" stopColor="#051f30" stopOpacity="0.85" />
-        </linearGradient>
-        <clipPath id={id('body')}>
-          <path d={WAVE_BODY} />
-        </clipPath>
-      </defs>
+      <svg {...frame} className="vista-layer">
+        <defs>
+          <linearGradient id={id('sky')} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0" stopColor="#0d182a" />
+            <stop offset="0.18" stopColor="#23324c" />
+            <stop offset="0.32" stopColor="#5b5268" />
+            <stop offset="0.43" stopColor="#a8705f" />
+            <stop offset="0.56" stopColor="#e7a56c" />
+          </linearGradient>
+          <linearGradient id={id('clouds')} x1="0" y1="0" x2="0" y2="220" gradientUnits="userSpaceOnUse">
+            <stop offset="0" stopColor="#0b1424" stopOpacity="0.9" />
+            <stop offset="0.24" stopColor="#4a4153" stopOpacity="0.9" />
+            <stop offset="0.42" stopColor="#d08a62" stopOpacity="0.85" />
+            <stop offset="0.7" stopColor="#ffd6a0" stopOpacity="0.7" />
+            <stop offset="1" stopColor="#ffd6a0" stopOpacity="0" />
+          </linearGradient>
+          <radialGradient id={id('sun')} cx={SUN[0]} cy={SUN[1]} r="260" gradientUnits="userSpaceOnUse">
+            <stop offset="0" stopColor="#fff6dc" />
+            <stop offset="0.16" stopColor="#ffdf9f" stopOpacity="0.92" />
+            <stop offset="0.46" stopColor="#f3a566" stopOpacity="0.46" />
+            <stop offset="1" stopColor="#c86f55" stopOpacity="0" />
+          </radialGradient>
+          <radialGradient id={id('ray')} cx={SUN[0]} cy={SUN[1]} r="250" gradientUnits="userSpaceOnUse">
+            <stop offset="0" stopColor="#ffe9bd" stopOpacity="0.36" />
+            <stop offset="1" stopColor="#ffd9a0" stopOpacity="0" />
+          </radialGradient>
+          <linearGradient id={id('wall')} x1="300" y1="86" x2="262" y2="330" gradientUnits="userSpaceOnUse">
+            <stop offset="0" stopColor="#3b8f8c" />
+            <stop offset="0.1" stopColor="#21646f" />
+            <stop offset="0.26" stopColor="#183f59" />
+            <stop offset="0.5" stopColor="#122a47" />
+            <stop offset="0.76" stopColor="#0d1f38" />
+            <stop offset="1" stopColor="#142c44" />
+          </linearGradient>
+          <linearGradient id={id('next')} x1="0" y1="134" x2="0" y2="206" gradientUnits="userSpaceOnUse">
+            <stop offset="0" stopColor="#a98d80" />
+            <stop offset="0.18" stopColor="#66717f" />
+            <stop offset="1" stopColor="#2f4a63" />
+          </linearGradient>
+          {/* Where the sun gets through: brightest just right of the lip, gone by the shoulder. */}
+          <radialGradient id={id('glass')} cx="292" cy="96" r="190" gradientUnits="userSpaceOnUse">
+            <stop offset="0" stopColor="#d8ffe2" />
+            <stop offset="0.2" stopColor="#86ecc4" stopOpacity="0.92" />
+            <stop offset="0.5" stopColor="#3aa99a" stopOpacity="0.55" />
+            <stop offset="1" stopColor="#1f6f79" stopOpacity="0" />
+          </radialGradient>
+          <linearGradient id={id('thread')} x1="0" y1="90" x2="0" y2="290" gradientUnits="userSpaceOnUse">
+            <stop offset="0" stopColor="#dcfff0" stopOpacity="0.85" />
+            <stop offset="0.3" stopColor="#8fd8d0" stopOpacity="0.42" />
+            <stop offset="1" stopColor="#7fa3c4" stopOpacity="0.1" />
+          </linearGradient>
+          <linearGradient id={id('curtain')} x1="236" y1="90" x2="150" y2="214" gradientUnits="userSpaceOnUse">
+            <stop offset="0" stopColor="#bdf5d6" />
+            <stop offset="0.16" stopColor="#5fbfae" />
+            <stop offset="0.42" stopColor="#2c7480" />
+            <stop offset="0.72" stopColor="#5d8597" />
+            <stop offset="1" stopColor="#cdd9e2" />
+          </linearGradient>
+          <linearGradient id={id('falling')} x1="230" y1="90" x2="160" y2="210" gradientUnits="userSpaceOnUse">
+            <stop offset="0" stopColor="#f2fff2" stopOpacity="0.5" />
+            <stop offset="0.5" stopColor="#174f5e" stopOpacity="0.5" />
+            <stop offset="1" stopColor="#f3f8fb" stopOpacity="0.8" />
+          </linearGradient>
+          <linearGradient id={id('cascade')} x1="110" y1="88" x2="70" y2="280" gradientUnits="userSpaceOnUse">
+            <stop offset="0" stopColor="#fff0d6" />
+            <stop offset="0.24" stopColor="#d9dfe3" />
+            <stop offset="0.62" stopColor="#8fa3b8" />
+            <stop offset="1" stopColor="#5f7894" />
+          </linearGradient>
+          <radialGradient id={id('veil')}>
+            <stop offset="0" stopColor="#dfe7ec" stopOpacity="0.62" />
+            <stop offset="0.5" stopColor="#cfdae3" stopOpacity="0.26" />
+            <stop offset="1" stopColor="#c3d0dc" stopOpacity="0" />
+          </radialGradient>
+          <radialGradient id={id('puff')} cx="0.66" cy="0.24" r="0.8">
+            <stop offset="0" stopColor="#fdf1e0" />
+            <stop offset="0.26" stopColor="#ccd6de" />
+            <stop offset="0.62" stopColor="#7990aa" />
+            <stop offset="1" stopColor="#46607f" stopOpacity="0.1" />
+          </radialGradient>
+          <linearGradient id={id('plume')} x1="0" y1="44" x2="0" y2="112" gradientUnits="userSpaceOnUse">
+            <stop offset="0" stopColor="#ffdfb4" stopOpacity="0" />
+            <stop offset="0.5" stopColor="#ffe9c9" stopOpacity="0.6" />
+            <stop offset="1" stopColor="#fff8ec" />
+          </linearGradient>
+          <linearGradient id={id('front')} x1="0" y1="284" x2="0" y2="360" gradientUnits="userSpaceOnUse">
+            <stop offset="0" stopColor="#1d3a55" stopOpacity="0" />
+            <stop offset="0.3" stopColor="#142c45" stopOpacity="0.9" />
+            <stop offset="1" stopColor="#081728" />
+          </linearGradient>
+          <linearGradient id={id('rock')} x1="400" y1="214" x2="560" y2="330" gradientUnits="userSpaceOnUse">
+            <stop offset="0" stopColor="#6a5346" />
+            <stop offset="0.3" stopColor="#332c30" />
+            <stop offset="1" stopColor="#12131b" />
+          </linearGradient>
+          <linearGradient id={id('stone')} x1="482" y1="0" x2="640" y2="0" gradientUnits="userSpaceOnUse">
+            <stop offset="0" stopColor="#8a6f58" />
+            <stop offset="0.24" stopColor="#5d4e45" />
+            <stop offset="0.27" stopColor="#3b3536" />
+            <stop offset="1" stopColor="#1f1f26" />
+          </linearGradient>
+          <linearGradient id={id('tower')} x1="536" y1="0" x2="558" y2="0" gradientUnits="userSpaceOnUse">
+            <stop offset="0" stopColor="#b8452f" />
+            <stop offset="0.28" stopColor="#84261c" />
+            <stop offset="1" stopColor="#35100d" />
+          </linearGradient>
+          <linearGradient id={id('grade')} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0" stopColor="#060d18" stopOpacity="0.5" />
+            <stop offset="0.3" stopColor="#060d18" stopOpacity="0" />
+            <stop offset="0.74" stopColor="#060d18" stopOpacity="0" />
+            <stop offset="1" stopColor="#060d18" stopOpacity="0.6" />
+          </linearGradient>
+          <clipPath id={id('rockClip')}>
+            <path d={shape(ROCK)} />
+          </clipPath>
+          <clipPath id={id('wallClip')}>
+            <path d={WALL_D} />
+          </clipPath>
 
-      {/* sky, veiled sun, horizon */}
-      <rect width="640" height="360" fill={ref('sky')} />
-      <rect width="640" height="360" fill={ref('sun')} />
-      <rect x="0" y="214" width="640" height="70" fill={ref('sea')} />
-      <rect x="0" y="213.4" width="640" height="1.2" fill="#f4fff6" opacity="0.6" />
+          <filter id={id('blur3')} x="-20%" y="-60%" width="140%" height="220%">
+            <feGaussianBlur stdDeviation="3" />
+          </filter>
+          <filter id={id('blur9')} x="-20%" y="-60%" width="140%" height="220%">
+            <feGaussianBlur stdDeviation="9" />
+          </filter>
+          {/* Long torn cloud. */}
+          <filter id={id('cloud')} x="0" y="0" width="640" height="220" filterUnits="userSpaceOnUse" colorInterpolationFilters="sRGB">
+            <feTurbulence type="fractalNoise" baseFrequency="0.0055 0.03" numOctaves="3" seed="11" />
+            <feColorMatrix values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  3.4 0 0 0 -1.62" result="n" />
+            <feComposite in="SourceGraphic" in2="n" operator="in" />
+          </filter>
+          {/* Whitewater coming down: noise combed downhill, lit across its folds, ragged at the edges. */}
+          <filter id={id('sheet')} x="-40" y="50" width="280" height="260" filterUnits="userSpaceOnUse" colorInterpolationFilters="sRGB">
+            <feTurbulence type="fractalNoise" baseFrequency="0.044 0.013" numOctaves="4" seed="14" />
+            <feColorMatrix values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  1 0 0 0 0" />
+            <feGaussianBlur stdDeviation="0.7" result="n" />
+            <feGaussianBlur in="SourceGraphic" stdDeviation="9" result="soft" />
+            <feComposite in="soft" in2="n" operator="arithmetic" k1="0" k2="1.6" k3="2.2" k4="-1.45" result="mass" />
+            <feComposite in="soft" in2="mass" operator="in" result="mask" />
+            <feDiffuseLighting in="n" surfaceScale="13" diffuseConstant="1.2" lightingColor="#ffffff">
+              <feDistantLight azimuth="330" elevation="52" />
+            </feDiffuseLighting>
+            <feColorMatrix values="0.6 0 0 0 0.42  0 0.5 0 0 0.52  0 0 0.4 0 0.62  0 0 0 1 0" result="lit" />
+            <feBlend in="lit" in2="SourceGraphic" mode="multiply" result="shaded" />
+            <feComposite in="shaded" in2="mask" operator="in" />
+          </filter>
+          {/* The boil: soft puffs torn into froth. */}
+          <filter id={id('boil')} x="-60" y="70" width="380" height="270" filterUnits="userSpaceOnUse" colorInterpolationFilters="sRGB">
+            <feTurbulence type="fractalNoise" baseFrequency="0.05 0.056" numOctaves="4" seed="6" result="n" />
+            <feDisplacementMap in="SourceGraphic" in2="n" scale="32" xChannelSelector="R" yChannelSelector="G" />
+            <feGaussianBlur stdDeviation="0.7" result="torn" />
+            <feTurbulence type="fractalNoise" baseFrequency="0.11 0.12" numOctaves="3" seed="21" />
+            <feColorMatrix values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  1 0 0 0 0" />
+            <feDiffuseLighting surfaceScale="4" diffuseConstant="1.25" lightingColor="#ffffff">
+              <feDistantLight azimuth="305" elevation="52" />
+            </feDiffuseLighting>
+            <feColorMatrix values="0.36 0 0 0 0.66  0 0.32 0 0 0.7  0 0 0.26 0 0.76  0 0 0 1 0" result="froth" />
+            <feBlend in="froth" in2="torn" mode="multiply" />
+            <feComposite in2="torn" operator="in" />
+          </filter>
+          {/* Spindrift: noise combed along the wind, thinning as it goes. */}
+          <filter id={id('drift')} x="-20" y="20" width="560" height="180" filterUnits="userSpaceOnUse" colorInterpolationFilters="sRGB">
+            <feTurbulence type="fractalNoise" baseFrequency="0.011 0.07" numOctaves="4" seed="23" />
+            <feColorMatrix values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  3.4 0 0 0 -1.2" result="n" />
+            <feGaussianBlur in="SourceGraphic" stdDeviation="5" result="soft" />
+            <feComposite in="soft" in2="n" operator="in" />
+          </filter>
+          {/* Wind texture on the wall. */}
+          <filter id={id('chop')} x="150" y="80" width="500" height="230" filterUnits="userSpaceOnUse" colorInterpolationFilters="sRGB">
+            <feTurbulence type="fractalNoise" baseFrequency="0.02 0.085" numOctaves="4" seed="7" />
+            <feColorMatrix values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  1.4 0 0 0 -0.2" />
+            <feDiffuseLighting surfaceScale="4" diffuseConstant="1" lightingColor="#ffffff">
+              <feDistantLight azimuth="282" elevation="40" />
+            </feDiffuseLighting>
+            <feColorMatrix values="0.5 0 0 0 0.17  0 0.5 0 0 0.17  0 0 0.5 0 0.17  0 0 0 1 0" result="lit" />
+            <feComposite in="lit" in2="SourceGraphic" operator="in" />
+          </filter>
+          {/* The web foam leaves behind: the creases of the noise, drawn thin. */}
+          <filter id={id('lace')} x="-20" y="190" width="680" height="180" filterUnits="userSpaceOnUse" colorInterpolationFilters="sRGB">
+            <feTurbulence type="turbulence" baseFrequency="0.014 0.062" numOctaves="3" seed="31" />
+            <feColorMatrix values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  -8 0 0 0 1.3" result="web" />
+            <feTurbulence type="fractalNoise" baseFrequency="0.008 0.02" numOctaves="2" seed="5" />
+            <feColorMatrix values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  6 0 0 0 -2.4" result="patch" />
+            <feComposite in="web" in2="patch" operator="in" result="n" />
+            <feComposite in="SourceGraphic" in2="n" operator="in" />
+          </filter>
+          <filter id={id('grain')} x="370" y="180" width="290" height="190" filterUnits="userSpaceOnUse" colorInterpolationFilters="sRGB">
+            <feTurbulence type="fractalNoise" baseFrequency="0.05 0.085" numOctaves="4" seed="3" />
+            <feColorMatrix values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  1.5 0 0 0 -0.25" />
+            <feDiffuseLighting surfaceScale="7" diffuseConstant="1.3" lightingColor="#ffffff">
+              <feDistantLight azimuth="215" elevation="44" />
+            </feDiffuseLighting>
+            <feColorMatrix values="0.7 0 0 0 0.3  0 0.66 0 0 0.34  0 0 0.6 0 0.4  0 0 0 1 0" result="lit" />
+            <feBlend in="lit" in2="SourceGraphic" mode="multiply" result="shaded" />
+            <feComposite in="shaded" in2="SourceGraphic" operator="in" />
+          </filter>
+        </defs>
 
-      {/* spindrift blown back off the crest */}
-      <ellipse
-        className="vista__mist"
-        cx="160"
-        cy="54"
-        rx="250"
-        ry="56"
-        fill={ref('haze')}
-      />
-
-      {/* the wave */}
-      <g className="vista__swell">
-        <path d={WAVE_BODY} fill={ref('wave')} />
-        <g clipPath={ref('body')}>
-          <rect x="100" y="40" width="420" height="300" fill={ref('backlight')} />
-          <rect x="40" y="60" width="440" height="300" fill={ref('hollow')} />
-          {/* water drawing up the face */}
-          <g fill="none" stroke="#ffffff" strokeWidth="1.6" strokeLinecap="round" opacity="0.24">
-            {FLOW_LINES.map((d, i) => (
-              <path
-                key={d}
-                className="vista__flow"
-                style={{ animationDelay: `${-i * 0.37}s` }}
-                d={d}
-              />
-            ))}
-          </g>
+        <rect width="640" height="360" fill={ref('sky')} />
+        <rect width="640" height="360" fill={ref('sun')} />
+        <g filter={ref('cloud')}>
+          <rect width="640" height="220" fill={ref('clouds')} />
         </g>
-
-        {/* inside the barrel */}
-        <path d={TUBE} fill={ref('tube')} />
-        <path
-          d="M280 170C250 226 170 252 100 238"
-          fill="none"
-          stroke="#5fe0c5"
-          strokeWidth="1.4"
-          opacity="0.45"
-        />
-
-        {/* the falling lip */}
-        <path d={CURTAIN} fill={ref('curtain')} />
-        <g fill="none" stroke="#22c4a8" strokeWidth="2" strokeLinecap="round" opacity="0.3">
-          {CURTAIN_LINES.map((d) => (
+        <g fill={ref('ray')} filter={ref('blur3')}>
+          {RAYS.map((d) => (
             <path key={d} d={d} />
           ))}
         </g>
+        <path d={NEXT_D} fill={ref('next')} />
+
+        {/* spray standing behind the crest */}
         <path
-          d={`M276 76${LIP_EDGE}`}
-          fill="none"
-          stroke="#ffffff"
-          strokeWidth="4.5"
-          strokeLinecap="round"
+          d={`${through(CREST.map(([x, y]) => [x - 34, y - 42 + Math.max(0, x - 240) * 0.12] as const))}${through([...CREST].reverse().map(([x, y]) => [x, y + 12] as const), true)}Z`}
+          fill={ref('plume')}
+          filter={ref('drift')}
         />
 
-        {/* unbroken shoulder catching the light */}
-        <path
-          d={`M276 76${SHOULDER}`}
-          fill="none"
-          stroke="#f2fff9"
-          strokeWidth="2.6"
-          strokeLinecap="round"
-          opacity="0.82"
-        />
-        <path d={CREST} fill="none" stroke="#ffffff" strokeWidth="6" strokeLinecap="round" />
-
-        {/* feathering spray */}
-        <g fill="#ffffff">
-          {SPRAY.map(([x, y, r], i) => (
-            <g key={x} transform={`translate(${x} ${y}) rotate(-28)`}>
-              <ellipse
-                className="vista__spray"
-                style={{ animationDelay: `${-(i * 0.43) % 2.8}s` }}
-                rx={r}
-                ry={r * 0.34}
-                opacity="0.8"
-              />
-            </g>
+        <g clipPath={ref('wallClip')}>
+          <path d={WALL_D} fill={ref('wall')} />
+          <path d={WALL_D} fill="#ffffff" filter={ref('chop')} style={{ mixBlendMode: 'overlay' }} opacity="0.55" />
+          <path d={CREST_D} fill="none" stroke={ref('glass')} strokeWidth="80" filter={ref('blur9')} opacity="0.75" />
+          <path d={CREST_D} fill="none" stroke={ref('glass')} strokeWidth="24" filter={ref('blur3')} opacity="0.95" />
+          <path d={HOLLOW_D} fill="#04111f" filter={ref('blur9')} opacity="0.95" />
+          <g fill="none" stroke={ref('thread')} strokeLinecap="round">
+            <path d={THREADS[0]} strokeWidth="0.4" opacity="0.6" />
+            <path d={THREADS[1]} strokeWidth="0.8" opacity="0.38" />
+            <path d={THREADS[2]} strokeWidth="1.8" opacity="0.22" />
+          </g>
+        </g>
+        <path d={through(CREST.filter(([x]) => x > 120))} fill="none" stroke="#fff3da" strokeWidth="0.9" opacity="0.8" />
+        <g clipPath={ref('wallClip')}>
+          <path d={CURTAIN_D} fill={ref('curtain')} />
+          <path d={FALLING} fill="none" stroke={ref('falling')} strokeWidth="1.1" strokeLinecap="round" />
+          <path d={through(LIP.slice(1).map(([x, y]) => [x - 10, y - 4] as const))} fill="none" stroke="#0c3a4a" strokeWidth="8" filter={ref('blur3')} opacity="0.42" />
+          <path d={through(CREST.filter(([x]) => x > 100 && x < 300).map(([x, y]) => [x, y + 5] as const))} fill="none" stroke="#f3ffe9" strokeWidth="5" filter={ref('blur3')} opacity="0.6" />
+        </g>
+        <path d={through(LIP)} fill="none" stroke="#eafff0" strokeWidth="1.2" strokeLinecap="round" opacity="0.9" />
+        <path d={LIP_BEADS} fill="none" stroke="#f6fff6" strokeWidth="0.9" strokeLinecap="round" opacity="0.75" />
+        <path d={CASCADE_D} fill={ref('cascade')} filter={ref('sheet')} />
+        <g filter={ref('boil')}>
+          {BOIL.map(({ x, y, rx, ry }) => (
+            <ellipse key={`${x}`} cx={x.toFixed(1)} cy={y.toFixed(1)} rx={rx.toFixed(1)} ry={ry.toFixed(1)} fill={ref('puff')} />
           ))}
         </g>
 
-        {/* surfer and wake */}
-        <g transform="translate(336 228)">
+        <g fill={ref('veil')}>
+          <ellipse cx="136" cy="214" rx="56" ry="36" opacity="0.8" />
+          <ellipse cx="118" cy="110" rx="52" ry="26" opacity="0.8" />
+          <ellipse cx="190" cy="296" rx="150" ry="20" />
+          <ellipse cx="40" cy="250" rx="140" ry="44" opacity="0.5" />
+        </g>
+        <rect y="280" width="640" height="80" fill={ref('front')} />
+        <rect x="-20" y="286" width="680" height="80" fill="#d5e0ea" filter={ref('lace')} opacity="0.5" />
+
+        <g filter={ref('grain')}>
+          <path d={shape(ROCK)} fill={ref('rock')} />
+          <path d={shape(FORT_LIT)} fill={ref('stone')} />
+          <path d={shape(FORT_SHADE)} fill="#34302f" />
+          <path d={SCRUB} fill="#1b1d1a" />
+        </g>
+        {/* last light along the seaward edge */}
+        <g clipPath={ref('rockClip')} fill="none" stroke="#e8a873">
+          <path d={through(ROCK.slice(1, 12))} strokeWidth="34" filter={ref('blur9')} opacity="0.34" />
+          <path d={through(ROCK.slice(1, 12))} strokeWidth="7" filter={ref('blur3')} opacity="0.4" />
+        </g>
+        <path d="M489 197L536 194L660 198.6" fill="none" stroke="#12100f" strokeWidth="1.1" opacity="0.75" />
+        <path d="M490 191.4L536 187.8L660 192.4" fill="none" stroke="#d9a97a" strokeWidth="0.8" opacity="0.7" />
+        <path d="M470 216.4L486 215.8" fill="none" stroke="#e0ab77" strokeWidth="0.9" opacity="0.6" />
+        <g fill="#0d0c10">
+          <path d="M503 209.6h3v7h-3zM519 208.6h3v7h-3z" opacity="0.8" />
+        </g>
+        <g fill="#ffcf83">
+          <path d="M578 206.6h3v5h-3zM594 207.2h3v5h-3z" />
+          <path d="M611 213.6a3.2 3.2 0 0 1 6.4 0V228h-6.4z" opacity="0.85" />
+        </g>
+        {/* the Farol: a squat oxblood drum on a stone foot, iron gallery, glazed lantern, red cap */}
+        <path d="M534 189.6L535 184.6H559L560 190.6Z" fill="#6d6257" />
+        <path d="M537.6 184.6C538 176 538.6 170 538.8 163.4H555.2C555.4 170 556 176 556.4 184.6Z" fill={ref('tower')} />
+        <path d="M537.9 179.6H556.2M538.4 173.9H555.8M538.7 168.4H555.4" stroke="#4d150f" strokeWidth="0.5" opacity="0.7" />
+        <rect x="543" y="171.4" width="1.5" height="4.2" fill="#160d0c" />
+        <path d="M535.4 162.2H558.6L557.4 164.6H536.6Z" fill="#17181d" />
+        <path d="M535.6 162.4V158.2M539 162.4V158.2M542.4 162.4V158.2M551.6 162.4V158.2M555 162.4V158.2M558.4 162.4V158.2M535.4 158.2H558.6M535.4 160.2H558.6" stroke="#1d1e24" strokeWidth="0.55" />
+        <rect x="540.6" y="159.2" width="12.8" height="3" fill="#6a1f17" />
+        <rect x="541" y="151" width="12" height="8.3" fill="#ffe7ae" />
+        <path d="M541 151V159.3M544 151V159.3M547 151V159.3M550 151V159.3M553 151V159.3M541 155.2H553" stroke="#23222a" strokeWidth="0.6" />
+        <path d="M539.2 151.2C540 148 543.4 145.4 546.2 144.8H547.8C550.6 145.4 554 148 554.8 151.2Z" fill={ref('tower')} />
+        <path d="M547 145V137.4M544.6 140.4H549.4" stroke="#1d1e24" strokeWidth="0.8" />
+        <path d={CROWD} fill="none" stroke="#0a0b10" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+        <rect width="640" height="360" fill={ref('grade')} />
+      </svg>
+
+      <svg {...frame} className="vista-layer">
+        <defs>
+          <linearGradient id={id('beam')} x1={LAMP[0]} y1="0" x2="180" y2="0" gradientUnits="userSpaceOnUse">
+            <stop offset="0" stopColor="#ffe9b0" stopOpacity="0.8" />
+            <stop offset="0.3" stopColor="#ffe3a2" stopOpacity="0.3" />
+            <stop offset="1" stopColor="#ffe3a2" stopOpacity="0" />
+          </linearGradient>
+          <linearGradient id={id('wake')} x1="0" y1="2" x2="0" y2="-58" gradientUnits="userSpaceOnUse">
+            <stop offset="0" stopColor="#ffffff" />
+            <stop offset="1" stopColor="#ffffff" stopOpacity="0" />
+          </linearGradient>
+          <radialGradient id={id('halo')} cx={LAMP[0]} cy={LAMP[1]} r="26" gradientUnits="userSpaceOnUse">
+            <stop offset="0" stopColor="#fff6d8" />
+            <stop offset="0.2" stopColor="#ffe2a0" stopOpacity="0.7" />
+            <stop offset="1" stopColor="#ffcf7a" stopOpacity="0" />
+          </radialGradient>
+          <radialGradient id={id('wisp')} cx="0.6" cy="0.5" r="0.5">
+            <stop offset="0" stopColor="#fff1d8" stopOpacity="0.6" />
+            <stop offset="1" stopColor="#fff1d8" stopOpacity="0" />
+          </radialGradient>
+          <radialGradient id={id('mist')} cx="0.5" cy="0.5" r="0.5">
+            <stop offset="0" stopColor="#dfe6ee" stopOpacity="0.5" />
+            <stop offset="1" stopColor="#dfe6ee" stopOpacity="0" />
+          </radialGradient>
+        </defs>
+        {WISPS.map(({ x, y, rx, ry, turn, delay }) => (
+          <g key={x} transform={`translate(${x.toFixed(1)} ${y.toFixed(1)}) rotate(${turn.toFixed(0)})`}>
+            <ellipse className="vista__spray" style={{ animationDelay: `${delay.toFixed(2)}s` }} rx={rx} ry={ry} fill={ref('wisp')} />
+          </g>
+        ))}
+        <ellipse className="vista__mist" cx="150" cy="288" rx="210" ry="34" fill={ref('mist')} />
+        <ellipse className="vista__mist" style={{ animationDelay: '-7s' }} cx="90" cy="120" rx="170" ry="30" fill={ref('mist')} />
+
+        {/* the surfer, for scale */}
+        <g transform="translate(336 214)">
           <g className="vista__surfer">
-            <path
-              d="M0 0C-18-22-34-46-42-80"
-              fill="none"
-              stroke="#ffffff"
-              strokeWidth="7"
-              strokeLinecap="round"
-              opacity="0.16"
-            />
-            <path
-              d="M0 0C-18-22-34-46-42-80"
-              fill="none"
-              stroke="#ffffff"
-              strokeWidth="2.2"
-              strokeLinecap="round"
-              opacity="0.9"
-            />
-            <ellipse rx="9" ry="1.9" fill="#ffffff" transform="rotate(28)" />
-            <g stroke="#08141f" strokeWidth="2.4" strokeLinecap="round" fill="none">
-              <path d="M-2 -1L1 -6.5L5 -10" />
-              <path d="M1 -6.5L-4.5 -9" />
-              <path d="M5 -10L9.5 -7.5" />
+            <path d="M-1 1C-14-10-27-30-35-58" fill="none" stroke={ref('wake')} strokeWidth="3.4" strokeLinecap="round" opacity="0.4" />
+            <path d="M-1 1C-13-9-25-29-32-54" fill="none" stroke={ref('wake')} strokeWidth="1.2" strokeLinecap="round" />
+            <path d="M-6 1.4C-9-1-13-1.6-17-4.2C-14.4 0.6-10 3-5 3.2Z" fill="#f4fbff" opacity="0.8" />
+            <path d="M-7-2L7.4 3.4" stroke="#fff0d8" strokeWidth="1.5" strokeLinecap="round" />
+            <g fill="none" stroke="#060a11" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M-3.6-1.2L-4.4-4.6L-1.2-6.4M3.4 1.4L4.6-2.6L-0.6-5.8" strokeWidth="2.1" />
+              <path d="M-0.9-6L2.6-10.2" strokeWidth="3" />
+              <path d="M2.2-10L-2.2-11.8L-4.6-10M2.8-9.8L6.6-7.8L9.4-8.8" strokeWidth="1.4" />
             </g>
-            <circle cx="6" cy="-12.6" r="2" fill="#08141f" />
+            <circle cx="4.4" cy="-12.5" r="1.7" fill="#b63d2a" />
+            <path d="M-1.6-7.6L1.8-11.4" stroke="#e8b27c" strokeWidth="0.5" strokeLinecap="round" opacity="0.8" />
           </g>
         </g>
-      </g>
 
-      {/* whitewater detonating behind the barrel */}
-      <ellipse cx="50" cy="300" rx="150" ry="34" fill="#0a5160" opacity="0.45" />
-      <g fill={ref('puff')}>
-        {WHITEWATER.map(([x, y, r], i) => (
-          <circle
-            key={`${x}-${y}`}
-            className="vista__foam"
-            style={{ animationDelay: `${-(i * 0.55) % 3.4}s` }}
-            cx={x}
-            cy={y}
-            r={r}
-          />
-        ))}
-      </g>
-      <ellipse cx="60" cy="236" rx="150" ry="70" fill={ref('haze')} opacity="0.55" />
-      <g fill="#ffffff">
-        {DROPLETS.map(([x, y, r], i) => (
-          <circle
-            key={`${x}-${y}`}
-            className="vista__glint"
-            style={{ animationDelay: `${-(i * 0.61) % 3.2}s` }}
-            cx={x}
-            cy={y}
-            r={r}
-          />
-        ))}
-      </g>
-      <path
-        d="M130 296C210 306 300 300 380 308C440 313 520 304 600 298"
-        fill="none"
-        stroke="#ffffff"
-        strokeWidth="2.4"
-        strokeLinecap="round"
-        strokeDasharray="42 16 12 22"
-        opacity="0.34"
-      />
-
-      {/* jet-ski waiting in the channel */}
-      <g transform="translate(520 287)">
-        <g className="vista__boat">
-          <path d="M-9 0q-16 2.5-34 7" fill="none" stroke="#ffffff" strokeWidth="1.8" strokeLinecap="round" opacity="0.7" />
-          <path d="M-9 0.5H7.5L11-3L-1-4.4L-8-2.6Z" fill="#e4472f" />
-          <path d="M-1-4.4L1-8.6" stroke="#08141f" strokeWidth="2.2" strokeLinecap="round" />
-          <circle cx="1.6" cy="-10.6" r="1.7" fill="#08141f" />
+        <g className="vista__beam" style={{ transformOrigin: `${LAMP[0]}px ${LAMP[1]}px` }}>
+ {[62, 48, 35, 23, 12].map((spread) => (
+            <path key={spread} d={`M${LAMP[0]} ${LAMP[1]}L150 ${134 - spread}V${134 + spread}Z`} fill={ref('beam')} opacity="0.3" />
+          ))}
         </g>
-      </g>
-
-      {/* basalt headland */}
-      <path
-        d="M650 360V152L620 148L596 150L566 148L540 152L524 160L514 178L508 204L500 230L488 256L476 280L462 300L448 318L436 360Z"
-        fill={ref('cliff')}
-      />
-      <g fill="none" stroke="#56647a" strokeWidth="1.2" strokeLinejoin="round" opacity="0.55">
-        <path d="M514 186L542 180L582 187L650 181" />
-        <path d="M503 228L532 221L572 229L622 223L650 227" />
-        <path d="M486 268L522 260L562 270L612 264L650 269" />
-        <path d="M466 306L506 298L552 309L604 302L650 306" />
-        <path d="M534 160L528 204L536 248L526 300M588 152L594 206L584 262L592 330" opacity="0.7" />
-      </g>
-      <path
-        d="M524 160L540 152L566 148L596 150L620 148L650 152"
-        fill="none"
-        stroke="#c2a878"
-        strokeWidth="1.6"
-        opacity="0.75"
-      />
-      {/* surge at the foot of the cliff */}
-      <g fill="#ffffff" opacity="0.8">
-        <ellipse className="vista__foam" cx="456" cy="318" rx="20" ry="5" />
-        <ellipse className="vista__foam" style={{ animationDelay: '-1.4s' }} cx="478" cy="290" rx="12" ry="3.4" />
-      </g>
-
-      {/* Forte de São Miguel Arcanjo + the Farol */}
-      <path d="M546 151L549 131H650V151Z" fill={ref('fort')} />
-      <g fill={ref('fort')}>
-        {[550, 560, 570, 580, 590, 600, 610, 620, 630, 640].map((x) => (
-          <rect key={x} x={x} y="127.6" width="5.4" height="3.6" />
-        ))}
-      </g>
-      <rect x="546" y="141" width="104" height="1" fill="#6f5f45" opacity="0.6" />
-      <g fill="#10151f">
-        {CROWD_XS.map((x) => (
-          <g key={x}>
-            <rect x={x - 0.8} y="123.4" width="1.6" height="4.4" rx="0.6" />
-            <circle cx={x} cy="122.4" r="1.05" />
-          </g>
-        ))}
-      </g>
-      <g transform="translate(572 128) scale(1.5) translate(-572 -128)">
-        <rect x="567" y="104" width="10" height="24" fill="#f6f1e6" />
-        <rect x="567" y="108" width="10" height="5" fill="#d43a2c" />
-        <rect x="567" y="118.6" width="10" height="5" fill="#d43a2c" />
-        <rect x="574.4" y="104" width="2.6" height="24" fill="#10151f" opacity="0.22" />
-        <rect x="564" y="100.8" width="16" height="3.4" rx="0.8" fill="#1b212c" />
-        <rect className="vista__lamp" x="568" y="91.6" width="8" height="9.4" fill="#fff0b8" />
-        <path d="M568 91.6V101M572 91.6V101M576 91.6V101" stroke="#d43a2c" strokeWidth="0.9" />
-        <path d="M565.6 92L572 84L578.4 92Z" fill="#d43a2c" />
-        <circle cx="572" cy="83.4" r="1.2" fill="#d43a2c" />
-      </g>
-      <path
-        className="vista__beam"
-        style={{ transformOrigin: '572px 80px' }}
-        d="M572 80L320 36V118Z"
-        fill={ref('beam')}
-      />
-
-      {/* foreground water */}
-      <rect x="-10" y="300" width="660" height="60" fill={ref('fore')} />
-      <g fill="none" stroke="#ffffff" strokeLinecap="round" opacity="0.22">
-        <path d="M150 338q40-8 80 0t80 0" strokeWidth="1.6" />
-        <path d="M300 350q34-6 68 0t68 0" strokeWidth="1.3" />
-      </g>
-    </svg>
+        <circle className="vista__lamp" cx={LAMP[0]} cy={LAMP[1]} r="26" fill={ref('halo')} />
+        <g fill="#fffaf0">
+          {DROPS.map(([x, y, r]) => (
+            <circle key={x} cx={x} cy={y} r={r} opacity="0.7" />
+          ))}
+        </g>
+      </svg>
+    </div>
   );
 }
