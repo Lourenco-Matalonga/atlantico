@@ -1,6 +1,7 @@
 /** One map tile flattened into metres: x runs east and z south from its north-west corner, as in the 3D scene. */
 import { DEM_TILE_PX, bilinear } from './demLoader';
 import { BRIDGES, abutmentPin, alongDeck, deckCeiling, deckFloor, deckHeight, deckOver } from './bridges';
+import { ledgePin } from './ledges';
 import { METERS_PER_DEG_LAT, METERS_PER_DEG_LNG } from './geoPhysics';
 import { ROAD_SPECS, isOldTown, tilePoint, type Building, type CityTile, type GreenKind, type Shop, type TileId } from './osmTiles';
 import type { RoadKind } from './roads';
@@ -86,6 +87,15 @@ export function localStreets(id: TileId, raw: CityTile['streets'], groundM?: (ln
 export function bridgePins(id: TileId): (at: Point) => { levelM: number; hold: number } | null {
   const { origin } = tileFrame(id);
   return ([x, z]) => abutmentPin(origin[0] + x / METERS_PER_DEG_LNG, origin[1] - z / METERS_PER_DEG_LAT);
+}
+
+/** Every height a street of a tile must keep: at the ends of the bridges, and along the lanes on their ledges. */
+export function streetPins(id: TileId): (at: Point) => { levelM: number; hold: number } | null {
+  const { origin } = tileFrame(id);
+  return ([x, z]) => {
+    const [lng, lat] = [origin[0] + x / METERS_PER_DEG_LNG, origin[1] - z / METERS_PER_DEG_LAT];
+    return abutmentPin(lng, lat) ?? ledgePin(lng, lat);
+  };
 }
 
 /** The underside of the bridge decks over a tile, for ground that must stay beneath them. */
